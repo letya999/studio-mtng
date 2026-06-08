@@ -1,0 +1,14 @@
+services:
+  local-whisper-studio:
+    environment:
+      LWS_DEFAULT_DEVICE: cuda
+      LWS_DEFAULT_COMPUTE_TYPE: float16
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

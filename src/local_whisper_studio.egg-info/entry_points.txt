@@ -1,0 +1,3 @@
+[console_scripts]
+lws-preload-model = local_whisper_studio.cli:preload_model_main
+lws-transcribe = local_whisper_studio.cli:transcribe_file_main

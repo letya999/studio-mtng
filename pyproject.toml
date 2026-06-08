@@ -1,0 +1,43 @@
+[project]
+name = "local-whisper-studio"
+version = "0.2.0"
+description = "Local Streamlit app for Russian-first Whisper transcription with chunks, timestamps, exports, and optional diarization."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Artem Letyushev" }]
+dependencies = [
+  "streamlit>=1.35",
+  "faster-whisper>=1.0.0",
+  "huggingface-hub>=0.23",
+  "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+diarization = [
+  "pyannote.audio>=3.3.0",
+]
+dev = [
+  "pytest>=8.2",
+  "ruff>=0.5",
+]
+
+[project.scripts]
+lws-preload-model = "local_whisper_studio.cli:preload_model_main"
+lws-transcribe = "local_whisper_studio.cli:transcribe_file_main"
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
