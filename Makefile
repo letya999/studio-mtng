@@ -1,8 +1,4 @@
-.PHONY: run test docker docker-gpu preload
-
-run:
-	uv sync
-	uv run streamlit run app.py
+.PHONY: test docker preload
 
 test:
 	uv sync --extra dev
@@ -10,10 +6,7 @@ test:
 	uv run pytest
 
 docker:
-	docker compose up --build
-
-docker-gpu:
-	docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build
+	docker compose build
 
 preload:
-	uv run lws-preload-model --model medium --device auto --compute-type int8
+	uv run lws-preload-model --model gigaam-v3-e2e-rnnt --quantization int8

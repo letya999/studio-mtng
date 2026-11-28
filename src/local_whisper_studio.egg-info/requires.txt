@@ -1,11 +1,25 @@
-streamlit>=1.35
-faster-whisper>=1.0.0
+onnx-asr[cpu,hub]>=0.12
 huggingface-hub>=0.23
 pydantic>=2.7
+
+[bundle]
+pyinstaller>=6.11
+
+[desktop]
+keyring>=25.6
+mcp<2,>=1.26
+websocket-client>=1.8
+
+[desktop:sys_platform == "win32"]
+tzdata>=2025.1
+uiautomation>=2.0.29
 
 [dev]
 pytest>=8.2
 ruff>=0.5
 
+[dev:sys_platform == "win32"]
+tzdata>=2025.1
+
 [diarization]
-pyannote.audio>=3.3.0
+sherpa-onnx>=1.12

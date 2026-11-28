@@ -1,0 +1,139 @@
+export type Locale = 'en' | 'ru'
+export type CaptureMode = 'screen' | 'microphone'
+export type Theme = 'system' | 'light' | 'dark'
+export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
+export type MediaKind = 'video' | 'transcript'
+export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'directory'
+export type Job = {
+  id: string
+  title: string
+  description: string
+  attendees: string[]
+  source: string
+  started: string
+  ended: string | null
+  origin: string
+  state: JobState
+  stage: string | null
+  progress: number
+  audio_duration: number | null
+  audio_processed: number
+  error: string | null
+  event_key: string | null
+  meeting_url: string | null
+  model: string | null
+  diarize: number
+  speaker_count: number | null
+  track: number | null
+  result: string | null
+  names: Record<string, string>
+  overrides: Record<string, string>
+}
+export type Meeting = {
+  id: string
+  account: string
+  calendar: string
+  calendar_name: string
+  color: string
+  title: string
+  description: string
+  attendees: string[]
+  start: string
+  end: string
+  all_day: boolean
+  start_date: string | null
+  end_date: string | null
+  url: string
+  meeting_url: string
+  local_job_id?: string
+}
+export type Account = {
+  id: string; email: string; name: string; full_drive: boolean; needs_sign_in?: boolean
+}
+export type WorkCalendar = {
+  id: string; account: string; name: string; color: string; primary: boolean
+  selected?: boolean
+  timeZone?: string; last_synced_at?: string; sync_error?: 'network' | 'failed'
+}
+export type MeetingFile = { name: string; path?: string; url?: string }
+export type SuggestedMeetingFile = { name: string; path: string; kind: 'media' | 'transcript' }
+export type Destination = {
+  id: string; type: 'local' | 'drive'; kind: MediaKind; label: string; folder: string; account?: string
+}
+export type Model = {
+  id: string; role: string; path: string; bytes: number; ready: boolean
+  downloading: boolean; quantization: string | null
+}
+export type Preferences = {
+  theme?: Theme; obs_path?: string; obs_port?: number; model?: string
+  obs_host?: string; obs_recordings?: string
+  locale?: Locale; calendar_zone?: string; calendar_zones?: Record<string, string>; calendar_poll?: boolean
+  account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
+  calendar_colors?: Record<string, string>
+  capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
+  detectors?: Record<string, 'off' | 'observe' | 'auto'>
+}
+export type Snapshot = {
+  version: number
+  default_model: string
+  jobs: Job[]
+  events: Meeting[]
+  event_tags?: Record<string, string[]>
+  calendars: WorkCalendar[]
+  accounts: Account[]
+  destinations: Destination[]
+  models: Model[]
+  obs: {
+    connected: boolean; recording: boolean; started: string; origin: string
+    binary: string; problem: string
+  }
+  settings: Preferences
+  recording?: { active: boolean; started: string; backend: 'native' | 'obs' }
+  syncing: boolean
+  google_authorizing?: boolean
+  google_oauth_path?: string | null
+  paths: { recordings: string; outputs: string; models: string }
+  export_progress: Record<string, { id: string; destination: string; progress: number }>
+}
+export type Segment = {
+  start: number; end: number; text: string; speaker: string; timecode: string
+}
+export type Transcript = {
+  job: Job; audio: boolean; source_available: boolean; removable_video: boolean
+  duration: number | null; segments: Segment[]
+  exports: { kind: MediaKind; path?: string; url?: string; destination: string }[]
+}
+export type StudioEvent = {
+  event: string
+  data: { id?: string; message?: string; review?: boolean; url?: string; path?: string
+    stage?: string; model?: string; errorType?: string }
+}
+
+export type DiagnosticEntry = {
+  time: string
+  source: 'ui' | 'system'
+  level: 'info' | 'error'
+  event: string
+  details: Record<string, string | number | boolean | undefined>
+}
+
+export interface Desktop {
+  call<T = void>(method: string, args?: Record<string, unknown>): Promise<T>
+  choose(kind: FileKind): Promise<string | null>
+  openLink(url: string): Promise<void>
+  openMeetingFile(id: string): Promise<void>
+  removeTranscript(id: string): Promise<void>
+  reveal(id: string, kind: 'source' | 'result'): Promise<void>
+  mcp(): Promise<string>
+  extension(): Promise<void>
+  showMain(): Promise<void>
+  logUi(action: string, control: string): void
+  logs(): Promise<DiagnosticEntry[]>
+  captureChunk(bytes: Uint8Array): Promise<void>
+  captureEnded(): void
+  onEvent(callback: (event: StudioEvent) => void): () => void
+}
+
+declare global {
+  interface Window { studio?: Desktop }
+}

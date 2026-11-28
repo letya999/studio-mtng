@@ -1,7 +1,6 @@
 README.md
 pyproject.toml
 src/local_whisper_studio/__init__.py
-src/local_whisper_studio/app.py
 src/local_whisper_studio/audio.py
 src/local_whisper_studio/chunking.py
 src/local_whisper_studio/cli.py
@@ -17,6 +16,18 @@ src/local_whisper_studio.egg-info/dependency_links.txt
 src/local_whisper_studio.egg-info/entry_points.txt
 src/local_whisper_studio.egg-info/requires.txt
 src/local_whisper_studio.egg-info/top_level.txt
+src/local_whisper_studio/desktop/__init__.py
+src/local_whisper_studio/desktop/calendar.py
+src/local_whisper_studio/desktop/detection.py
+src/local_whisper_studio/desktop/google.py
+src/local_whisper_studio/desktop/jobs.py
+src/local_whisper_studio/desktop/mcp_tools.py
+src/local_whisper_studio/desktop/obs.py
+src/local_whisper_studio/desktop/service.py
+src/local_whisper_studio/desktop/store.py
+src/local_whisper_studio/desktop/worker.py
 tests/test_chunking.py
+tests/test_desktop.py
+tests/test_diarization.py
 tests/test_storage.py
 tests/test_timecode.py

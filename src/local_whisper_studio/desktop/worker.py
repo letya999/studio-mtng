@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="studio-mtng desktop engine")
+    parser.add_argument("--data", required=True, type=Path)
+    parser.add_argument("--mcp", action="store_true")
+    parser.add_argument("--health", action="store_true")
+    args = parser.parse_args()
+    data = args.data.resolve()
+    for name in ("recordings", "outputs", "models"):
+        os.environ.setdefault(f"LWS_{name.upper()}_DIR", str(data / name))
+    if args.health:
+        import importlib.metadata
+        import json
+        import subprocess
+
+        import onnx_asr
+        import onnxruntime
+        import sherpa_onnx
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg:
+            subprocess.run([ffmpeg, "-version"], capture_output=True, check=True)
+
+        print(
+            json.dumps(
+                {
+                    "ffmpeg": bool(ffmpeg),
+                    "protocol": 1,
+                    "cpu": "CPUExecutionProvider" in onnxruntime.get_available_providers(),
+                    "asr": callable(onnx_asr.load_model),
+                    "diarization": hasattr(sherpa_onnx, "OfflineSpeakerDiarization"),
+                    "packages": {
+                        name: importlib.metadata.version(name)
+                        for name in ("onnx-asr", "onnxruntime", "sherpa-onnx", "mcp")
+                    },
+                }
+            )
+        )
+        return
+    if args.mcp:
+        from local_whisper_studio.desktop.mcp_tools import run
+
+        run(data / "studio.sqlite3")
+        return
+    from local_whisper_studio.desktop.service import serve
+
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    serve(data)
+
+
+if __name__ == "__main__":
+    main()

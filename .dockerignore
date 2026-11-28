@@ -4,6 +4,8 @@ __pycache__
 .pytest_cache
 .ruff_cache
 .env
+**/oauth/
+**/.mcp-control.json*
 data/recordings/*
 data/outputs/*
 data/models/*

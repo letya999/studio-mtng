@@ -1,7 +1,6 @@
 param(
-  [string]$Model = "medium",
-  [string]$Device = "auto",
-  [string]$ComputeType = "int8"
+  [string]$Model = "gigaam-v3-e2e-rnnt",
+  [string]$Quantization = "int8"
 )
 . "$PSScriptRoot\install-uv.ps1"
-uv run lws-preload-model --model $Model --device $Device --compute-type $ComputeType
+uv run lws-preload-model --model $Model --quantization $Quantization

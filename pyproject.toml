@@ -1,30 +1,39 @@
 [project]
 name = "local-whisper-studio"
-version = "0.2.0"
-description = "Local Streamlit app for Russian-first Whisper transcription with chunks, timestamps, exports, and optional diarization."
+version = "0.3.0"
+description = "Local Russian-first transcription engine with GigaAM v3 ONNX, timestamps, exports, and optional diarization."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Artem Letyushev" }]
 dependencies = [
-  "streamlit>=1.35",
-  "faster-whisper>=1.0.0",
+  "onnx-asr[cpu,hub]>=0.12",
   "huggingface-hub>=0.23",
   "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]
 diarization = [
-  "pyannote.audio>=3.3.0",
+  "sherpa-onnx>=1.12",
 ]
+desktop = [
+    "keyring>=25.6",
+    "mcp>=1.26,<2",
+    "tzdata>=2025.1; sys_platform == 'win32'",
+    "uiautomation>=2.0.29; sys_platform == 'win32'",
+    "websocket-client>=1.8",
+]
+bundle = ["pyinstaller>=6.11"]
 dev = [
   "pytest>=8.2",
   "ruff>=0.5",
+  "tzdata>=2025.1; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 lws-preload-model = "local_whisper_studio.cli:preload_model_main"
 lws-transcribe = "local_whisper_studio.cli:transcribe_file_main"
+studio-mtng-worker = "local_whisper_studio.desktop.worker:main"
 
 [tool.uv]
 package = true

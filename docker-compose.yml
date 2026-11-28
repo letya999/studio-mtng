@@ -3,15 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: local-whisper-studio
-    ports:
-      - "8501:8501"
     environment:
-      LWS_DEFAULT_LANGUAGE: ru
-      LWS_DEFAULT_MODEL: medium
-      LWS_DEFAULT_DEVICE: auto
-      LWS_DEFAULT_COMPUTE_TYPE: int8
-      HF_TOKEN: ${HF_TOKEN:-}
+      LWS_DEFAULT_MODEL: gigaam-v3-e2e-rnnt
     volumes:
       - ./data:/app/data
-    restart: unless-stopped

@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+Record = dict[str, Any]
+
+_JOB_COLUMNS = {
+    "source",
+    "renamed_to",
+    "title",
+    "description",
+    "attendees",
+    "event_key",
+    "meeting_url",
+    "state",
+    "progress",
+    "stage",
+    "error",
+    "model",
+    "diarize",
+    "speaker_count",
+    "result",
+    "started",
+    "ended",
+    "origin",
+    "stem",
+    "names",
+    "overrides",
+    "track",
+    "audio_duration",
+    "audio_processed",
+}
+_JOB_JSON = {"attendees", "names", "overrides"}
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, renamed_to TEXT,
+                    title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                    attendees TEXT NOT NULL DEFAULT '[]', event_key TEXT, meeting_url TEXT,
+                    state TEXT NOT NULL DEFAULT 'inbox', progress REAL NOT NULL DEFAULT 0,
+                    stage TEXT, error TEXT, model TEXT, diarize INTEGER DEFAULT 1,
+                    speaker_count INTEGER, result TEXT, started TEXT NOT NULL, ended TEXT,
+                    origin TEXT NOT NULL, stem TEXT, names TEXT NOT NULL DEFAULT '{}',
+                    overrides TEXT NOT NULL DEFAULT '{}', track INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started);
+                CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS calendars (
+                    account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
+                    PRIMARY KEY (account, id)
+                );
+                CREATE TABLE IF NOT EXISTS events (
+                    account TEXT NOT NULL, calendar TEXT NOT NULL, id TEXT PRIMARY KEY,
+                    start TEXT NOT NULL, end TEXT NOT NULL, data TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS event_dates ON events(start, end);
+                CREATE TABLE IF NOT EXISTS meeting_files (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS event_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS uploads (
+                    id TEXT PRIMARY KEY, data TEXT NOT NULL
+                );
+            """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
+            if "audio_duration" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN audio_duration REAL")
+            if "audio_processed" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN audio_processed REAL NOT NULL DEFAULT 0")
+
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @staticmethod
+    def job_data(row: sqlite3.Row) -> Record:
+        data = dict(row)
+        for name in _JOB_JSON:
+            data[name] = json.loads(data[name])
+        return data
+
+    def add_job(
+        self,
+        *,
+        id: str,
+        source: str,
+        title: str,
+        started: str,
+        ended: str | None,
+        origin: str,
+        **metadata: Any,
+    ) -> bool:
+        with self.connection() as conn:
+            cursor = conn.execute(
+                """INSERT OR IGNORE INTO jobs(id, source, title, started, ended, origin)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (id, source, title, started, ended, origin),
+            )
+            if cursor.rowcount and metadata:
+                self._patch(conn, id, metadata)
+            return bool(cursor.rowcount)
+
+    @staticmethod
+    def _patch(
+        conn: sqlite3.Connection, job_id: str, values: Record, expected: str | None = None
+    ) -> bool:
+        if not values.keys() <= _JOB_COLUMNS:
+            raise ValueError("Unknown job field")
+        assignments = ", ".join(f"{column} = ?" for column in values)
+        sql = f"UPDATE jobs SET {assignments} WHERE id = ?"
+        params = [
+            json.dumps(v, ensure_ascii=False) if k in _JOB_JSON else v for k, v in values.items()
+        ]
+        params.append(job_id)
+        if expected:
+            sql += " AND state = ?"
+            params.append(expected)
+        return bool(conn.execute(sql, params).rowcount)
+
+    def patch(self, job_id: str, *, expected: str | None = None, **values: Any) -> bool:
+        with self.connection() as conn:
+            return self._patch(conn, job_id, values, expected)
+
+    def job(self, job_id: str) -> Record:
+        with self.connection() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None:
+            raise ValueError("Recording not found")
+        return self.job_data(row)
+
+    def jobs(self) -> list[Record]:
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM jobs ORDER BY started DESC").fetchall()
+        return [self.job_data(row) for row in rows]
+
+    def recover(self) -> None:
+        with self.connection() as conn:
+            conn.execute("""
+                UPDATE jobs SET state = 'queued', progress = 0, audio_processed = 0
+                WHERE state = 'running'
+            """)
+
+    def claim(self) -> Record | None:
+        with self.connection() as conn:
+            row = conn.execute("""
+                UPDATE jobs SET state = 'running', progress = 0, error = NULL
+                WHERE id = (
+                    SELECT id FROM jobs WHERE state = 'queued' ORDER BY started LIMIT 1
+                ) RETURNING *
+            """).fetchone()
+        return self.job_data(row) if row else None
+
+    def settings(self) -> Record:
+        with self.connection() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: json.loads(row["value"]) for row in rows}
+
+    def event_tags(self) -> dict[str, list[str]]:
+        with self.connection() as conn:
+            return {
+                row["id"]: json.loads(row["data"])
+                for row in conn.execute("SELECT id, data FROM event_tags")
+            }
+
+    def set_event_tags(self, id: str, tags: list[str]) -> None:
+        with self.connection() as conn:
+            if tags:
+                conn.execute(
+                    "INSERT OR REPLACE INTO event_tags VALUES (?, ?)", (id, json.dumps(tags))
+                )
+            else:
+                conn.execute("DELETE FROM event_tags WHERE id = ?", (id,))
+
+    def remove_transcript(self, job: Record, keep_recording: bool) -> None:
+        with self.connection() as conn:
+            if keep_recording:
+                changed = self._patch(
+                    conn, job["id"], dict(state="inbox", result=None, names={}, overrides={},
+                    stage=None, progress=0, audio_processed=0, error=None), expected=job["state"],
+                )
+            else:
+                changed = conn.execute(
+                    "DELETE FROM jobs WHERE id = ? AND state = ?", (job["id"], job["state"])
+                ).rowcount
+            if not changed:
+                raise ValueError("The transcript changed. Refresh the library and try again.")
+            conn.execute(
+                "DELETE FROM uploads WHERE json_extract(data, '$.job') = ? "
+                "AND json_extract(data, '$.kind') = 'transcript'", (job["id"],),
+            )
+
+    def save_settings(self, values: Record) -> None:
+        with self.connection() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                [(key, json.dumps(value, ensure_ascii=False)) for key, value in values.items()],
+            )
+
+    def records(self, table: str) -> list[Record]:
+        if table not in {"accounts", "calendars", "events", "destinations", "uploads"}:
+            raise ValueError("Unknown collection")
+        with self.connection() as conn:
+            rows = conn.execute(f"SELECT data FROM {table}").fetchall()
+        return [json.loads(row["data"]) for row in rows]
+
+    def record(self, table: str, key: str) -> Record:
+        if table not in {"accounts", "events", "destinations", "uploads", "meeting_files"}:
+            raise ValueError("Unknown collection")
+        with self.connection() as conn:
+            row = conn.execute(f"SELECT data FROM {table} WHERE id = ?", (key,)).fetchone()
+        if row is None:
+            raise ValueError("Item not found")
+        return json.loads(row["data"])
+
+    def put(self, table: str, data: Record) -> None:
+        if table not in {"accounts", "destinations", "uploads", "meeting_files"}:
+            raise ValueError("Unknown collection")
+        with self.connection() as conn:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {table} VALUES (?, ?)",
+                (
+                    data["id"],
+                    json.dumps(data, ensure_ascii=False),
+                ),
+            )
+
+    def remove_meeting_file(self, id: str) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM meeting_files WHERE id = ?", (id,))
+
+    def sync_calendars(self, account: str, calendars: list[Record]) -> None:
+        with self.connection() as conn:
+            previous = {
+                row["id"]: json.loads(row["data"])
+                for row in conn.execute(
+                    "DELETE FROM calendars WHERE account = ? RETURNING id, data", (account,)
+                )
+            }
+            conn.executemany(
+                "INSERT INTO calendars VALUES (?, ?, ?)",
+                [
+                    (account, row["id"], json.dumps({**previous.get(row["id"], {}), **row}))
+                    for row in calendars
+                ],
+            )
+
+    def require_google_sign_in(self, account: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE accounts SET data = json_set(data, '$.needs_sign_in', json('true')) "
+                "WHERE id = ?",
+                (account,),
+            )
+
+    def calendar_sync_error(self, account: str, reason: str, calendar: str | None = None) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE calendars SET data = json_set(data, '$.sync_error', ?) "
+                "WHERE account = ? AND (? IS NULL OR id = ?)",
+                (reason, account, calendar, calendar),
+            )
+
+    def sync_events(
+        self, account: str, calendar: str, start: str, end: str, events: list[Record]
+    ) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                """
+                DELETE FROM events WHERE account = ? AND calendar = ? AND start < ? AND end > ?
+            """,
+                (account, calendar, end, start),
+            )
+            conn.executemany(
+                "INSERT OR REPLACE INTO events VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        account,
+                        calendar,
+                        row["id"],
+                        row["start"],
+                        row["end"],
+                        json.dumps(row, ensure_ascii=False),
+                    )
+                    for row in events
+                ],
+            )
+            conn.execute(
+                "UPDATE calendars SET data = json_set(json_remove(data, '$.sync_error'), "
+                "'$.last_synced_at', ?) WHERE account = ? AND id = ?",
+                (datetime.now(UTC).isoformat(), account, calendar),
+            )
+
+    def remove_account(self, account: str) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM accounts WHERE id = ?", (account,))
+            conn.execute("DELETE FROM calendars WHERE account = ?", (account,))
+            conn.execute("DELETE FROM events WHERE account = ?", (account,))
+            for row in conn.execute("SELECT id, data FROM destinations").fetchall():
+                if json.loads(row["data"]).get("account") == account:
+                    conn.execute("DELETE FROM destinations WHERE id = ?", (row["id"],))

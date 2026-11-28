@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "studio-mtng Meet signals",
+  "version": "0.1.0",
+  "description": "Let studio-mtng observe when a Google Meet call starts or ends.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" },
+  "content_scripts": [
+    { "matches": ["https://meet.google.com/*"], "js": ["meet.js"], "run_at": "document_idle" }
+  ]
+}

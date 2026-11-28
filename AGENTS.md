@@ -2,46 +2,49 @@
 
 ## Project intent
 
-Local Whisper Studio is a local-first transcription app for Russian-heavy audio/video.
+studio-mtng is the desktop app for meetings and transcripts. The desktop app
+and the transcription CLI share the Russian-first transcription engine. The CLI
+runs locally or in CPU Docker.
 
 The app must remain:
 
 - easy to run with `uv` without Docker
 - easy to run with Docker CPU
-- optionally runnable with Docker GPU
+- CPU-only: no GPU/CUDA requirements anywhere
 - understandable for a human maintainer
 - safe for local files
 - testable without downloading ML models
 
 ## Non-negotiables
 
-Do not move core logic into Streamlit callbacks.
-
-Do not make tests depend on downloading Whisper, pyannote, torch, CUDA, or Hugging Face models.
+Do not make tests depend on downloading onnx-asr, sherpa-onnx, ONNX Runtime, or Hugging Face models.
 
 Do not require Docker for the normal local workflow.
 
-Do not store user uploads outside `data/recordings` unless explicitly configured through env vars.
+Keep app-managed recordings, outputs, and models in their corresponding data
+subdirectories unless configured through environment variables. Packaged desktop
+apps use their platform-specific app data directory. OBS owns its recording path.
+Write external export copies only to a destination explicitly selected by the user.
 
-Do not store outputs outside `data/outputs` unless explicitly configured through env vars.
+Do not hardcode secrets or tokens.
 
-Do not store models outside `data/models` unless explicitly configured through env vars.
-
-Do not hardcode secrets or Hugging Face tokens.
+Do not add torch, CUDA, or NVIDIA pip packages. Inference uses ONNX Runtime on CPU.
 
 ## Preferred architecture
 
 Keep this separation:
 
 ```text
-app.py / src/local_whisper_studio/app.py
-  UI only, Streamlit widgets, progress, tabs, download buttons
+src/local_whisper_studio/cli.py
+  local transcription and model download commands
 
 src/local_whisper_studio/transcriber.py
-  faster-whisper integration, lazy imports, progress callback
+  onnx-asr integration (GigaAM v3), lazy imports, Silero VAD longform,
+  token timestamps, progress callback
 
 src/local_whisper_studio/diarization.py
-  optional pyannote integration, lazy imports
+  optional sherpa-onnx integration, lazy imports, model download
+  (pyannote-segmentation-3.0 + WeSpeaker), speaker overlap mapping
 
 src/local_whisper_studio/audio.py
   ffmpeg extraction and validation
@@ -54,6 +57,12 @@ src/local_whisper_studio/storage.py
 
 src/local_whisper_studio/timecode.py
   timestamp formatting
+
+src/local_whisper_studio/desktop/
+  local worker protocol, OBS, calendar sync, Drive, SQLite queue, and MCP
+
+apps/desktop/
+  Electron windows and tray, Svelte feature slices, theme, and English string catalog
 ```
 
 ## Testing rules
@@ -76,14 +85,16 @@ Tests should cover:
 
 Do not add tests that require real model inference unless they are explicitly marked as slow/integration and skipped by default.
 
+For desktop changes, also run `just check` to validate Svelte, the message
+catalog, and the Electron and Storybook builds.
+
 ## Dependency rules
 
-Base dependencies should stay small.
+Base dependencies should stay small and CPU-only.
 
 Allowed in base:
 
-- streamlit
-- faster-whisper
+- onnx-asr[cpu,hub]
 - huggingface-hub
 - pydantic
 
@@ -91,7 +102,7 @@ Optional diarization dependency belongs in:
 
 ```toml
 [project.optional-dependencies]
-diarization = ["pyannote.audio>=..."]
+diarization = ["sherpa-onnx>=..."]
 ```
 
 Dev-only tools belong in:
@@ -101,6 +112,8 @@ Dev-only tools belong in:
 dev = ["pytest", "ruff"]
 ```
 
+Keep desktop-only and packaging dependencies in their corresponding extras.
+
 ## Docker rules
 
 Dockerfile should include:
@@ -108,7 +121,7 @@ Dockerfile should include:
 - Python 3.12
 - uv
 - ffmpeg
-- app dependencies
+- app dependencies (including `diarization` extra — it is pure ONNX and small)
 
 Docker Compose must mount:
 
@@ -118,7 +131,7 @@ Docker Compose must mount:
 
 This is required so recordings, outputs, and models survive container rebuilds.
 
-GPU support belongs in `docker-compose.gpu.yml`, not the default compose file.
+There is no GPU compose file on purpose: the ONNX stack is CPU-only.
 
 ## UX rules
 
@@ -127,8 +140,9 @@ The UI should make these obvious:
 - where recordings are stored
 - where outputs are stored
 - which model is used
-- language defaults to `ru`
-- diarization is optional and needs a token
+- models are Russian-first (GigaAM), Parakeet is the multilingual fallback
+- diarization is optional and works without a Hugging Face token. Source installs
+  need the diarization extra. Desktop packages and Docker bundle it.
 - progress is visible during extraction/transcription/diarization
 - chunks are easy to copy
 - full transcript is easy to copy
@@ -136,13 +150,13 @@ The UI should make these obvious:
 
 ## Russian-first assumptions
 
-Default language should remain `ru`.
+Default model should remain `gigaam-v3-e2e-rnnt` (e2e = punctuated, cased text).
 
-Recommended default model should remain `medium` unless there is a strong reason to change.
+For speed over accuracy, recommend `gigaam-v3-e2e-ctc`.
 
-For weak machines, recommend `small`.
+Non-e2e variants (`gigaam-v3-rnnt`, `gigaam-v3-ctc`) emit lowercase unpunctuated text for comparisons in the Python tools.
 
-For NVIDIA GPU, recommend `large-v3` or `large-v3-turbo` with `cuda` and `float16`.
+For non-Russian audio, `nemo-parakeet-tdt-0.6b-v3` is the only fallback; its Russian quality is noticeably worse than GigaAM.
 
 ## Error handling
 
@@ -160,16 +174,10 @@ Good:
 ffmpeg not found. Install ffmpeg or use Docker mode where ffmpeg is preinstalled.
 ```
 
-## Future improvements backlog
+## Local Markdown review
 
-Good next steps:
-
-- add resume/retry for interrupted jobs
-- add background worker instead of Streamlit-only execution
-- add SQLite job index
-- add speaker rename UI
-- add manual segment editing
-- add SRT/VTT export
-- add batch upload
-- add local summarization through Ollama or llama.cpp
-- add optional WhisperX alignment mode
+On Windows, open Markdown documents prepared for the user in pane-md using their
+full paths. The executable is under `%LOCALAPPDATA%\Programs\pane-md\pane-md.exe`.
+For a requested review handoff, use `--source --wait`, then reread the saved file
+and handle its review comments while preserving the user's edits. Use
+`pane-md --list-comments` to find those comments.

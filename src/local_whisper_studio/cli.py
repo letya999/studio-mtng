@@ -4,32 +4,29 @@ import argparse
 from pathlib import Path
 
 from .audio import extract_audio_16k_mono
-from .settings import MODELS_DIR, PATHS
+from .settings import DEFAULT_MODEL, MODELS_DIR, PATHS
 from .storage import create_job_dir, write_outputs
-from .transcriber import transcribe_with_faster_whisper
+from .transcriber import transcribe_audio
 
 
 def preload_model_main() -> None:
-    parser = argparse.ArgumentParser(description="Download/cache a faster-whisper model.")
-    parser.add_argument("--model", default="medium")
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--compute-type", default="int8")
+    parser = argparse.ArgumentParser(description="Download/cache an onnx-asr model.")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--quantization", default=None, choices=["int8"])
     args = parser.parse_args()
 
     PATHS.ensure()
-    from .transcriber import load_whisper_model
+    from .transcriber import load_asr_model
 
-    load_whisper_model(args.model, args.device, args.compute_type)
+    load_asr_model(args.model, args.quantization)
     print(f"Model `{args.model}` is ready in {MODELS_DIR}")
 
 
 def transcribe_file_main() -> None:
     parser = argparse.ArgumentParser(description="Transcribe a local audio/video file.")
     parser.add_argument("file", type=Path)
-    parser.add_argument("--model", default="medium")
-    parser.add_argument("--language", default="ru")
-    parser.add_argument("--device", default="auto")
-    parser.add_argument("--compute-type", default="int8")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--quantization", default=None, choices=["int8"])
     args = parser.parse_args()
 
     PATHS.ensure()
@@ -37,12 +34,10 @@ def transcribe_file_main() -> None:
     source = job_dir / args.file.name
     source.write_bytes(args.file.read_bytes())
     wav = extract_audio_16k_mono(source, job_dir / "audio_16k_mono.wav")
-    transcript = transcribe_with_faster_whisper(
+    transcript = transcribe_audio(
         wav,
         model_name=args.model,
-        language=args.language,
-        device=args.device,
-        compute_type=args.compute_type,
+        quantization=args.quantization,
         progress=lambda p, m: print(f"{p:.0%} {m}"),
     )
     outputs = write_outputs(transcript)

@@ -15,6 +15,7 @@ SUPPORTED_EXTENSIONS = {
     ".mp4",
     ".m4a",
     ".wav",
+    ".vav",
     ".webm",
     ".ogg",
     ".flac",
@@ -23,10 +24,8 @@ SUPPORTED_EXTENSIONS = {
     ".mkv",
 }
 
-DEFAULT_MODEL = os.getenv("LWS_DEFAULT_MODEL", "medium")
-DEFAULT_LANGUAGE = os.getenv("LWS_DEFAULT_LANGUAGE", "ru")
-DEFAULT_DEVICE = os.getenv("LWS_DEFAULT_DEVICE", "auto")
-DEFAULT_COMPUTE_TYPE = os.getenv("LWS_DEFAULT_COMPUTE_TYPE", "int8")
+DEFAULT_MODEL = os.getenv("LWS_DEFAULT_MODEL", "gigaam-v3-e2e-rnnt")
+DEFAULT_QUANTIZATION = os.getenv("LWS_DEFAULT_QUANTIZATION", "int8") or None
 
 
 @dataclass(frozen=True)
