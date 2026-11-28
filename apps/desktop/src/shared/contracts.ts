@@ -3,7 +3,21 @@ export type CaptureMode = 'screen' | 'microphone'
 export type Theme = 'system' | 'light' | 'dark'
 export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
 export type MediaKind = 'video' | 'transcript'
-export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'directory'
+export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'agent' | 'directory'
+export type SummaryPrompt = { id: string; name: string; body: string; builtin?: boolean }
+export type Harness = 'codex' | 'claude' | 'opencode' | 'pi' | 'omp' | 'grok' | 'agy' | 'custom'
+export type SummaryAgent = {
+  id: string; name: string; kind: 'cli' | 'api'; adapter?: Harness
+  executable?: string; args?: string[]; base_url?: string; has_key?: boolean
+  model: string; reasoning: string; detected?: boolean
+}
+export type SummarySettings = {
+  prompts: SummaryPrompt[]; agents: SummaryAgent[]; default_prompt: string; default_agent: string
+}
+export type MeetingSummary = {
+  id: string; status: 'running' | 'ready' | 'failed'; path: string | null; output_path?: string
+  agent_id?: string; error?: string; available: boolean; updated_at: string
+}
 export type Job = {
   id: string
   title: string
@@ -79,6 +93,7 @@ export type Snapshot = {
   jobs: Job[]
   events: Meeting[]
   event_tags?: Record<string, string[]>
+  summaries?: Record<string, MeetingSummary>
   calendars: WorkCalendar[]
   accounts: Account[]
   destinations: Destination[]

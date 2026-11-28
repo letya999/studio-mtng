@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import {
-    ArrowUpRight, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    Ellipsis, FileAudio, FileText, FolderOpen, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
-    Square, Trash2, X,
+    ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
+    FileAudio, FileText, FolderOpen, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
+    Sparkles, Square, Trash2, X,
   } from '@lucide/svelte'
   import type { Job, Locale, Meeting, Snapshot, StudioEvent, Transcript, WorkCalendar } from '../shared/contracts'
   import type { Message } from '../shared/i18n'
@@ -21,6 +21,11 @@
   import Settings from './features/settings/Settings.svelte'
   import { settingsSections, type SettingsSection } from './features/settings/sections'
   import TranscriptView from './features/library/TranscriptView.svelte'
+  import ActionMenu from './shared/ui/ActionMenu.svelte'
+  import RecordingMeta from './features/library/RecordingMeta.svelte'
+  import SummaryCard from './features/library/SummaryCard.svelte'
+  import SummaryDialog from './features/library/SummaryDialog.svelte'
+  import SummaryConfiguration from './features/library/SummaryConfiguration.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
@@ -39,7 +44,7 @@
   const native = $derived(snapshot.recording?.backend === 'native' || (
     !snapshot.recording && snapshot.settings.capture_backend !== 'obs'
   ))
-  let section = $state<'calendar' | 'inbox' | 'library' | 'models' | 'settings'>('calendar')
+  let section = $state<'calendar' | 'inbox' | 'library' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
   let settingsSection = $state<SettingsSection>('calendars')
   let settingsReturn: Exclude<typeof section, 'settings'> = 'calendar'
   const calendarUIKey = 'studio.calendar-layout'
@@ -73,6 +78,7 @@
   let query = $state('')
   let tagQuery = $state('')
   let deleteTarget = $state<Job>()
+  let summaryTarget = $state<Job>()
   let deleting = $state(false)
   let deleteProblem = $state('')
   let from = $state('')
@@ -96,6 +102,7 @@
   const sidebar = [
     { id: 'calendar', icon: CalendarDays }, { id: 'inbox', icon: Inbox },
     { id: 'library', icon: Captions }, { id: 'models', icon: HardDrive },
+    { id: 'prompts', icon: FileText }, { id: 'aiAgents', icon: Bot },
     { id: 'settings', icon: Settings2 },
   ] as const
   const views = [
@@ -351,22 +358,6 @@
   function askDelete(job: Job) {
     deleteProblem = ''
     deleteTarget = job
-  }
-
-  function activateRecordAction(event: MouseEvent & { currentTarget: HTMLButtonElement }, action: () => void) {
-    event.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
-    action()
-  }
-
-  function recordMenuKeys(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    if (event.key === 'Tab') { event.currentTarget.hidePopover(); return }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')]
-    const index = items.findIndex((item) => item === document.activeElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-      : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
-    event.preventDefault()
-    items[next]?.focus()
   }
 
   async function deleteTranscript() {
@@ -629,6 +620,10 @@
             <div class="stack">{#key activeMeeting.id}{@render meetingBody(activeMeeting)}{/key}</div>
           </Modal>
         {/if}
+      {:else if (section === 'prompts' || section === 'aiAgents') && api}
+        <div class="scroll-pane">
+          <SummaryConfiguration mode={section} {api} {words} />
+        </div>
       {:else if section === 'settings' && api}
         <div class="scroll-pane">
           {#key settingsSection}<Settings section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain} />{/key}
@@ -685,50 +680,47 @@
                     {#if section === 'inbox'}<FileAudio />{:else}<FileText />{/if}
                     <span><strong>{item.title}</strong><small>{shortDate(item.started, locale)} · {words[states[item.state]]}</small></span>
                   </button>
-                  <button type="button" class="button icon" title={words.rowActions} aria-label={words.rowActions}
-                    data-log="recording.actions" aria-haspopup="menu" popovertarget={menuId}
-                    onkeydown={(event) => {
-                      if (event.key === 'ArrowDown') { event.preventDefault(); event.currentTarget.click() }
-                    }}><Ellipsis /></button>
-                </div>
-                  <div id={menuId} class="record-menu" popover="auto" role="menu" tabindex="-1" aria-label={words.rowActions}
-                    ontoggle={(event) => {
-                      if (event.newState === 'open') event.currentTarget.querySelector('button')?.focus()
-                    }} onkeydown={recordMenuKeys}>
+                  <ActionMenu id={menuId} label={words.rowActions}>
                     {#if linked}
                       <button type="button" role="menuitem" tabindex="-1" data-log="recording.linked-event"
-                        onclick={(event) => activateRecordAction(event, () => showCalendarEvent(linked))}>
+                        onclick={() => showCalendarEvent(linked)}>
                         <CalendarDays />{words.showLinkedMeeting}
                       </button>
                     {/if}
                     {#if api}
                       <button type="button" role="menuitem" tabindex="-1" data-log="recording.reveal-source"
-                        onclick={(event) => activateRecordAction(event, () => void act(() => api.reveal(item.id, 'source')))}>
+                        onclick={() => void act(() => api.reveal(item.id, 'source'))}>
                         <FolderOpen />{words.revealVideo}
                       </button>
                       {#if section === 'library'}
+                        {#if item.result}
+                          <button type="button" role="menuitem" tabindex="-1" data-log="recording.summarize"
+                            disabled={snapshot.summaries?.[item.id]?.status === 'running'}
+                            onclick={() => { summaryTarget = item }}><Sparkles />{words.sendSummary}</button>
+                        {/if}
                         <button type="button" role="menuitem" tabindex="-1" data-log="recording.reveal-transcript"
-                          onclick={(event) => activateRecordAction(event, () => void act(() => api.reveal(item.id, 'result')))}>
+                          onclick={() => void act(() => api.reveal(item.id, 'result'))}>
                           <FileText />{words.revealText}
                         </button>
                         <hr />
                         <button type="button" role="menuitem" tabindex="-1" class="transcript-danger" data-log="recording.delete-transcript"
-                          onclick={(event) => activateRecordAction(event, () => askDelete(item))}>
+                          onclick={() => askDelete(item)}>
                           <Trash2 />{words.deleteTranscript}
                         </button>
                       {:else if item.state === 'queued' || item.state === 'running'}
                         <button type="button" role="menuitem" tabindex="-1" data-log="recording.cancel"
-                          onclick={(event) => activateRecordAction(event, () => void act(() => api.call('cancel', { id: item.id })))}>
+                          onclick={() => void act(() => api.call('cancel', { id: item.id }))}>
                           <X />{words.cancel}
                         </button>
                       {:else}
                         <button type="button" role="menuitem" tabindex="-1" data-log="recording.transcribe"
-                          onclick={(event) => activateRecordAction(event, () => void act(() => showDraft(item.id)))}>
+                          onclick={() => void act(() => showDraft(item.id))}>
                           <Captions />{words.transcribe}
                         </button>
                       {/if}
                     {/if}
-                  </div>
+                  </ActionMenu>
+                </div>
               </div>
             {:else}
               <div class="empty">
@@ -743,6 +735,8 @@
               {#key content.job.id}
                 <TranscriptView {content} {snapshot} {locale} {words} {api} {notice} {review}
                   showMeeting={showCalendarEvent}
+                  summarize={() => { summaryTarget = content!.job }}
+                  removeTranscript={() => askDelete(content!.job)}
                   retry={() => void act(() => showDraft(content!.job.id))}
                   settings={() => go('settings')} updated={async () => {
                     await showTranscript(content!.job.id)
@@ -751,9 +745,33 @@
               {/key}
             {:else if section === 'inbox' && selected}
               <div class="stack job-detail">
-                <h2>{selected.title}</h2>
-                <p class="muted">{shortDate(selected.started, locale)} · {time(selected.started, locale)}</p>
+                <div class="job-heading">
+                  <div class="stack">
+                    <p class="small muted">{shortDate(selected.started, locale)} · {time(selected.started, locale)}</p>
+                    <h2>{selected.title}</h2>
+                  </div>
+                  {#if api}
+                    <ActionMenu id={'inbox-actions-' + selected.id} label={words.rowActions}>
+                      {#if selected.state === 'inbox' || selected.state === 'failed' || selected.state === 'cancelled'}
+                        <button type="button" role="menuitem" tabindex="-1" onclick={() => void act(() => showDraft(selected!.id))}>
+                          {#if selected.state === 'inbox'}<Captions />{words.transcribe}{:else}<RefreshCw />{words.retry}{/if}
+                        </button>
+                      {:else}
+                        <button type="button" role="menuitem" tabindex="-1"
+                          onclick={() => void act(() => api.call('cancel', { id: selected!.id }))}><X />{words.cancel}</button>
+                      {/if}
+                      <button type="button" role="menuitem" tabindex="-1"
+                        onclick={() => void act(() => api.reveal(selected!.id, 'source'))}><FolderOpen />{words.revealVideo}</button>
+                    </ActionMenu>
+                  {/if}
+                </div>
                 <span class="pill info">{words[states[selected.state]]}</span>
+                <RecordingMeta job={selected} {snapshot} {locale} {words} showMeeting={showCalendarEvent}
+                  openLink={(url) => { if (api) void act(() => api.openLink(url)) }} />
+                {#if api && snapshot.summaries?.[selected.id]}
+                  <SummaryCard summary={snapshot.summaries[selected.id]} {words}
+                    open={() => void act(() => api.call('openSummary', { id: selected!.id }))} />
+                {/if}
                 {#if selected.state === 'running'}
                   <div class="row spread">
                     <p class="muted">{words[stages[selected.stage ?? 'extract']]}</p>
@@ -770,20 +788,6 @@
                 {#if api && ['failed', 'cancelled'].includes(selected.state)}
                   {#key selected.id}<AudioPreview {api} id={selected.id} track={selected.track ?? undefined} {words} />{/key}
                 {/if}
-                <div class="row wrap">
-                  {#if selected.state === 'inbox'}
-                    <Button tone="primary" onclick={() => void act(() => showDraft(selected!.id))}>
-                      <Captions />{words.transcribe}</Button>
-                  {:else if selected.state === 'failed' || selected.state === 'cancelled'}
-                    <Button tone="primary" onclick={() => void act(() => showDraft(selected!.id))}>
-                      <RefreshCw />{words.retry}</Button>
-                  {:else}<Button onclick={() => { if (api) void act(() => api.call('cancel', { id: selected!.id })) }}>
-                    {words.cancel}
-                  </Button>{/if}
-                  <Button onclick={() => { if (api) void act(() => api.reveal(selected!.id, 'source')) }}>
-                    <FolderOpen />{words.revealVideo}
-                  </Button>
-                </div>
               </div>
             {/if}
           </div>
@@ -805,6 +809,12 @@
       </div>
     </div>
   </Modal>
+{/if}
+
+{#if summaryTarget && api}
+  <SummaryDialog job={summaryTarget} {api} {words} close={() => { summaryTarget = undefined }}
+    started={() => { summaryTarget = undefined; notice(words.summaryRunning); void refresh() }}
+    configure={() => { summaryTarget = undefined; go('aiAgents') }} />
 {/if}
 
 {#if draft && api}
@@ -904,20 +914,6 @@
   .record-row { width: 100%; padding: 11px 12px; border: 0; background: transparent; text-align: left; display: flex; gap: 9px; align-items: flex-start; }
   .record-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-right: 6px; }
   .record-entry.active { background: var(--accent-soft); }
-  .record-entry:has(.record-menu:popover-open) .button.icon { background: var(--hover); }
-  .record-menu {
-    position: fixed; position-area: bottom span-left; position-try-fallbacks: flip-block, flip-inline;
-    position-visibility: anchors-visible; justify-self: end; inset: auto; margin: 4px 0;
-    inline-size: max-content; min-inline-size: 182px; max-inline-size: min(250px, 95vw);
-    padding: 4px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--ink);
-    background: var(--surface); box-shadow: 0 8px 22px #08182826;
-  }
-  .record-menu:popover-open { display: grid; }
-  .record-menu button { display: flex; align-items: center; gap: 8px; min-height: 31px;
-    padding: 5px 8px; border: none; border-radius: 4px; background: transparent; font-size: 12px; text-align: left; }
-  .record-menu button:is(:hover, :focus-visible) { background: var(--hover); }
-  .record-menu button :global(svg) { width: 14px; height: 14px; flex: none; }
-  .record-menu hr { width: auto; align-self: stretch; border: none; border-top: 1px solid var(--line); margin: 4px 3px; }
   .transcript-danger { color: var(--danger); }
   .record-row > span { display: grid; gap: 3px; min-width: 0; }
   .record-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -925,6 +921,9 @@
   .record-row:hover { background: var(--soft); }
   .record-row :global(svg) { color: var(--accent); margin-top: 2px; }
   .job-detail, .model-list { padding: 20px; }
+  .job-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+  .job-heading .stack { gap: 4px; }
+  .job-heading h2 { overflow-wrap: anywhere; }
   .job-detail .pill { align-self: flex-start; }
   .model-row { display: flex; flex-wrap: wrap; align-items: center; padding: 13px 0; gap: 10px; border-bottom: 1px solid var(--line); }
   .model-row .stack { gap: 4px; margin-right: auto; min-width: 210px; }

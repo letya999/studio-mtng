@@ -21,13 +21,14 @@ def find_transcripts(
         return []
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         rows = connection.execute("""
-            SELECT jobs.title, jobs.started, jobs.result, events.data, jobs.origin, jobs.event_key
+            SELECT jobs.id, jobs.title, jobs.started, jobs.result, events.data,
+                jobs.origin, jobs.event_key
             FROM jobs LEFT JOIN events ON jobs.event_key = events.id
             WHERE jobs.state IN ('ready', 'review') AND jobs.result IS NOT NULL
             ORDER BY jobs.started DESC
         """).fetchall()
     matches = []
-    for name, started, result, data, origin, event_key in rows:
+    for job_id, name, started, result, data, origin, event_key in rows:
         event = json.loads(data) if data else {}
         calendar_name = event.get("calendar_name", "")
         if not event_key and origin in {"file", "native"}:
@@ -45,6 +46,7 @@ def find_transcripts(
             continue
         matches.append(
             {
+                "id": job_id,
                 "title": name,
                 "date": started,
                 "calendar": calendar_name,
@@ -119,5 +121,38 @@ def run(database: Path) -> None:
             "media": str(media),
             "metadata": {key: value for key, value in metadata.items() if value is not None},
         })
+
+    @server.tool()
+    def list_summary_agents() -> dict:
+        """Discover local CLI agents and list saved agents, prompt IDs, and defaults."""
+        return desktop_command(database, "summaryOptions", {})
+
+    @server.tool()
+    def summarize_meeting(
+        job_id: str = "", transcript_path: str = "", summary_path: str = "",
+        prompt: str = "", prompt_id: str = "", comment: str = "", agent_id: str = "",
+    ) -> dict:
+        """Summarize a recording using its ID or exact path from search_transcripts.
+
+        Summary path is optional and must be a separate Markdown file in that recording's output
+        folder. A custom prompt overrides the selected prompt. A completed result includes its
+        file path. If still running, call get_meeting_summary with the returned ID.
+        """
+        return desktop_command(database, "summarize", {
+            "id": job_id, "transcript_path": transcript_path, "summary_path": summary_path,
+            "prompt": prompt, "prompt_id": prompt_id, "comment": comment, "agent_id": agent_id,
+        })
+
+    @server.tool()
+    def get_meeting_summary(job_id: str) -> dict | None:
+        """Return the recording's summary status and Markdown file path, if available."""
+        return desktop_command(database, "getSummary", {"id": job_id})
+
+    @server.tool()
+    def set_meeting_summary(job_id: str, path: str = "", markdown: str = "") -> dict:
+        """Register a Markdown file in the recording folder or save supplied Markdown there."""
+        return desktop_command(
+            database, "setSummary", {"id": job_id, "path": path, "markdown": markdown}
+        )
 
     server.run()

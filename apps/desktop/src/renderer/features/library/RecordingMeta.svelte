@@ -1,0 +1,56 @@
+<script lang="ts">
+  import { CalendarDays, ExternalLink } from '@lucide/svelte'
+  import type { Job, Locale, Meeting, Snapshot } from '../../../shared/contracts'
+  import type { Words } from '../../../shared/i18n'
+  import { meetingTime, shortDate } from '../../shared/dates'
+  import { clockText } from '../../shared/duration'
+  let { job, snapshot, locale, words, audioDuration, showMeeting, openLink }: {
+    job: Job; snapshot: Snapshot; locale: Locale; words: Words; audioDuration?: number | null
+    showMeeting: (event: Meeting) => void; openLink: (url: string) => void
+  } = $props()
+  const event = $derived(snapshot.events.find((item) => item.id === job.event_key))
+  const key = $derived(event ? event.account + '/' + event.calendar : '')
+  const calendar = $derived(snapshot.calendars.find((item) => item.account + '/' + item.id === key))
+  const zone = $derived(snapshot.settings.calendar_zones?.[key] ?? calendar?.timeZone ?? snapshot.settings.calendar_zone ?? 'local')
+  const duration = $derived(audioDuration ?? job.audio_duration ??
+    (job.ended ? (Date.parse(job.ended) - Date.parse(job.started)) / 1000 : 0))
+  const links = $derived([
+    { url: event?.url, name: words.eventLink },
+    { url: event?.meeting_url || job.meeting_url, name: words.callLink },
+  ])
+</script>
+
+{#if duration > 0}<p class="small muted">{words.recordingDuration} <strong class="mono">{clockText(duration)}</strong></p>{/if}
+<div class="linked-event">
+  <CalendarDays />
+  <div class="stack">
+    {#if event}
+      <small class="muted">{words.linkedCalendar} · {snapshot.settings.calendar_labels?.[key] || event.calendar_name}</small>
+      <button type="button" class="text-link event-title" onclick={() => showMeeting(event)}>{event.title || words.noMeeting}</button>
+      <small class="muted">{event.start_date ?? shortDate(event.start, locale, zone)} ·
+        {event.all_day ? words.allDay : meetingTime(event.start, event.end, zone)}</small>
+      {#if snapshot.event_tags?.[event.id]?.length}
+        <div class="row wrap">{#each snapshot.event_tags[event.id] as tag}<span class="pill">{tag}</span>{/each}</div>
+      {/if}
+    {:else}<small class="muted">{words.noLinkedEvent}</small>{/if}
+    {#if links.some((item) => item.url)}
+      <div class="row wrap">
+        {#each links as { url, name }}
+          {#if url}<button class="text-link" type="button" onclick={() => openLink(url)}>{name}<ExternalLink /></button>{/if}
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .linked-event { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
+    gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; }
+  .linked-event > :global(svg) { color: var(--muted); }
+  .linked-event .stack { gap: 4px; overflow-wrap: anywhere; }
+  .event-title { font-weight: 650; width: fit-content; text-align: left; }
+  .text-link { display: inline-flex; align-items: center; gap: 4px; width: fit-content;
+    padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12px; }
+  .text-link:hover { text-decoration: underline; }
+  .text-link :global(svg) { width: 12px; height: 12px; }
+</style>

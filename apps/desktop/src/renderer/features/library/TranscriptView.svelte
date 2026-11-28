@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { CalendarDays, Captions, Check, Copy, ExternalLink, FileText, FolderOpen, FolderPlus, Play, UserRound } from '@lucide/svelte'
+  import { Captions, Check, Copy, ExternalLink, FileText, FolderOpen, FolderPlus, Play, Sparkles, Trash2, UserRound } from '@lucide/svelte'
   import type { Desktop, Destination, Locale, MediaKind, Meeting, Snapshot, Transcript } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
-  import { dateLabel, meetingTime, shortDate, time } from '../../shared/dates'
+  import { dateLabel, time } from '../../shared/dates'
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
   import AudioPlayer from '../../shared/ui/AudioPlayer.svelte'
-  let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting }: {
+  import ActionMenu from '../../shared/ui/ActionMenu.svelte'
+  import RecordingMeta from './RecordingMeta.svelte'
+  import SummaryCard from './SummaryCard.svelte'
+  let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting, summarize, removeTranscript }: {
     content: Transcript; snapshot: Snapshot; words: Words; locale: Locale; api: Desktop
     notice: (text: string, error?: boolean) => void; updated: () => Promise<void>
     settings: () => void; review: boolean; retry: () => void
-    showMeeting: (event: Meeting) => void
+    showMeeting: (event: Meeting) => void; summarize: () => void; removeTranscript: () => void
   } = $props()
   let editing = $state(false)
   let names = $state<Record<string, string>>({})
@@ -51,12 +54,18 @@
   })
   const progress = $derived(Object.values(snapshot.export_progress).filter((item) => item.id === job.id))
   const event = $derived(snapshot.events.find((item) => item.id === job.event_key))
-  const eventKey = $derived(event ? event.account + '/' + event.calendar : '')
-  const eventZone = $derived(snapshot.settings.calendar_zones?.[eventKey] ??
-    snapshot.calendars.find((calendar) => calendar.account + '/' + calendar.id === eventKey)?.timeZone ??
-    snapshot.settings.calendar_zone ?? 'local')
   const savedFolders = $derived([...snapshot.destinations].sort((a, b) =>
     Number(Boolean(event && b.account === event.account)) - Number(Boolean(event && a.account === event.account))))
+  const turns = $derived.by(() => {
+    const result: { name: string; start: number; lines: Transcript['segments'] }[] = []
+    content.segments.forEach((line, index) => {
+      const name = speaker(line.speaker, index)
+      const last = result.at(-1)
+      if (last?.name === name) last.lines.push(line)
+      else result.push({ name, start: index, lines: [line] })
+    })
+    return result
+  })
 
   function selectDestination(kind: MediaKind, id: string) {
     destinations[kind] = id
@@ -135,49 +144,48 @@
 
 <article class="transcript">
   <div class="stack summary">
-    <div class="row wrap">
-      <span class="small muted">{dateLabel(job.started, locale, { day: 'numeric', month: 'long', year: 'numeric' })} · {time(job.started, locale)}</span>
-    </div>
-    <h2>{job.title}</h2>
-    {#if job.description}<p class="description">{job.description}</p>{/if}
-    {#if event}
-      <div class="linked-event row wrap spread">
-        <div class="stack">
-          <small class="muted">{words.linkedMeeting} · {snapshot.settings.calendar_labels?.[eventKey] ?? event.calendar_name}</small>
-          <strong>{event.title || words.noMeeting}</strong>
-          <small class="muted">{event.start_date ?? shortDate(event.start, locale, eventZone)} ·
-            {event.all_day ? words.allDay : meetingTime(event.start, event.end, eventZone)}</small>
-          {#if snapshot.event_tags?.[event.id]?.length}
-            <div class="row wrap">{#each snapshot.event_tags[event.id] as tag}<span class="pill">{tag}</span>{/each}</div>
-          {/if}
-        </div>
-        <Button onclick={() => { if (event) showMeeting(event) }}><CalendarDays />{words.showLinkedMeeting}</Button>
+    <div class="heading">
+      <div class="stack">
+        <span class="small muted">{dateLabel(job.started, locale, { day: 'numeric', month: 'long', year: 'numeric' })} · {time(job.started, locale)}</span>
+        <h2>{job.title}</h2>
       </div>
-    {/if}
-    <div class="row wrap">
+      <ActionMenu id={'transcript-actions-' + job.id} label={words.rowActions}>
+      {#if job.result}
+        <button type="button" role="menuitem" tabindex="-1" disabled={snapshot.summaries?.[job.id]?.status === 'running'}
+          onclick={summarize}><Sparkles />{words.sendSummary}</button>
+      {/if}
       {#if content.segments.length}
         {#if job.state === 'ready'}
-          <Button tone="primary" onclick={() => addLocal('transcript', true)}><FolderPlus />{words.saveMarkdown}</Button>
-          <Button onclick={() => { exportOpen = true }}><FolderOpen />{words.exportFiles}</Button>
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => addLocal('transcript', true)}><FolderPlus />{words.saveMarkdown}</button>
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => { exportOpen = true }}><FolderOpen />{words.exportFiles}</button>
         {/if}
-        <Button onclick={() => void action(async () => {
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(async () => {
           await navigator.clipboard.writeText(content.segments.map((line, index) =>
             `[${line.timecode}] ${speaker(line.speaker, index)}: ${line.text}`).join('\n'))
           notice(words.copied)
-        })}><Copy />{words.copyTranscript}</Button>
-        <Button onclick={() => void action(() => api.reveal(job.id, 'result'))}><FileText />{words.revealText}</Button>
+        })}><Copy />{words.copyTranscript}</button>
       {:else if content.source_available && job.origin !== 'history'}
-        <Button tone="primary" onclick={retry}>{words.retry}</Button>
+        <button type="button" role="menuitem" tabindex="-1" onclick={retry}>{words.retry}</button>
+      {/if}
+      {#if job.result}
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(() => api.reveal(job.id, 'result'))}><FileText />{words.revealText}</button>
       {/if}
       {#if content.source_available}
-        <Button onclick={() => void action(() => api.reveal(job.id, 'source'))}><FolderOpen />{words.revealVideo}</Button>
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(() => api.reveal(job.id, 'source'))}><FolderOpen />{words.revealVideo}</button>
       {/if}
       {#if groups.length || job.state === 'review'}
-        <Button tone={job.state === 'review' ? 'primary' : 'plain'} onclick={() => { editing = true }}>
+        <button type="button" role="menuitem" tabindex="-1" onclick={() => { editing = true }}>
           <UserRound />{words.who}
-        </Button>
+        </button>
       {/if}
+      <hr />
+      <button class="danger" type="button" role="menuitem" tabindex="-1" onclick={removeTranscript}><Trash2 />{words.deleteTranscript}</button>
+      </ActionMenu>
     </div>
+    {#if job.description}<p class="description">{job.description}</p>{/if}
+    <RecordingMeta {job} {snapshot} {locale} {words} {showMeeting} audioDuration={content.duration}
+      openLink={(url) => void action(() => api.openLink(url))} />
+    <SummaryCard summary={snapshot.summaries?.[job.id]} {words} open={() => void action(() => api.call('openSummary', { id: job.id }))} />
   </div>
   {#if content.audio}
     <AudioPlayer bind:player={audio} {words} src={`studio-media://${job.id}/audio`}
@@ -185,8 +193,13 @@
       onTime={() => { if (cut != null && audio && audio.currentTime >= cut) { audio.pause(); cut = undefined } }} />
   {/if}
   {#if content.segments.length}
-    <div class="segments">
-      {#each content.segments as line, index}
+    <details class="segments" open>
+      <summary>{words.speakerTranscript}</summary>
+      {#each turns as turn (turn.start)}
+        <details class="speaker-turn" open>
+          <summary>{turn.name} <small class="muted mono">{turn.lines[0].timecode.split('–')[0]}</small></summary>
+          {#each turn.lines as line, offset}
+            {@const index = turn.start + offset}
         <div class="segment">
           <button class="timecode mono" data-log="transcript.timecode" disabled={!content.audio} onclick={() => play(audio, line.start)}>
             {content.audio ? '' : '· '}{line.timecode.split('–')[0]}
@@ -199,13 +212,17 @@
             <p>{line.text}</p>
           </div>
         </div>
+          {/each}
+        </details>
       {/each}
-    </div>
+    </details>
   {:else}<div class="empty"><Captions /><p>{words.noSpeech}</p></div>{/if}
-  <div class="stack files">
-    <h3>{words.archiveResults}</h3>
-    {@render exportStatus()}
-  </div>
+  {#if content.exports.length || progress.length}
+    <div class="stack files">
+      <h3>{words.archiveResults}</h3>
+      {@render exportStatus()}
+    </div>
+  {/if}
 </article>
 
 {#snippet exportStatus()}
@@ -307,12 +324,17 @@
 {/if}
 
 <style>
-  .linked-event { padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; }
-  .linked-event .stack { gap: 4px; min-width: 0; overflow-wrap: anywhere; }
   .transcript { padding: 20px 23px; min-width: 0; }
-  .summary h2 { font-size: 22px; }
+  .summary h2 { font-size: 22px; overflow-wrap: anywhere; }
+  .heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+  .heading .stack { gap: 4px; }
+  .danger { color: var(--danger); }
   .description { white-space: pre-wrap; color: var(--muted); line-height: 1.5; }
   .segments { border-top: 1px solid var(--line); margin-top: 13px; }
+  .segments summary { cursor: pointer; font-weight: 620; padding: 9px 3px; }
+  .speaker-turn { border-top: 1px solid var(--line); }
+  .speaker-turn > summary { font-size: 12px; color: var(--muted); }
+  .speaker-turn > summary small { margin-left: 5px; }
   .segment { display: grid; grid-template-columns: 70px 1fr; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
   .timecode, .speaker-label { padding: 0; text-align: left; border: 0; color: var(--accent); background: none; align-self: start; }
   .timecode { font-size: 11px; margin-top: 3px; }

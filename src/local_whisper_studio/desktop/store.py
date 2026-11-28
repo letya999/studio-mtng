@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 Record = dict[str, Any]
+_SUMMARY_TABLES = {"summary_prompts", "summary_agents", "meeting_summaries"}
 
 _JOB_COLUMNS = {
     "source",
@@ -72,6 +73,15 @@ class Store:
                 CREATE TABLE IF NOT EXISTS event_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS uploads (
+                    id TEXT PRIMARY KEY, data TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS summary_prompts (
+                    id TEXT PRIMARY KEY, data TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS summary_agents (
+                    id TEXT PRIMARY KEY, data TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS meeting_summaries (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
                 );
             """)
@@ -192,7 +202,10 @@ class Store:
 
     def remove_transcript(self, job: Record, keep_recording: bool) -> None:
         with self.connection() as conn:
-            if keep_recording:
+            has_summary = conn.execute(
+                "SELECT 1 FROM meeting_summaries WHERE id = ?", (job["id"],)
+            ).fetchone()
+            if keep_recording or has_summary:
                 changed = self._patch(
                     conn, job["id"], dict(state="inbox", result=None, names={}, overrides={},
                     stage=None, progress=0, audio_processed=0, error=None), expected=job["state"],
@@ -216,14 +229,17 @@ class Store:
             )
 
     def records(self, table: str) -> list[Record]:
-        if table not in {"accounts", "calendars", "events", "destinations", "uploads"}:
+        collections = {"accounts", "calendars", "events", "destinations", "uploads"}
+        if table not in collections | _SUMMARY_TABLES:
             raise ValueError("Unknown collection")
         with self.connection() as conn:
             rows = conn.execute(f"SELECT data FROM {table}").fetchall()
         return [json.loads(row["data"]) for row in rows]
 
     def record(self, table: str, key: str) -> Record:
-        if table not in {"accounts", "events", "destinations", "uploads", "meeting_files"}:
+        if table not in {
+            "accounts", "events", "destinations", "uploads", "meeting_files"
+        } | _SUMMARY_TABLES:
             raise ValueError("Unknown collection")
         with self.connection() as conn:
             row = conn.execute(f"SELECT data FROM {table} WHERE id = ?", (key,)).fetchone()
@@ -232,7 +248,7 @@ class Store:
         return json.loads(row["data"])
 
     def put(self, table: str, data: Record) -> None:
-        if table not in {"accounts", "destinations", "uploads", "meeting_files"}:
+        if table not in {"accounts", "destinations", "uploads", "meeting_files", *_SUMMARY_TABLES}:
             raise ValueError("Unknown collection")
         with self.connection() as conn:
             conn.execute(
@@ -246,6 +262,16 @@ class Store:
     def remove_meeting_file(self, id: str) -> None:
         with self.connection() as conn:
             conn.execute("DELETE FROM meeting_files WHERE id = ?", (id,))
+
+    def remove_summary_item(self, table: str, key: str) -> None:
+        queries = {
+            "summary_agents": "DELETE FROM summary_agents WHERE id = ?",
+            "summary_prompts": "DELETE FROM summary_prompts WHERE id = ?",
+        }
+        if table not in queries:
+            raise ValueError("Unknown collection")
+        with self.connection() as conn:
+            conn.execute(queries[table], (key,))
 
     def sync_calendars(self, account: str, calendars: list[Record]) -> None:
         with self.connection() as conn:

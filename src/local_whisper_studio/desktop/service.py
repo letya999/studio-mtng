@@ -18,6 +18,7 @@ from .google import Google, save_secret, secret
 from .jobs import Jobs, copy_safe, md5_file, media_stem
 from .obs import OBS, local_obs, obs_host
 from .store import Record, Store
+from .summaries import Summaries
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov"}
 
@@ -40,6 +41,7 @@ class Studio:
         self.emit = emit
         self.google = Google(self.store, emit)
         self.jobs = Jobs(self.store, PATHS, emit)
+        self.summaries = Summaries(self.store, PATHS.outputs_dir)
         self.obs = OBS(
             self.store.settings,
             lambda: secret(password_key(self.store.settings().get("obs_host", "127.0.0.1"))),
@@ -61,16 +63,19 @@ class Studio:
 
     def snapshot(self) -> Record:
         settings = self.store.settings()
+        jobs = self.store.jobs()
         return {
             "version": 1,
-            "jobs": self.store.jobs(),
+            "jobs": jobs,
             "events": self.store.records("events"),
             "event_tags": self.store.event_tags(),
+            "summaries": self.summaries.snapshot(jobs),
             "calendars": self.store.records("calendars"),
             "accounts": self.store.records("accounts"),
             "destinations": self.store.records("destinations"),
             "obs": self.obs.status(),
-            "settings": {k: v for k, v in settings.items() if k != "obs_last_started"},
+            "settings": {k: v for k, v in settings.items()
+                         if k != "obs_last_started" and not k.startswith("summary_default_")},
             "models": self.jobs.catalog(),
             "default_model": DEFAULT_MODEL,
             "syncing": self.google.synchronizing,
@@ -410,6 +415,16 @@ class Studio:
             "importHistory": self.jobs.import_history,
             "match": self.match,
             "transcript": self.transcript,
+            "summarySettings": self.summaries.settings,
+            "saveSummaryPrompt": self.summaries.save_prompt,
+            "saveSummaryAgent": self.summaries.save_agent,
+            "summaryAgentSecret": self.summaries.agent_secret,
+            "summaryDefault": self.summaries.defaults,
+            "removeSummaryItem": self.summaries.remove,
+            "prepareSummary": self.summaries.prepare,
+            "finishSummary": self.summaries.finish,
+            "getSummary": self.summaries.get,
+            "setSummary": self.summaries.set,
             "names": self.jobs.name_speakers,
             "media": self.media,
             "location": self.location,

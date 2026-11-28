@@ -4,6 +4,8 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 
+const allowed = new Set(['recordStart', 'submitTranscription', 'summaryOptions', 'summarize', 'getSummary', 'setSummary'])
+
 export async function startMcpControl(
   data: string, run: (method: string, args: Record<string, unknown>) => Promise<unknown>,
 ) {
@@ -23,7 +25,7 @@ export async function startMcpControl(
       return
     }
     const method = req.url?.slice(1)
-    if (req.method !== 'POST' || (method !== 'recordStart' && method !== 'submitTranscription') ||
+    if (req.method !== 'POST' || !method || !allowed.has(method) ||
         req.headers['content-type'] !== 'application/json') {
       reply(400, { error: 'Invalid desktop command' })
       return

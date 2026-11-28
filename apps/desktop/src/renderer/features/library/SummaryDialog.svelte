@@ -1,0 +1,72 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import type { Desktop, Job, SummarySettings } from '../../../shared/contracts'
+  import type { Words } from '../../../shared/i18n'
+  import Modal from '../../shared/ui/Modal.svelte'
+  import Button from '../../shared/ui/Button.svelte'
+  let { job, api, words, close, started, configure }: {
+    job: Job; api: Desktop; words: Words; close: () => void; started: () => void; configure: () => void
+  } = $props()
+  let options = $state<SummarySettings>()
+  let selectedPrompt = $state('')
+  let selectedAgent = $state('')
+  let custom = $state('')
+  let comment = $state('')
+  let error = $state('')
+  let busy = $state(false)
+  onMount(() => { void api.call<SummarySettings>('summarySettings').then((settings) => {
+    options = settings
+    selectedPrompt = settings.default_prompt
+    selectedAgent = settings.agents.some((item) => item.id === settings.default_agent) ? settings.default_agent : ''
+  }).catch((reason: Error) => { error = reason.message }) })
+
+  async function send(event: SubmitEvent) {
+    event.preventDefault()
+    if (busy) return
+    busy = true
+    error = ''
+    try {
+      await api.call('summarize', {
+        id: job.id, agent_id: selectedAgent, prompt_id: selectedPrompt === 'custom' ? '' : selectedPrompt,
+        prompt: selectedPrompt === 'custom' ? custom : '', comment,
+      })
+      started()
+    } catch (reason) { error = (reason as Error).message }
+    finally { busy = false }
+  }
+</script>
+
+<Modal title={words.sendSummary} label={words.close} {close}>
+  <form class="form" onsubmit={send}>
+    <p class="overflow">{job.title}</p>
+    {#if options?.agents.length}
+      <label class="field">{words.chooseAgent}
+        <select bind:value={selectedAgent} required>
+          <option value="">{words.chooseAgent}</option>
+          {#each options.agents as agent (agent.id)}
+            <option value={agent.id}>{agent.name}{agent.model ? ' · ' + agent.model : ''}{agent.reasoning ? ' · ' + agent.reasoning : ''}{agent.id === options.default_agent ? ' · ' + words.currentDefault : ''}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="field">{words.summaryPrompt}
+        <select bind:value={selectedPrompt} required>
+          {#each options.prompts as prompt (prompt.id)}
+            <option value={prompt.id}>{prompt.builtin ? words.summaryHeading : prompt.name}{prompt.id === options.default_prompt ? ' · ' + words.currentDefault : ''}</option>
+          {/each}
+          <option value="custom">{words.customPrompt}</option>
+        </select>
+      </label>
+      {#if selectedPrompt === 'custom'}
+        <label class="field">{words.promptText}<textarea bind:value={custom} required maxlength="24000" rows="4"></textarea></label>
+      {/if}
+      <label class="field">{words.summaryComment}<textarea bind:value={comment} maxlength="8000" rows="3"></textarea></label>
+      <div class="modal-footer">
+        <Button type="submit" tone="primary" disabled={busy || !selectedAgent || selectedPrompt === 'custom' && !custom.trim()}>{words.summarySend}</Button>
+      </div>
+    {:else if options}
+      <p class="muted">{words.noAgents}</p>
+      <div class="modal-footer"><Button onclick={configure}>{words.configureAgents}</Button></div>
+    {/if}
+    {#if error}<p class="small overflow" role="alert">{error}</p>{/if}
+  </form>
+</Modal>

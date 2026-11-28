@@ -1,9 +1,9 @@
 import { join } from 'node:path'
 import {
   app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, nativeImage, protocol, screen,
-  session, shell, Tray,
+  safeStorage, session, shell, Tray,
 } from 'electron'
-import type { FileKind, Snapshot, StudioEvent } from '../shared/contracts'
+import type { FileKind, MeetingSummary, Snapshot, StudioEvent } from '../shared/contracts'
 import { args, command, data, Engine } from './engine'
 import { Diagnostics, safeError } from './diagnostics'
 import { wavResponse } from './media'
@@ -12,6 +12,7 @@ import { NativeCapture } from './nativeCapture'
 import { openLink } from './openLink'
 import { startMcpControl } from './mcpControl'
 import { launchMedia, mediaExtensions } from './mediaLaunch'
+import { SummaryCommands } from './summaries'
 
 let main: BrowserWindow | undefined
 let panel: BrowserWindow | undefined
@@ -31,6 +32,8 @@ const methods = new Set([
   'cancel', 'importHistory', 'match', 'transcript', 'names', 'preload', 'authorize', 'cancelAuthorize',
   'disconnect', 'sync', 'folders', 'driveFolder', 'localFolder', 'export', 'detector',
   'meetingFile', 'attachMeetingFile', 'suggestMeetingFiles', 'setOAuthClient', 'setEventTags',
+  'summarySettings', 'saveSummaryPrompt', 'saveSummaryAgent', 'summaryDefault', 'removeSummaryItem',
+  'summarize', 'openSummary',
 ])
 const icon = join(app.getAppPath(), 'resources', 'icon.png')
 const liveIcon = join(app.getAppPath(), 'resources', 'icon-recording.png')
@@ -56,12 +59,48 @@ const engine = new Engine((event) => {
   if (!quitting) diagnostics.write('system', 'engine.disconnected', { errorType: reason.name }, 'error')
 })
 
+async function checkKeyStorage() {
+  if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'
+    || !await safeStorage.isAsyncEncryptionAvailable()) {
+    throw new Error('Unlock the operating system key store before saving or using an API key.')
+  }
+}
+
+const summaries = new SummaryCommands(engine, {
+  encrypt: async (value) => {
+    await checkKeyStorage()
+    return (await safeStorage.encryptStringAsync(value)).toString('base64')
+  },
+  decrypt: async (value) => {
+    await checkKeyStorage()
+    try { return (await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'))).result }
+    catch { throw new Error('The API key could not be decrypted. Replace it in AI Agents.') }
+  },
+})
+
+async function runCommand(method: string, fields: Record<string, unknown> = {}) {
+  switch (method) {
+    case 'snapshot': return currentSnapshot()
+    case 'recordStart': case 'recordStop': return record(method === 'recordStart')
+    case 'summarySettings': return summaries.settings()
+    case 'saveSummaryAgent': return summaries.save(fields)
+    case 'summaryDefault': return summaries.setDefault(fields)
+    case 'summarize': return summaries.summarize(fields, false)
+    case 'openSummary': {
+      const item = await engine.call<MeetingSummary | null>('getSummary', { id: fields.id })
+      if (!item?.available || !item.path) throw new Error('The Markdown summary is missing.')
+      const error = await shell.openPath(item.path)
+      if (error) shell.showItemInFolder(item.path)
+      return
+    }
+    default: return engine.call(method, fields)
+  }
+}
+
 async function userCommand(method: string, parameters?: Record<string, unknown>) {
   const started = Date.now()
   try {
-    const result = method === 'snapshot' ? await currentSnapshot()
-      : method === 'recordStart' || method === 'recordStop' ? await record(method === 'recordStart')
-        : await engine.call(method, parameters)
+    const result = await runCommand(method, parameters)
     if (method !== 'snapshot') {
       const resultId = method === 'importMedia' ? (result as { id?: string })?.id : undefined
       diagnostics.write('system', method, { job: jobId(parameters?.id ?? resultId),
@@ -337,6 +376,7 @@ else {
         transcript: [{ name: 'Transcript', extensions: ['md', 'txt', 'srt', 'vtt', 'pdf', 'docx', 'csv'] }],
         media: [{ name: 'Audio / Video', extensions: mediaExtensions }],
         obs: [{ name: 'OBS Studio', extensions: process.platform === 'win32' ? ['exe'] : ['*'] }],
+        agent: [{ name: 'CLI executable', extensions: process.platform === 'win32' ? ['exe', 'com'] : ['*'] }],
       }
       const options: Electron.OpenDialogOptions = kind === 'directory'
         ? { properties: ['openDirectory'] }
@@ -405,6 +445,14 @@ else {
     if (initialMedia) queueFromLaunch(initialMedia)
     void startMcpControl(data, async (method, values) => {
       if (method === 'submitTranscription') return queueExternal(values)
+      if (method === 'summarize') return summaries.summarize(values, true)
+      if (method === 'summaryOptions') {
+        const { agents, prompts, default_agent, default_prompt } = await summaries.settings()
+        return { agents: agents.map(({ id, name, kind, model, reasoning, detected }) => ({
+          id, name, kind, model, reasoning, detected,
+        })), prompts: prompts.map(({ id, name }) => ({ id, name })), default_agent, default_prompt }
+      }
+      if (method === 'getSummary' || method === 'setSummary') return engine.call(method, values)
       await userCommand('recordStart')
       const info = (await currentSnapshot()).recording
       if (!info?.active) throw new Error('Recording did not start. Check studio-mtng recording settings.')

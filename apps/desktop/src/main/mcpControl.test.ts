@@ -21,9 +21,12 @@ test('local MCP control rejects unknown or unauthorized commands and forwards ap
     })
     expect((await post('submitTranscription', 'wrong')).status).toBe(401)
     expect((await post('removeTranscript', token)).status).toBe(400)
+    expect((await post('saveSummaryAgent', token)).status).toBe(400)
+    expect((await post('summaryAgentSecret', token)).status).toBe(400)
     const response = await post('submitTranscription', token)
     expect(await response.json()).toEqual({ result: { id: 'queued' } })
-    expect(calls).toEqual([['submitTranscription', submit]])
+    expect((await post('summarize', token)).status).toBe(200)
+    expect(calls).toEqual([['submitTranscription', submit], ['summarize', submit]])
   } finally {
     close()
     await rm(data, { recursive: true, force: true })
