@@ -30,6 +30,7 @@ test-results/
 .ai-stp/
 data/*.sqlite3*
 data/oauth/
+data/prompts/
 **/.mcp-control.json*
 **/oauth/google-oauth.json
 **/oauth/*.tmp

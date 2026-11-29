@@ -116,6 +116,8 @@ class OBS:
         self.started = ""
         self.mode = "obs"
         self.url = ""
+        self.capture_id: str | None = None
+        self.metadata: Record = {}
         self.problem = ""
         self.refresh = Event()
         self.thread = Thread(target=self._listen, daemon=True)
@@ -133,6 +135,8 @@ class OBS:
             "recording": self.recording,
             "started": self.started,
             "origin": self.mode,
+            "capture_id": self.capture_id,
+            "metadata": self.metadata,
             "problem": self.problem,
             "binary": str(obs_binary(self.config().get("obs_path", "")) or ""),
         }
@@ -164,12 +168,16 @@ class OBS:
         if not self.ready.wait(16):
             raise RuntimeError("Enable OBS WebSocket in Tools and check the port and password.")
 
-    def begin(self, origin: str = "obs", url: str = "") -> bool:
+    def begin(
+        self, origin: str = "obs", url: str = "",
+        capture_id: str | None = None, metadata: Record | None = None,
+    ) -> bool:
         with self.control:
             self.prepare()
             if self.request("GetRecordStatus")["outputActive"]:
                 return False
             self.mode, self.url = origin, url
+            self.capture_id, self.metadata = capture_id, dict(metadata or {})
             self.request("StartRecord")
             deadline = monotonic() + 6
             while monotonic() < deadline:
@@ -177,6 +185,7 @@ class OBS:
                     return True
                 sleep(0.2)
             self.mode, self.url = "obs", ""
+            self.capture_id, self.metadata = None, {}
             raise RuntimeError(
                 "OBS did not start recording. Open OBS and check its recording settings "
                 "and output folder."
@@ -305,6 +314,9 @@ class OBS:
         if self.recording and not self.started:
             elapsed = state.get("outputDuration", 0) / 1000
             self.started = utc(datetime.now(UTC) - timedelta(seconds=elapsed))
+            active = self.config().get("active_recording") or {}
+            self.capture_id = active.get("capture_id")
+            self.metadata = active.get("metadata") or {}
             self.remember({"obs_last_started": self.started})
         if not self.recording and self.started:
             self.started = ""
@@ -342,10 +354,15 @@ class OBS:
                             raise FileNotFoundError(
                                 "OBS saved the file remotely. Set the shared recordings folder."
                             )
-                    self.finished(path, started, self.mode, self.url)
+                    self.finished(
+                        path, started, self.mode, self.url,
+                        capture_id=self.capture_id, metadata=self.metadata,
+                    )
+                    self.remember({"active_recording": None})
             except OSError as exc:
                 self.problem = str(exc)
                 if self.report:
                     self.report("failure", {"message": self.problem})
             finally:
                 self.started, self.mode, self.url = "", "obs", ""
+                self.capture_id, self.metadata = None, {}

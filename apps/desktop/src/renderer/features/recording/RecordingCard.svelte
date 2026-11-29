@@ -20,6 +20,7 @@
   let diarize = $state(true)
   let count = $state<number>()
   let track = $state<number>()
+  let summarize = $state(false)
   let initialized = ''
 
   $effect(() => {
@@ -53,7 +54,7 @@
       title: title.trim(), description: description.trim(), meeting_url: link.trim(),
       attendees: attendees.split(/[\n;]+/).map((value) => value.trim()).filter(Boolean),
       event_key: chosen || null, model, diarize, speaker_count: count ?? null,
-      track: track == null ? null : track - 1,
+      track: track == null ? null : track - 1, summarize,
     })
   }
 </script>
@@ -74,6 +75,7 @@
     <label class="field">{words.pickEvent}
       <select value={chosen} onchange={(event) => fill(event.currentTarget.value)}>
         <option value="">{words.noMatch}</option>
+        <option value="local">{words.createLocalMeeting}</option>
         {#each candidates as item}
           <option value={item.id}>{time(item.start, locale)} · {item.title || words.noMeeting} · {item.calendar_name}
             · {accounts.find((account) => account.id === item.account)?.email ?? item.account}</option>
@@ -89,6 +91,7 @@
       <label class="field">{words.description}<textarea bind:value={description} rows="3"></textarea></label>
       <label class="field">{words.attendees}<textarea bind:value={attendees} rows="3"></textarea></label>
     </div>
+    <label class="check"><input type="checkbox" bind:checked={summarize} />{words.prepareSummary}</label>
     <label class="field">{words.model}<select bind:value={model}>
       {#each models.filter((item) => item.quantization || item.id === defaultModel) as item}
         <option value={item.id}>{item.id}</option>

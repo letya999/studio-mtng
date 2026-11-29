@@ -1,0 +1,204 @@
+import { expect, test } from '@playwright/test'
+import { messages as words } from '../src/shared/i18n'
+import { job, meeting, pendingJob } from './desktopFixture'
+import type {} from './harness'
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => window.testHarness.render('App'))
+})
+
+test('send a recording to an agent and read the resulting Markdown table', async ({ page }) => {
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.sendSummary }).click()
+  await page.getByLabel(words.summaryComment).fill('Show owners')
+  await page.getByRole('button', { name: words.summarySend }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('heading', { name: 'Launch decisions' })).toBeVisible()
+  await expect(page.getByRole('row', { name: 'Ship on Tuesday Alex' })).toBeVisible()
+})
+
+test('edit a prompt in source, preview its table and restore a saved revision', async ({ page }) => {
+  await page.getByRole('button', { name: words.prompts, exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
+  await page.getByRole('button', { name: words.markdownSource, exact: true }).click()
+  await page.getByRole('textbox', { name: words.promptText }).fill('| Current |\n| --- |\n| Plan |')
+  await page.getByRole('button', { name: words.markdownPreview, exact: true }).click()
+  await expect(page.getByRole('cell', { name: 'Plan' })).toBeVisible()
+  await page.getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByText(/Version 2/)).toBeVisible()
+  await page.getByRole('button', { name: words.promptHistory }).click()
+  await page.getByRole('combobox', { name: words.promptHistory }).selectOption('1')
+  await page.getByRole('button', { name: words.restorePrompt }).click()
+  await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
+  await expect(page.getByText(/Version 3/)).toBeVisible()
+})
+
+test('link an inbox recording to a meeting and queue it for transcription', async ({ page }) => {
+  await page.evaluate((id) => {
+    window.testHarness.snapshot.jobs = window.testHarness.snapshot.jobs.map((item) =>
+      item.id === id ? { ...item, state: 'failed', error: 'Transcription failed' } : item)
+  }, pendingJob.id)
+  await page.getByRole('button', { name: new RegExp('^' + words.inbox) }).click()
+  await page.getByRole('button', { name: /Pending recording/ }).click()
+  await page.locator('.job-heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.retry }).click()
+  await page.getByLabel(words.pickEvent).selectOption(meeting.id)
+  await page.getByRole('button', { name: words.transcribe, exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('button', { name: /Launch planning.*Queued/ })).toBeVisible()
+})
+
+test('submit several recordings as one batch and keep a file error isolated', async ({ page }) => {
+  await page.evaluate(() => window.testHarness.mediaSelection.paths.push('/week/one.wav', '/week/broken.wav', '/week/two.wav'))
+  await page.getByRole('button', { name: words.importMedia }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByText('one.wav')).toBeVisible()
+  await expect(page.getByText('two.wav')).toBeVisible()
+  await page.getByRole('button', { name: words.transcribe, exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  const batch = await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'submitTranscriptionBatch'))
+  expect(batch?.fields?.paths).toEqual(['/week/one.wav', '/week/broken.wav', '/week/two.wav'])
+  await expect(page.getByRole('button', { name: /one\.wav/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /two\.wav/ })).toBeVisible()
+})
+
+test('move a transcript Markdown file into a folder chosen in Explorer', async ({ page }) => {
+  await page.evaluate(() => { window.studio!.choose = async () => '/target/transcripts' })
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  await page.locator('[data-export-kind=transcript]').getByRole('button', { name: words.moveToFolder }).click()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'export')?.fields))
+    .toMatchObject({ id: 'a'.repeat(32), destination: 'local-transcript', remove_video: false })
+  expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'localFolder')?.fields))
+    .toEqual({ path: '/target/transcripts', kind: 'transcript' })
+})
+
+test('open the export dialog from library row actions', async ({ page }) => {
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  await expect(page.getByRole('dialog', { name: words.exportFiles })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Launch recording' })).toBeVisible()
+})
+
+test('rename a recording from the library actions', async ({ page }) => {
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.renameRecording }).click()
+  await page.getByRole('dialog').getByLabel(words.title).fill('Launch decision record')
+  await page.getByRole('dialog').getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('button', { name: /Launch decision record/ })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'linkMeeting')?.fields))
+    .toMatchObject({ id: job.id, metadata: { title: 'Launch decision record' } })
+})
+
+test('rename a failed task without requeueing it', async ({ page }) => {
+  await page.evaluate((id) => {
+    window.testHarness.snapshot.jobs = window.testHarness.snapshot.jobs.map((item) =>
+      item.id === id ? { ...item, state: 'failed', error: 'Transcription failed' } : item)
+  }, pendingJob.id)
+  await page.getByRole('button', { name: new RegExp('^' + words.inbox) }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Pending recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.renameRecording }).click()
+  await page.getByRole('dialog').getByLabel(words.title).fill('Recovered interview')
+  await page.getByRole('dialog').getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByRole('button', { name: /Recovered interview/ })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'queue'))).toBeUndefined()
+})
+
+test('save speaker names typed into the labeling dialog', async ({ page }) => {
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.who }).click()
+  await page.getByLabel(words.otherName).fill('Alexandra')
+  await page.getByRole('dialog').getByRole('button', { name: words.saveNames }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'names')?.fields))
+    .toMatchObject({ id: job.id, names: { SPEAKER_00: 'Alexandra' } })
+  await expect(page.getByText('Alexandra', { exact: true }).first()).toBeVisible()
+})
+
+test('delete a failed transcription task after confirmation', async ({ page }) => {
+  await page.evaluate(() => {
+    window.testHarness.snapshot.jobs = window.testHarness.snapshot.jobs.map((item) => item.state === 'inbox'
+      ? { ...item, state: 'failed', error: 'Transcription failed' }
+      : item)
+  })
+  await page.getByRole('button', { name: new RegExp('^' + words.inbox) }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Pending recording' })
+  await expect(row).toContainText('Transcription failed', { timeout: 3000 })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.deleteTask }).click()
+  await expect(page.getByRole('dialog')).toContainText(words.deleteTranscriptionTaskDetail)
+  await page.getByRole('dialog').getByRole('button', { name: words.deleteTask }).click()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'deleteTask')?.fields?.id)).toBe('b'.repeat(32) + ':transcription')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(row).toBeHidden()
+})
+
+test('show only queued, running and failed tasks', async ({ page }) => {
+  await page.evaluate(({ job, pendingJob }) => {
+    window.testHarness.snapshot.tasks = [
+      { id: job.id + ':transcription', job_id: job.id, kind: 'transcription', title: 'Completed recording', started: job.started, event_key: null, state: 'ready', stage: null, progress: 1, error: null, result: job.result, result_available: true, action: '' },
+      { id: pendingJob.id + ':transcription', job_id: pendingJob.id, kind: 'transcription', title: pendingJob.title, started: pendingJob.started, event_key: null, state: 'running', stage: 'transcribe', progress: 0.4, error: null, result: null, result_available: false, action: 'cancel' },
+      { id: job.id + ':summary', job_id: job.id, kind: 'summary', title: job.title, started: job.started, event_key: null, state: 'failed', stage: 'summary', progress: 0, error: 'Agent failed', result: null, result_available: false, action: 'retry_summary' },
+    ]
+  }, { job, pendingJob })
+  await page.getByRole('button', { name: new RegExp('^' + words.inbox) }).click()
+  await expect(page.getByText('Pending recording')).toBeVisible()
+  await expect(page.getByText('Agent failed')).toBeVisible()
+  await expect(page.getByText('Completed recording')).toHaveCount(0)
+})
+
+test('open the linked recording from a calendar meeting', async ({ page }) => {
+  await page.getByRole('button', { name: /Launch planning/ }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await expect(page.getByRole('heading', { name: 'Launch recording' })).toBeVisible()
+  await expect(page.getByText('Ship on Tuesday.')).toBeVisible()
+})
+
+test('search library recordings by tags', async ({ page }) => {
+  await page.evaluate((id) => { window.testHarness.snapshot.event_tags = { [id]: ['Release'] } }, meeting.id)
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByLabel(words.searchRecordingTags).fill('Release')
+  await expect(page.getByRole('button', { name: /Launch recording/ })).toBeVisible()
+  await page.getByLabel(words.searchRecordingTags).fill('Missing')
+  await expect(page.getByText(words.noRecordingTagMatches)).toBeVisible()
+})
+
+test('use the same recording actions in the library row and transcript heading', async ({ page }) => {
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  const rowActions = await page.getByRole('menuitem').allTextContents()
+  await page.keyboard.press('Escape')
+  await row.getByRole('button', { name: /Launch recording/ }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  const detailActions = await page.getByRole('menuitem').allTextContents()
+  expect(detailActions).toEqual(rowActions)
+})
+
+test('show diarization models in a separate models group', async ({ page }) => {
+  await page.evaluate(() => {
+    window.testHarness.snapshot.models = [
+      ...window.testHarness.snapshot.models,
+      { id: 'sherpa-onnx-pyannote-segmentation-3-0', role: 'segmentation', path: '/models/seg', bytes: 5_000_000, ready: true, downloading: false, quantization: null },
+      { id: 'wespeaker_en_voxceleb_resnet34_LM.onnx', role: 'embedding', path: '/models/emb.onnx', bytes: 6_000_000, ready: false, downloading: false, quantization: null },
+    ]
+  })
+  await page.getByRole('button', { name: words.models, exact: true }).click()
+  await expect(page.getByRole('heading', { name: words.speechModels })).toBeVisible({ timeout: 3000 })
+  await expect(page.getByRole('heading', { name: words.diarizationModels })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'sherpa-onnx-pyannote-segmentation-3-0' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'wespeaker_en_voxceleb_resnet34_LM.onnx' })).toBeVisible()
+})

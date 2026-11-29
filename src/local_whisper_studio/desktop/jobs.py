@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -11,11 +12,18 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from ..audio import extract_audio_16k_mono, has_audible_audio, wav_duration
+from ..audio import (
+    extract_audio_16k_mono,
+    has_audible_audio,
+    media_duration,
+    preview_filename,
+    wav_duration,
+)
 from ..settings import DEFAULT_MODEL, DEFAULT_QUANTIZATION, SUPPORTED_EXTENSIONS, AppPaths
 from ..storage import transcript_from_dict, transcript_to_dict, write_outputs
 from ..transcriber import load_asr_model, transcribe_audio
-from .calendar import utc
+from .calendar import infer_media_interval, utc
+from .diarization_runner import run_diarization_process
 from .store import Record, Store
 
 SPEECH_MODELS = {
@@ -68,14 +76,31 @@ def md5_file(path: Path) -> str:
         return hashlib.file_digest(source, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
 
 
+def replace_text(target: Path, text: str) -> None:
+    temporary = target.with_name(f".{uuid4().hex}.part")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def media_fingerprint(path: Path) -> str:
+    return f"{path.stat().st_size}:{md5_file(path)}"
+
+
 class Jobs:
     def __init__(self, store: Store, paths: AppPaths, emit: Callable) -> None:
         self.store, self.paths, self.emit = store, paths, emit
         self.wake = Event()
         self.model_lock = Lock()
+        self.process_lock = Lock()
+        self.diarization_processes = set()
+        self.preview_tasks = {}
         self.downloading: set[str] = set()
         self.store.recover()
         self._restore_pending_transcripts()
+        self._recover_interrupted_transcripts()
         for job in self.store.jobs():
             if job["audio_duration"] is None:
                 audio = self.paths.recordings_dir / job["id"] / "audio_16k_mono.wav"
@@ -86,12 +111,56 @@ class Jobs:
 
     def start(self) -> None:
         for marker in self.paths.recordings_dir.glob("*/capture.json"):
-            if marker.with_name("source.webm").is_file():
-                try:
+            try:
+                if marker.with_name("source.webm").is_file():
                     self.native_finished(marker.parent.name)
-                except (OSError, ValueError, KeyError):
-                    continue
+                elif marker.with_name("source.webm.part").is_file():
+                    self.native_interrupted(marker.parent.name)
+            except (OSError, ValueError, KeyError):
+                continue
+        Thread(target=self._backfill_fingerprints, daemon=True).start()
         self.thread.start()
+
+    def close(self) -> None:
+        with self.process_lock:
+            processes = list(self.diarization_processes)
+        for process in processes:
+            with contextlib.suppress(OSError, ProcessLookupError):
+                process.terminate()
+        for process in processes:
+            try:
+                process.wait(timeout=2)
+            except Exception:
+                with contextlib.suppress(OSError, ProcessLookupError):
+                    process.kill()
+
+    def _metadata_fields(self, metadata: Record) -> Record:
+        fields: Record = {}
+        event_key = metadata.get("event_key")
+        if isinstance(event_key, str) and event_key and not event_key.startswith("local:"):
+            try:
+                event = self.store.record("events", event_key)
+            except ValueError:
+                event = {}
+            for key in ("description", "attendees", "meeting_url"):
+                if event.get(key) not in (None, ""):
+                    fields[key] = event[key]
+            if event.get("title"):
+                fields["title"] = event["title"]
+        limits = {"title": 160, "description": 32000, "meeting_url": 2048, "event_key": 40}
+        for key, limit in limits.items():
+            value = metadata.get(key)
+            if isinstance(value, str) and len(value) <= limit and (value or key == "event_key"):
+                fields[key] = value or None
+        people = metadata.get("attendees")
+        if isinstance(people, list) and len(people) <= 100:
+            fields["attendees"] = [str(person)[:160] for person in people]
+        fields["summary_requested"] = int(metadata.get("summarize") is True)
+        return fields
+
+    def _auto_queue(self, id: str) -> None:
+        with contextlib.suppress(ValueError, KeyError):
+            self.queue(id, {"model": self.store.settings().get("model")})
 
     def native_finished(self, id: str) -> Record:
         if not re.fullmatch(r"[a-f0-9]{32}", id):
@@ -105,10 +174,40 @@ class Jobs:
         metadata = json.loads((directory / "capture.json").read_text(encoding="utf-8"))
         started = datetime.fromisoformat(metadata["started"])
         ended = datetime.fromtimestamp(source.stat().st_mtime, UTC)
+        fields = self._metadata_fields(metadata.get("metadata") or {})
+        title = fields.pop("title", None) or (
+            "Screen recording" if metadata["mode"] == "screen" else "Microphone recording"
+        )
         added = self.store.add_job(
             id=id, source=str(source), started=utc(started), ended=utc(max(started, ended)),
-            title="Screen recording" if metadata["mode"] == "screen" else "Microphone recording",
-            origin="native",
+            title=title, origin="native", capture_id=id, capture_state="complete", **fields,
+        )
+        if added:
+            self._auto_queue(id)
+            self.emit("recorded", {"id": id})
+        return self.store.job(id)
+
+    def native_interrupted(self, id: str) -> Record:
+        if not re.fullmatch(r"[a-f0-9]{32}", id):
+            raise ValueError("Invalid recording ID.")
+        try:
+            return self.store.job(id)
+        except ValueError:
+            pass
+        directory = self.paths.recordings_dir / id
+        source = directory / "source.webm.part"
+        metadata = json.loads((directory / "capture.json").read_text(encoding="utf-8"))
+        started = datetime.fromisoformat(metadata["started"])
+        ended = datetime.fromtimestamp(source.stat().st_mtime, UTC)
+        fields = self._metadata_fields(metadata.get("metadata") or {})
+        title = fields.pop("title", None) or "Interrupted recording"
+        added = self.store.add_job(
+            id=id, source=str(source), started=utc(started), ended=utc(max(started, ended)),
+            title=title, origin="native", capture_id=id, capture_state="incomplete",
+            state="failed",
+            error="The recording file was not closed before studio-mtng stopped. "
+                  "The partial file was kept; retry transcription or delete the recording.",
+            **fields,
         )
         if added:
             self.emit("recorded", {"id": id})
@@ -122,43 +221,150 @@ class Jobs:
         self.store.patch(job["id"], **updates)
         job.update(updates)
 
-    def import_media(self, media: str, meeting: Record | None = None) -> Record:
-        source = Path(media).resolve(strict=True)
+    @staticmethod
+    def _media_path(job: Record) -> Path | None:
+        for value in (job.get("source"), job.get("renamed_to")):
+            if value:
+                path = Path(value)
+                if path.is_file():
+                    return path
+        return None
+
+    def _fingerprint_job(self, job: Record) -> str | None:
+        path = self._media_path(job)
+        if not path:
+            return None
+        try:
+            fingerprint = media_fingerprint(path)
+        except OSError:
+            return None
+        self.store.backfill_fingerprint(job["id"], fingerprint)
+        job["fingerprint"] = fingerprint
+        return fingerprint
+
+    def _find_fingerprint(self, fingerprint: str) -> Record | None:
+        existing = self.store.find_fingerprint(fingerprint)
+        if existing:
+            return existing
+        try:
+            size = int(fingerprint.split(":", 1)[0])
+        except (ValueError, IndexError):
+            return None
+        for job in self.store.jobs():
+            if job.get("fingerprint"):
+                continue
+            path = self._media_path(job)
+            try:
+                if not path or path.stat().st_size != size:
+                    continue
+            except OSError:
+                continue
+            if self._fingerprint_job(job) == fingerprint:
+                return self.store.job(job["id"])
+        return None
+
+    def _backfill_fingerprints(self) -> None:
+        for job in self.store.jobs():
+            if not job.get("fingerprint"):
+                self._fingerprint_job(job)
+
+    @staticmethod
+    def inspect_media(media: str) -> Record:
+        source = Path(media).expanduser().resolve(strict=True)
         if not source.is_file() or source.suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise ValueError("Choose a supported audio or video file")
+        duration = media_duration(source)
+        started, ended, dated = infer_media_interval(source, duration)
+        return {
+            "path": str(source), "name": source.name, "started": started, "ended": ended,
+            "duration": duration, "dated": dated, "fingerprint": media_fingerprint(source),
+        }
+
+    def import_media_once(
+        self, media: str, meeting: Record | None = None, batch_id: str | None = None
+    ) -> tuple[Record, bool]:
+        info = self.inspect_media(media)
+        source = Path(info["path"])
+        existing = self._find_fingerprint(info["fingerprint"]) or self.store.find_source(
+            info["path"]
+        )
+        if existing:
+            if not existing.get("fingerprint"):
+                self.store.patch(existing["id"], fingerprint=info["fingerprint"])
+                existing["fingerprint"] = info["fingerprint"]
+            return existing, False
         job_id = uuid4().hex
-        target = self.paths.recordings_dir / job_id / f"source{source.suffix.lower()}"
-        copy_safe(source, target)
-        when = utc(datetime.fromtimestamp(source.stat().st_mtime, UTC))
         fields = {} if meeting is None else {
             "event_key": meeting["id"], "description": meeting["description"],
             "attendees": meeting["attendees"], "meeting_url": meeting.get("meeting_url", ""),
         }
         self.store.add_job(
             id=job_id,
-            source=str(target),
+            source=info["path"],
             title=(meeting or {}).get("title") or source.stem,
-            started=when,
-            ended=when,
+            started=info["started"],
+            ended=info["ended"],
             origin="file",
+            audio_duration=info["duration"],
+            fingerprint=info["fingerprint"],
+            batch_id=batch_id,
+            capture_state="complete",
             **fields,
         )
-        return self.store.job(job_id)
+        return self.store.job(job_id), True
 
-    def obs_finished(self, media: str, started: str, origin: str, url: str = "") -> None:
+    def import_media(self, media: str, meeting: Record | None = None) -> Record:
+        return self.import_media_once(media, meeting)[0]
+
+    def locate_source(self, id: str, media: str) -> Record:
+        job = self.store.job(id)
+        info = self.inspect_media(media)
+        if job.get("fingerprint") and job["fingerprint"] != info["fingerprint"]:
+            raise ValueError("Choose the same recording file. Its contents do not match.")
+        self.store.patch(
+            id,
+            source=info["path"],
+            renamed_to=None,
+            fingerprint=info["fingerprint"],
+            error=None,
+            audio_duration=job["audio_duration"] or info["duration"],
+        )
+        return self.store.job(id)
+
+    def obs_finished(
+        self, media: str, started: str, origin: str, url: str = "",
+        capture_id: str | None = None, metadata: Record | None = None,
+    ) -> None:
         source = Path(media).resolve(strict=True)
         stat = source.stat()
-        job_id = uuid5(NAMESPACE_URL, f"{source}/{stat.st_size}/{stat.st_mtime_ns}").hex
+        duration = media_duration(source)
+        file_start, file_end, dated = infer_media_interval(source, duration)
+        if dated:
+            started, ended = file_start, file_end
+        else:
+            ended = utc(datetime.now(UTC))
+        if self.store.find_source(str(source)):
+            return
+        job_id = capture_id if capture_id and re.fullmatch(r"[a-f0-9]{32}", capture_id) else None
+        job_id = job_id or uuid5(NAMESPACE_URL, f"{source}/{stat.st_size}/{stat.st_mtime_ns}").hex
+        fields = self._metadata_fields(metadata or {})
+        if url and not fields.get("meeting_url"):
+            fields["meeting_url"] = url
+        title = fields.pop("title", None) or source.stem
         added = self.store.add_job(
             id=job_id,
             source=str(source),
-            title=source.stem,
+            title=title,
             started=started,
-            ended=utc(datetime.now(UTC)),
+            ended=ended,
             origin=origin,
-            meeting_url=url,
+            audio_duration=duration,
+            capture_id=capture_id,
+            capture_state="complete",
+            **fields,
         )
         if added:
+            self._auto_queue(job_id)
             self.emit("recorded", {"id": job_id})
 
     def import_history(self, directory: str) -> int:
@@ -220,6 +426,10 @@ class Jobs:
             )
             if key in edited
         }
+        if "summarize" in edited:
+            if type(edited["summarize"]) is not bool:
+                raise ValueError("Summary preparation must be true or false")
+            fields["summary_requested"] = int(edited["summarize"])
         return dict(model=model, speaker_count=count, track=track, **fields)
 
     def queue(self, id: str, metadata: Record | None = None) -> None:
@@ -273,6 +483,59 @@ class Jobs:
             raise
         return str(staged) if staged is not None else None
 
+    def delete_failed_task(self, id: str) -> Record:
+        job = self.store.job(id)
+        if job["state"] in {"ready", "review"} and job.get("diarization_state") == "failed":
+            self.store.patch_diarization(
+                id,
+                expected="failed",
+                diarization_state="off",
+                diarization_error=None,
+                diarization_progress=0,
+            )
+            return {"staged": "", "cleared": "diarization"}
+        if job["state"] not in {"failed", "cancelled"}:
+            raise ValueError("Only a failed or cancelled transcription task can be deleted.")
+        if not re.fullmatch(r"[a-f0-9]{32}", id):
+            raise ValueError("Invalid recording ID.")
+        folders = []
+        for label, root in (
+            ("outputs", self.paths.outputs_dir), ("recordings", self.paths.recordings_dir)
+        ):
+            folder = root / id
+            outside = folder.is_symlink() or folder.is_junction() or (
+                folder.exists() and not folder.is_dir()
+            )
+            if outside:
+                raise ValueError("The recording folder is outside the managed archive.")
+            if folder.is_dir():
+                folders.append((label, folder))
+        staged = None
+        moved = []
+        try:
+            if folders:
+                trash = self.paths.data_dir / ".trash"
+                trash.mkdir(exist_ok=True)
+                if trash.resolve() != trash or trash.is_junction():
+                    raise ValueError("The archive trash folder is outside the managed archive.")
+                staged = trash / f"task-{id}-{uuid4().hex}"
+                staged.mkdir()
+                for label, folder in folders:
+                    target = staged / label
+                    folder.rename(target)
+                    moved.append((target, folder))
+            self.store.delete_job(job)
+        except Exception:
+            for current, original in reversed(moved):
+                if current.exists():
+                    original.parent.mkdir(parents=True, exist_ok=True)
+                    current.rename(original)
+            raise
+        if staged is not None and not any(staged.iterdir()):
+            staged.rmdir()
+            staged = None
+        return {"staged": str(staged) if staged else "", "cleared": "transcription"}
+
     @staticmethod
     def _restore_transcript_files(staged: Path, output: Path) -> None:
         if not output.is_dir() or output.is_symlink() or output.is_junction():
@@ -301,18 +564,69 @@ class Jobs:
             except (ValueError, OSError):
                 continue
 
+    def _recover_interrupted_transcripts(self) -> None:
+        for job in self.store.jobs():
+            if job["state"] != "queued":
+                continue
+            speech = self.paths.outputs_dir / job["id"] / "speech.json"
+            if not speech.is_file():
+                continue
+            try:
+                raw = json.loads(speech.read_text(encoding="utf-8"))
+                transcript_from_dict(raw)
+                job["stem"] = job["stem"] or media_stem(job)
+                result = self._publish(job, raw)
+                self.store.patch(
+                    job["id"], state="ready", result=result, stem=job["stem"], progress=1,
+                    stage=None, error=None, diarization_state="queued" if job["diarize"] else "off",
+                    diarization_error="studio-mtng restarted before speaker separation finished."
+                    if job["diarize"] else None,
+                )
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
     def preview(self, id: str, track: int | None = None) -> Record:
         job = self.store.job(id)
         if track is not None and (not isinstance(track, int) or not 0 <= track <= 15):
             raise ValueError("Choose an audio track between 1 and 16")
-        target = self.paths.recordings_dir / id / "preview.wav"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=target.parent) as folder:
-            draft = Path(folder) / "preview.wav"
-            extract_audio_16k_mono(Path(job["source"]), draft, track=track, seconds=30)
-            audible = has_audible_audio(draft)
-            draft.replace(target)
-        return {"audible": audible}
+        key = f"{id}:{track if track is not None else 'auto'}"
+        current = self.preview_tasks.get(key)
+        target = self.paths.recordings_dir / id / preview_filename(track)
+        source = Path(job["source"])
+        try:
+            stat = source.stat()
+            signature = f"{stat.st_size}:{stat.st_mtime_ns}"
+        except OSError:
+            signature = ""
+        if current and current.get("running"):
+            return {"audible": False, "running": True}
+        if current and current.get("error"):
+            self.preview_tasks.pop(key, None)
+            raise ValueError(current["error"])
+        if current and current.get("signature") != signature:
+            self.preview_tasks.pop(key, None)
+            target.unlink(missing_ok=True)
+            current = None
+        if current and target.is_file():
+            return {"audible": bool(current.get("audible")), "running": False}
+        self.preview_tasks[key] = {"running": True}
+
+        def run() -> None:
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+                    draft = Path(folder) / "preview.wav"
+                    extract_audio_16k_mono(Path(job["source"]), draft, track=track, seconds=30)
+                    audible = has_audible_audio(draft)
+                    draft.replace(target)
+                self.preview_tasks[key] = {
+                    "audible": audible, "running": False, "signature": signature,
+                }
+            except Exception as exc:
+                self.preview_tasks[key] = {"running": False, "error": str(exc)}
+
+        Thread(target=run, daemon=True).start()
+        return {"audible": False, "running": True}
 
     def cancel(self, id: str) -> None:
         job = self.store.job(id)
@@ -322,22 +636,35 @@ class Jobs:
     def _work(self) -> None:
         while True:
             job = self.store.claim()
-            if job is None:
-                self.wake.wait(1)
-                self.wake.clear()
+            if job is not None:
+                try:
+                    self._process(job)
+                except Cancelled:
+                    continue
+                except Exception as exc:
+                    message = str(exc)
+                    if self.store.patch(
+                        job["id"], expected="running", state="failed", error=message
+                    ):
+                        failed = self.store.job(job["id"])
+                        self.emit("jobFailed", {
+                            "id": job["id"], "message": message, "stage": failed["stage"],
+                            "errorType": type(exc).__name__, "model": job["model"],
+                        })
                 continue
-            try:
-                self._process(job)
-            except Cancelled:
+            diarization = self.store.claim_diarization()
+            if diarization is not None:
+                self._diarize(diarization)
                 continue
-            except Exception as exc:
-                message = str(exc)
-                if self.store.patch(job["id"], expected="running", state="failed", error=message):
-                    failed = self.store.job(job["id"])
-                    self.emit("jobFailed", {
-                        "id": job["id"], "message": message, "stage": failed["stage"],
-                        "errorType": type(exc).__name__, "model": job["model"],
-                    })
+            self.wake.wait(1)
+            self.wake.clear()
+
+    def _write_speech(self, job_id: str, raw: Record) -> None:
+        base = self.paths.outputs_dir / job_id
+        base.mkdir(parents=True, exist_ok=True)
+        temp = base / "speech.part"
+        temp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        temp.replace(base / "speech.json")
 
     def _process(self, job: Record) -> None:
         job_id = job["id"]
@@ -364,6 +691,10 @@ class Jobs:
         if not source.is_file() and job["renamed_to"]:
             source = Path(job["renamed_to"])
             self.store.patch(job_id, source=str(source))
+        if not source.is_file():
+            raise FileNotFoundError(
+                "The recording file is missing. Use Locate file and choose the same file."
+            )
         audio = self.paths.recordings_dir / job_id / "audio_16k_mono.wav"
         extract_audio_16k_mono(source, audio, track=job["track"])
         duration = wav_duration(audio)
@@ -376,51 +707,22 @@ class Jobs:
                 audio,
                 model_name=job["model"],
                 quantization=DEFAULT_QUANTIZATION,
-                progress=lambda p, _: progress(0.08 + p * 0.65, "transcribe"),
+                progress=lambda p, _: progress(0.08 + p * 0.83, "transcribe"),
                 audio_progress=audio_progress,
             )
-            if not any(segment.text.strip() for segment in transcript.segments):
-                raise ValueError(
-                    "No speech detected. Listen to the recording, check the model "
-                    "and audio track, and retry."
-                )
-            if job["diarize"]:
-                from ..diarization import apply_diarization
-
-                progress(0.74, "diarize")
-                for segment in transcript.segments:
-                    segment.speaker = "UNKNOWN"
-                apply_diarization(
-                    transcript.segments,
-                    audio,
-                    num_speakers=job["speaker_count"] or -1,
-                    progress=lambda p, _: progress(0.74 + p * 0.2, "diarize"),
-                )
-        progress(0.96, "export")
+        if not any(segment.text.strip() for segment in transcript.segments):
+            raise ValueError(
+                "No speech detected. Listen to the recording, check the model "
+                "and audio track, and retry."
+            )
+        progress(0.94, "export")
         job["stem"] = job["stem"] or media_stem(job)
-        name = source.with_name(job["stem"] + source.suffix)
-        if name != source and name.exists():
-            job["stem"] += f" — {job_id[:8]}"
-            name = source.with_name(job["stem"] + source.suffix)
         self.store.patch(job_id, stem=job["stem"])
         raw = transcript_to_dict(transcript)
-        base = self.paths.outputs_dir / job_id
-        base.mkdir(parents=True, exist_ok=True)
-        temp = base / "speech.part"
-        temp.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
-        temp.replace(base / "speech.json")
+        self._write_speech(job_id, raw)
         result = self._publish(job, raw)
         progress(0.99, "export")
-        if name != source and not name.exists():
-            self.store.patch(job_id, renamed_to=str(name))
-            try:
-                name.hardlink_to(source)
-                source.unlink()
-            except OSError:
-                pass
-            else:
-                source = name
-        state = "review" if job["diarize"] else "ready"
+        diarization = "queued" if job["diarize"] else "off"
         if self.store.patch(
             job_id,
             expected="running",
@@ -428,9 +730,97 @@ class Jobs:
             result=result,
             stem=job["stem"],
             progress=1,
-            state=state,
+            state="ready",
+            diarization_state=diarization,
+            diarization_error=None,
+            diarization_progress=0,
         ):
-            self.emit("transcribed", {"id": job_id, "review": state == "review"})
+            self.wake.set()
+            self.emit("transcribed", {
+                "id": job_id, "review": False,
+                "summarize": bool(job.get("summary_requested")),
+            })
+
+    def _diarize(self, job: Record) -> None:
+        job_id = job["id"]
+
+        def progress(value: float) -> None:
+            self.store.patch_diarization(
+                job_id, expected="running", diarization_progress=value
+            )
+
+        try:
+            audio = self.paths.recordings_dir / job_id / "audio_16k_mono.wav"
+            speech = self.paths.outputs_dir / job_id / "speech.json"
+            if not audio.is_file() or not speech.is_file():
+                raise FileNotFoundError("The transcript audio or text is missing.")
+            diarized = self.paths.outputs_dir / job_id / "diarized.json"
+            process = None
+
+            def started(child) -> None:
+                nonlocal process
+                process = child
+                with self.process_lock:
+                    self.diarization_processes.add(child)
+
+            self.emit("jobStage", {"id": job_id, "stage": "diarize", "model": job["model"]})
+            try:
+                run_diarization_process(
+                    self.paths.data_dir,
+                    audio,
+                    speech,
+                    diarized,
+                    job["speaker_count"] or -1,
+                    progress,
+                    on_start=started,
+                )
+            finally:
+                if process is not None:
+                    with self.process_lock:
+                        self.diarization_processes.discard(process)
+            raw = json.loads(diarized.read_text(encoding="utf-8"))
+            transcript_from_dict(raw)
+            self._write_speech(job_id, raw)
+            diarized.unlink(missing_ok=True)
+            fresh = self.store.job(job_id)
+            result = self._publish(fresh, raw)
+            self.store.patch_diarization(
+                job_id,
+                expected="running",
+                diarization_state="ready",
+                diarization_progress=1,
+                diarization_error=None,
+                state="review",
+                result=result,
+            )
+            self.emit("transcribed", {"id": job_id, "review": True})
+        except Exception as exc:
+            message = str(exc)
+            if self.store.patch_diarization(
+                job_id,
+                expected="running",
+                diarization_state="failed",
+                diarization_error=message,
+            ):
+                self.emit("jobFailed", {
+                    "id": job_id, "message": message, "stage": "diarize",
+                    "errorType": type(exc).__name__, "model": job["model"],
+                })
+
+    def rediarize(self, id: str) -> None:
+        job = self.store.job(id)
+        if job["diarization_state"] != "failed":
+            raise ValueError("Choose a recording whose speaker separation failed.")
+        if not (self.paths.outputs_dir / id / "speech.json").is_file():
+            raise ValueError("The saved transcript is missing.")
+        if not (self.paths.recordings_dir / id / "audio_16k_mono.wav").is_file():
+            raise ValueError("The normalized audio is missing.")
+        if not self.store.patch_diarization(
+            id, expected="failed", diarization_state="queued", diarization_error=None,
+            diarization_progress=0,
+        ):
+            raise ValueError("The recording changed. Refresh and try again.")
+        self.wake.set()
 
     def _publish(self, job: Record, raw: Record) -> str:
         rendered = transcript_from_dict(raw)
@@ -439,7 +829,9 @@ class Jobs:
             label = segment.speaker
             segment.speaker = job["overrides"].get(str(index), job["names"].get(label, label))
         base = self.paths.outputs_dir / job["id"]
+        base.mkdir(parents=True, exist_ok=True)
         stem = job.get("stem") or media_stem(job)
+        managed = base / (stem + ".md")
         with tempfile.TemporaryDirectory(dir=base) as draft:
             files = write_outputs(rendered, Path(draft))
             md = (
@@ -455,7 +847,15 @@ class Jobs:
             for key, file in files.items():
                 name = stem + file.suffix if key in {"md", "txt", "json"} else file.name
                 file.replace(base / name)
-        return str(base / (stem + ".md"))
+        registered = Path(job["result"]) if job.get("result") else managed
+        if registered.suffix.lower() != ".md":
+            raise ValueError("The registered transcript is not a Markdown file.")
+        if registered.resolve() != managed.resolve():
+            if not registered.parent.is_dir():
+                raise ValueError("The transcript folder is missing.")
+            replace_text(registered, md)
+            return str(registered)
+        return str(managed)
 
     def transcript(self, id: str) -> Record:
         job = self.store.job(id)

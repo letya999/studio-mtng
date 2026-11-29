@@ -4,7 +4,10 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 
-const allowed = new Set(['recordStart', 'submitTranscription', 'summaryOptions', 'summarize', 'getSummary', 'setSummary'])
+const allowed = new Set([
+  'recordStart', 'recordingStatus', 'submitTranscription', 'submitTranscriptionBatch', 'batchStatus', 'tasks',
+  'summaryOptions', 'summarize', 'getSummary', 'setSummary', 'materials',
+])
 
 export async function startMcpControl(
   data: string, run: (method: string, args: Record<string, unknown>) => Promise<unknown>,

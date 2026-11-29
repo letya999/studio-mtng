@@ -5,6 +5,8 @@ check:
     cd apps/desktop && bun install --frozen-lockfile
     cd apps/desktop && bun run check
     cd apps/desktop && bun run test
+    cd apps/desktop && bun x --no-install playwright install --only-shell chromium
+    cd apps/desktop && bun run test:ui
     cd apps/desktop && bun run build
     cd apps/desktop && bun run build-storybook
 

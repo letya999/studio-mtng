@@ -4,9 +4,11 @@ import type { Desktop, StudioEvent } from '../shared/contracts'
 const studio: Desktop = {
   call: (method, args) => ipcRenderer.invoke('studio:call', method, args),
   choose: (kind) => ipcRenderer.invoke('studio:choose', kind),
+  chooseMany: (kind) => ipcRenderer.invoke('studio:choose', kind, true),
   openLink: (url) => ipcRenderer.invoke('studio:open', url),
   openMeetingFile: (id) => ipcRenderer.invoke('studio:meeting-file', id),
   removeTranscript: (id) => ipcRenderer.invoke('studio:remove-transcript', id),
+  deleteTask: (id) => ipcRenderer.invoke('studio:delete-task', id),
   reveal: (id, kind) => ipcRenderer.invoke('studio:reveal', id, kind),
   mcp: () => ipcRenderer.invoke('studio:mcp'),
   extension: () => ipcRenderer.invoke('studio:extension'),

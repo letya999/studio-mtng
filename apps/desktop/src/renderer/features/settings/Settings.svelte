@@ -305,13 +305,14 @@
           <div class="stack tight"><strong>{item.label}</strong><small class="muted overflow">
             {snapshot.accounts.find((entry) => entry.id === item.account)?.email ?? item.folder}
           </small></div>
-          <span class="pill">{item.kind === 'video' ? words.video : words.textFile}</span>
+          <span class="pill">{item.kind === 'video' ? words.video : item.kind === 'summary' ? words.summaryTask : words.textFile}</span>
         </div>
       {/each}
       <div class="form-grid">
         <label class="field">{words.fileType}
           <select bind:value={kind}><option value="video">{words.video}</option>
-            <option value="transcript">{words.textFile}</option></select>
+            <option value="transcript">{words.textFile}</option>
+            <option value="summary">{words.summaryTask}</option></select>
         </label>
         {#if snapshot.accounts.length}
           <label class="field">{words.account}

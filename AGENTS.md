@@ -67,6 +67,23 @@ apps/desktop/
 
 ## Testing rules
 
+Desktop UI development must follow Component-Driven Development (CDD) and
+Feature-Sliced Design (FSD). Keep workspace composition in the app shell,
+put domain interactions in the owning renderer feature slice, put reusable
+domain views in `renderer/entities`, and put
+domain-agnostic UI primitives in `renderer/shared/ui`. Feature slices import
+their own modules and lower layers. Compose flows across features in the app
+shell. Shared code depends on shared code and platform APIs. Reuse existing
+components before creating a new one.
+Keep each component mountable with explicit props and a fake desktop bridge.
+
+Every renderer component must have a browser component test that mounts it on
+its own and verifies visible behavior, interactions, or emitted values. Add
+scenario tests for new or changed flows spanning multiple UI components or
+the desktop bridge. Scenario tests must assert the user-visible outcome and
+use controlled fixtures for native and network services. Register new
+components in the coverage check in `apps/desktop/tests/components.spec.ts`.
+
 Before finishing a change, run:
 
 ```bash
@@ -86,7 +103,8 @@ Tests should cover:
 Do not add tests that require real model inference unless they are explicitly marked as slow/integration and skipped by default.
 
 For desktop changes, also run `just check` to validate Svelte, the message
-catalog, and the Electron and Storybook builds.
+catalog, the Playwright component and scenario suites, and the Electron and
+Storybook builds. CI runs the same suites.
 
 ## Dependency rules
 

@@ -36,6 +36,14 @@ _JOB_COLUMNS = {
     "track",
     "audio_duration",
     "audio_processed",
+    "fingerprint",
+    "batch_id",
+    "capture_id",
+    "capture_state",
+    "diarization_state",
+    "diarization_error",
+    "diarization_progress",
+    "summary_requested",
 }
 _JOB_JSON = {"attendees", "names", "overrides"}
 
@@ -55,7 +63,13 @@ class Store:
                     stage TEXT, error TEXT, model TEXT, diarize INTEGER DEFAULT 1,
                     speaker_count INTEGER, result TEXT, started TEXT NOT NULL, ended TEXT,
                     origin TEXT NOT NULL, stem TEXT, names TEXT NOT NULL DEFAULT '{}',
-                    overrides TEXT NOT NULL DEFAULT '{}', track INTEGER
+                    overrides TEXT NOT NULL DEFAULT '{}', track INTEGER,
+                    audio_duration REAL, audio_processed REAL NOT NULL DEFAULT 0,
+                    fingerprint TEXT, batch_id TEXT, capture_id TEXT,
+                    capture_state TEXT NOT NULL DEFAULT 'complete',
+                    diarization_state TEXT NOT NULL DEFAULT 'off',
+                    diarization_error TEXT, diarization_progress REAL NOT NULL DEFAULT 0,
+                    summary_requested INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -78,6 +92,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS summary_prompts (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS prompt_versions (
+                    prompt_id TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL,
+                    body TEXT NOT NULL, created_at TEXT NOT NULL,
+                    PRIMARY KEY (prompt_id, version)
+                );
                 CREATE TABLE IF NOT EXISTS summary_agents (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
                 );
@@ -86,10 +105,32 @@ class Store:
                 );
             """)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
-            if "audio_duration" not in columns:
-                conn.execute("ALTER TABLE jobs ADD COLUMN audio_duration REAL")
-            if "audio_processed" not in columns:
-                conn.execute("ALTER TABLE jobs ADD COLUMN audio_processed REAL NOT NULL DEFAULT 0")
+            migrations = {
+                "audio_duration": "ALTER TABLE jobs ADD COLUMN audio_duration REAL",
+                "audio_processed": "ALTER TABLE jobs ADD COLUMN audio_processed REAL "
+                    "NOT NULL DEFAULT 0",
+                "fingerprint": "ALTER TABLE jobs ADD COLUMN fingerprint TEXT",
+                "batch_id": "ALTER TABLE jobs ADD COLUMN batch_id TEXT",
+                "capture_id": "ALTER TABLE jobs ADD COLUMN capture_id TEXT",
+                "capture_state": "ALTER TABLE jobs ADD COLUMN capture_state TEXT NOT NULL "
+                    "DEFAULT 'complete'",
+                "diarization_state": "ALTER TABLE jobs ADD COLUMN diarization_state TEXT NOT NULL "
+                    "DEFAULT 'off'",
+                "diarization_error": "ALTER TABLE jobs ADD COLUMN diarization_error TEXT",
+                "diarization_progress": "ALTER TABLE jobs ADD COLUMN diarization_progress REAL "
+                    "NOT NULL DEFAULT 0",
+                "summary_requested": "ALTER TABLE jobs ADD COLUMN summary_requested INTEGER "
+                    "NOT NULL DEFAULT 0",
+            }
+            for column, sql in migrations.items():
+                if column not in columns:
+                    conn.execute(sql)
+            conn.execute("CREATE INDEX IF NOT EXISTS jobs_fingerprint ON jobs(fingerprint)")
+            conn.execute("CREATE INDEX IF NOT EXISTS jobs_batch ON jobs(batch_id, started)")
+            conn.execute(
+                "UPDATE jobs SET diarization_state = 'ready' "
+                "WHERE state = 'review' AND diarization_state = 'off'"
+            )
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -162,11 +203,51 @@ class Store:
             rows = conn.execute("SELECT * FROM jobs ORDER BY started DESC").fetchall()
         return [self.job_data(row) for row in rows]
 
+    def batch_jobs(self, batch_id: str) -> list[Record]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE batch_id = ? ORDER BY started", (batch_id,)
+            ).fetchall()
+        return [self.job_data(row) for row in rows]
+
+    def find_fingerprint(self, fingerprint: str) -> Record | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE fingerprint = ? ORDER BY started LIMIT 1", (fingerprint,)
+            ).fetchone()
+        return self.job_data(row) if row else None
+
+    def backfill_fingerprint(self, job_id: str, fingerprint: str) -> bool:
+        with self.connection() as conn:
+            return bool(conn.execute(
+                "UPDATE jobs SET fingerprint = ? WHERE id = ? AND fingerprint IS NULL",
+                (fingerprint, job_id),
+            ).rowcount)
+
+    def find_source(self, source: str) -> Record | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE source = ? OR renamed_to = ? ORDER BY started LIMIT 1",
+                (source, source),
+            ).fetchone()
+        return self.job_data(row) if row else None
+
+    def find_capture(self, capture_id: str) -> Record | None:
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM jobs WHERE capture_id = ? OR id = ?", (capture_id, capture_id)
+            ).fetchone()
+        return self.job_data(row) if row else None
+
     def recover(self) -> None:
         with self.connection() as conn:
             conn.execute("""
                 UPDATE jobs SET state = 'queued', progress = 0, audio_processed = 0
                 WHERE state = 'running'
+            """)
+            conn.execute("""
+                UPDATE jobs SET diarization_state = 'queued', diarization_progress = 0
+                WHERE diarization_state = 'running'
             """)
 
     def claim(self) -> Record | None:
@@ -178,6 +259,36 @@ class Store:
                 ) RETURNING *
             """).fetchone()
         return self.job_data(row) if row else None
+
+    def claim_diarization(self) -> Record | None:
+        with self.connection() as conn:
+            row = conn.execute("""
+                UPDATE jobs SET diarization_state = 'running', diarization_progress = 0,
+                    diarization_error = NULL
+                WHERE id = (
+                    SELECT id FROM jobs WHERE diarization_state = 'queued'
+                    ORDER BY started LIMIT 1
+                ) RETURNING *
+            """).fetchone()
+        return self.job_data(row) if row else None
+
+    def patch_diarization(
+        self, job_id: str, *, expected: str | None = None, **values: Any
+    ) -> bool:
+        allowed = {
+            "diarization_state", "diarization_error", "diarization_progress", "state", "result"
+        }
+        if not values.keys() <= allowed:
+            raise ValueError("Unknown diarization field")
+        assignments = ", ".join(f"{column} = ?" for column in values)
+        params = list(values.values())
+        params.append(job_id)
+        sql = f"UPDATE jobs SET {assignments} WHERE id = ?"
+        if expected:
+            sql += " AND diarization_state = ?"
+            params.append(expected)
+        with self.connection() as conn:
+            return bool(conn.execute(sql, params).rowcount)
 
     def settings(self) -> Record:
         with self.connection() as conn:
@@ -263,10 +374,52 @@ class Store:
         with self.connection() as conn:
             conn.execute("DELETE FROM meeting_files WHERE id = ?", (id,))
 
+    def prompt_versions(self, id: str, *, latest: bool = False) -> list[Record]:
+        with self.connection() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT version, name, body, created_at FROM prompt_versions "
+                "WHERE prompt_id = ? ORDER BY version DESC LIMIT ?", (id, 1 if latest else -1),
+            )]
+
+    def save_prompt_revision(self, item: Record, body: str) -> Record:
+        metadata = {key: item[key] for key in ("id", "name", "filename")}
+        with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            prior = conn.execute(
+                "SELECT version, name, body FROM prompt_versions WHERE prompt_id = ? "
+                "ORDER BY version DESC LIMIT 1", (item["id"],),
+            ).fetchone()
+            version = prior["version"] if prior else 0
+            if not prior or (prior["name"], prior["body"]) != (item["name"], body):
+                version += 1
+                conn.execute(
+                    "INSERT INTO prompt_versions VALUES (?, ?, ?, ?, ?)",
+                    (item["id"], version, item["name"], body, datetime.now(UTC).isoformat()),
+                )
+            conn.execute(
+                "INSERT INTO summary_prompts VALUES (?, ?) ON CONFLICT(id) DO UPDATE "
+                "SET data = excluded.data WHERE summary_prompts.data != excluded.data",
+                (item["id"], json.dumps(metadata, ensure_ascii=False)),
+            )
+        return {**metadata, "version": version, "body": body, "builtin": item["id"] == "meeting"}
+
+    def delete_job(self, job: Record) -> None:
+        with self.connection() as conn:
+            changed = conn.execute(
+                "DELETE FROM jobs WHERE id = ? AND state = ?", (job["id"], job["state"])
+            ).rowcount
+            if not changed:
+                raise ValueError("The task changed. Refresh and try again.")
+            conn.execute(
+                "DELETE FROM uploads WHERE json_extract(data, '$.job') = ?", (job["id"],)
+            )
+            conn.execute("DELETE FROM meeting_summaries WHERE id = ?", (job["id"],))
+
     def remove_summary_item(self, table: str, key: str) -> None:
         queries = {
             "summary_agents": "DELETE FROM summary_agents WHERE id = ?",
             "summary_prompts": "DELETE FROM summary_prompts WHERE id = ?",
+            "meeting_summaries": "DELETE FROM meeting_summaries WHERE id = ?",
         }
         if table not in queries:
             raise ValueError("Unknown collection")

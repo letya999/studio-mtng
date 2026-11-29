@@ -12,10 +12,22 @@ def main() -> None:
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--mcp", action="store_true")
     parser.add_argument("--health", action="store_true")
+    parser.add_argument("--diarize-worker", action="store_true")
+    parser.add_argument("--audio", type=Path)
+    parser.add_argument("--speech", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--speaker-count", type=int, default=-1)
     args = parser.parse_args()
     data = args.data.resolve()
     for name in ("recordings", "outputs", "models"):
         os.environ.setdefault(f"LWS_{name.upper()}_DIR", str(data / name))
+    if args.diarize_worker:
+        if not args.audio or not args.speech or not args.output:
+            parser.error("--diarize-worker requires --audio, --speech and --output")
+        from local_whisper_studio.desktop.diarization_runner import run_diarization_worker
+
+        run_diarization_worker(args.audio, args.speech, args.output, args.speaker_count)
+        return
     if args.health:
         import importlib.metadata
         import json

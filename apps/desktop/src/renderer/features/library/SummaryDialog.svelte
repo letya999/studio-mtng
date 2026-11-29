@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { Desktop, Job, SummarySettings } from '../../../shared/contracts'
+  import { modelLabel, reasoningLabel } from '../../../shared/agentLabels'
   import type { Words } from '../../../shared/i18n'
   import Modal from '../../shared/ui/Modal.svelte'
   import Button from '../../shared/ui/Button.svelte'
+  import MarkdownEditor from '../../shared/ui/MarkdownEditor.svelte'
   let { job, api, words, close, started, configure }: {
     job: Job; api: Desktop; words: Words; close: () => void; started: () => void; configure: () => void
   } = $props()
@@ -16,7 +18,8 @@
   let busy = $state(false)
   onMount(() => { void api.call<SummarySettings>('summarySettings').then((settings) => {
     options = settings
-    selectedPrompt = settings.default_prompt
+    selectedPrompt = settings.prompts.some((item) => item.id === settings.default_prompt && !item.problem)
+      ? settings.default_prompt : 'custom'
     selectedAgent = settings.agents.some((item) => item.id === settings.default_agent) ? settings.default_agent : ''
   }).catch((reason: Error) => { error = reason.message }) })
 
@@ -44,20 +47,21 @@
         <select bind:value={selectedAgent} required>
           <option value="">{words.chooseAgent}</option>
           {#each options.agents as agent (agent.id)}
-            <option value={agent.id}>{agent.name}{agent.model ? ' · ' + agent.model : ''}{agent.reasoning ? ' · ' + agent.reasoning : ''}{agent.id === options.default_agent ? ' · ' + words.currentDefault : ''}</option>
+            <option value={agent.id}>{agent.name}{agent.model ? ' · ' + modelLabel(agent.model, agent.adapter) : ''}{agent.reasoning ? ' · ' + reasoningLabel(agent.reasoning, words) : ''}{agent.id === options.default_agent ? ' · ' + words.currentDefault : ''}</option>
           {/each}
         </select>
       </label>
       <label class="field">{words.summaryPrompt}
         <select bind:value={selectedPrompt} required>
           {#each options.prompts as prompt (prompt.id)}
-            <option value={prompt.id}>{prompt.builtin ? words.summaryHeading : prompt.name}{prompt.id === options.default_prompt ? ' · ' + words.currentDefault : ''}</option>
+            <option value={prompt.id} disabled={Boolean(prompt.problem)}>{prompt.builtin && prompt.name === 'Meeting summary' ? words.summaryHeading : prompt.name}{prompt.id === options.default_prompt ? ' · ' + words.currentDefault : ''}</option>
           {/each}
           <option value="custom">{words.customPrompt}</option>
         </select>
       </label>
       {#if selectedPrompt === 'custom'}
-        <label class="field">{words.promptText}<textarea bind:value={custom} required maxlength="24000" rows="4"></textarea></label>
+        <MarkdownEditor bind:text={custom} source={true} rows={5} {words}
+          openLink={(url) => void api.openLink(url).catch((reason: Error) => { error = reason.message })} />
       {/if}
       <label class="field">{words.summaryComment}<textarea bind:value={comment} maxlength="8000" rows="3"></textarea></label>
       <div class="modal-footer">

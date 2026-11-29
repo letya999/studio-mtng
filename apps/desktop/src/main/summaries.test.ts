@@ -13,6 +13,10 @@ test('summary commands build bounded CLI arguments and normalize safe API endpoi
   }
   const codex: SummaryAgent = { id: 'cli:codex', name: 'Codex', kind: 'cli', adapter: 'codex', model: 'model', reasoning: 'high' }
   expect(cliArguments(codex, files, '')).toContain('model_reasoning_effort="high"')
+  expect(cliArguments({ ...codex, adapter: 'devin' }, files, '')).toEqual([
+    '--process-model', 'in-process', '--permission-mode', 'auto', '--respect-workspace-trust', 'false',
+    '--verbosity', '0', '--model', 'model', '--prompt-file', files.input, '-p',
+  ])
   expect(cliArguments({ ...codex, adapter: 'custom', args: ['--output={summary}', '{transcript}'] }, files, ''))
     .toEqual(['--output=C:/local path/summary.md', 'C:/local path/input.md'])
   expect(completionUrl('http://127.0.0.1:8000')).toBe('http://127.0.0.1:8000/v1/chat/completions')

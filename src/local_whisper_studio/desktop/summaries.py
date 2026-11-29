@@ -7,25 +7,17 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .jobs import media_stem
+from .prompts import DEFAULT_PROMPT, Prompts
 from .store import Record, Store
 
 MAX_SUMMARY = 1_000_000
-DEFAULT_PROMPT = {
-    "id": "meeting",
-    "name": "Meeting summary",
-    "body": (
-        "Summarize the meeting in the language of the transcript. Include a brief overview, "
-        "decisions, open questions, and action items with owners and deadlines where stated. "
-        "Omit empty sections. Do not invent details."
-    ),
-    "builtin": True,
-}
 
 
 class Summaries:
     def __init__(self, store: Store, outputs: Path) -> None:
         self.store = store
         self.outputs = outputs
+        self.prompts = Prompts(store, store.path.parent / "prompts")
         for old in self.store.records("meeting_summaries"):
             if old["status"] == "running":
                 self._end(old, error="studio-mtng restarted before the summary finished.")
@@ -45,7 +37,7 @@ class Summaries:
     def settings(self) -> Record:
         values = self.store.settings()
         return {
-            "prompts": [DEFAULT_PROMPT, *self.store.records("summary_prompts")],
+            "prompts": self.prompts.list(),
             "agents": [
                 {**{k: v for k, v in item.items() if k != "key_cipher"},
                  "has_key": bool(item.get("key_cipher"))}
@@ -54,12 +46,6 @@ class Summaries:
             "default_prompt": values.get("summary_default_prompt", DEFAULT_PROMPT["id"]),
             "default_agent": values.get("summary_default_agent", ""),
         }
-
-    def save_prompt(self, name: str, body: str, id: str = "") -> None:
-        name, body = self._text(name, 120), self._text(body, 24_000)
-        if not name or not body or id == DEFAULT_PROMPT["id"]:
-            raise ValueError("Provide a name and text for a custom prompt.")
-        self.store.put("summary_prompts", {"id": id or uuid4().hex, "name": name, "body": body})
 
     def save_agent(self, agent: Record, key_cipher: str | None = None) -> None:
         # Only the Electron main process may call this command.
@@ -83,17 +69,18 @@ class Summaries:
 
     def defaults(self, kind: str, id: str) -> None:
         if kind == "prompt":
-            if id != DEFAULT_PROMPT["id"]:
-                self.store.record("summary_prompts", id)
+            self.prompts.usable(id)
         elif kind != "agent":
             raise ValueError("Unknown default.")
         self.store.save_settings({f"summary_default_{kind}": id})
 
     def remove(self, kind: str, id: str) -> None:
-        if kind not in {"agent", "prompt"} or id == DEFAULT_PROMPT["id"]:
+        if kind not in {"agent", "prompt"}:
             raise ValueError("Choose a custom prompt or agent.")
-        table = "summary_prompts" if kind == "prompt" else "summary_agents"
-        self.store.remove_summary_item(table, id)
+        if kind == "prompt":
+            self.prompts.remove(id)
+        else:
+            self.store.remove_summary_item("summary_agents", id)
         if self.store.settings().get(f"summary_default_{kind}") == id:
             self.defaults(kind, DEFAULT_PROMPT["id"] if kind == "prompt" else "")
 
@@ -115,28 +102,42 @@ class Summaries:
         if name in reserved:
             name = "meeting-notes.md"
         target = Path(path or previous.get("path") or folder / name)
+        trusted_previous = bool(
+            previous.get("path") and target.resolve() == Path(previous["path"]).resolve()
+        )
         if (
-            not target.is_absolute() or target.parent.resolve() != folder
+            not target.is_absolute()
+            or (target.parent.resolve() != folder and not trusted_previous)
             or not re.fullmatch(r"[^<>:\"/\\|?*\x00-\x1f]+\.md", target.name, re.IGNORECASE)
             or target.is_reserved() or target.name.casefold() in reserved
             or target.is_symlink() or target.is_junction()
             or (target.exists() and not target.is_file())
         ):
-            raise ValueError("Choose a separate Markdown file inside the recording folder.")
-        return folder / target.name
+            raise ValueError("Choose a separate Markdown file for this recording.")
+        return target if trusted_previous else folder / target.name
+
+    @staticmethod
+    def _stored_file(path: str) -> Path:
+        target = Path(path)
+        if (
+            not target.is_absolute() or target.suffix.lower() != ".md"
+            or target.is_symlink() or target.is_junction() or not target.is_file()
+        ):
+            raise ValueError("The summary Markdown is missing.")
+        return target
 
     @staticmethod
     def _read(path: Path) -> str:
         if not path.is_file() or path.stat().st_size > MAX_SUMMARY:
             raise ValueError("Choose a Markdown file no larger than 1 MB.")
-        result = path.read_text(encoding="utf-8-sig").strip()
-        if not result or "\x00" in result:
+        result = path.read_text(encoding="utf-8-sig")
+        if not result.strip() or "\x00" in result:
             raise ValueError("The summary Markdown is empty or invalid.")
         return result
 
     def _public(self, job: Record, row: Record) -> Record:
         try:
-            available = bool(row.get("path") and self._target(job, row["path"], {}).is_file())
+            available = bool(row.get("path") and self._stored_file(row["path"]).is_file())
         except (OSError, ValueError):
             available = False
         public = {k: v for k, v in row.items() if k not in {"token", "target"}}
@@ -155,16 +156,23 @@ class Summaries:
             return None
         return self._public(job, row)
 
+    def markdown(self, id: str) -> str:
+        self.store.job(id)
+        row = self.store.record("meeting_summaries", id)
+        if not row.get("path"):
+            raise ValueError("The Markdown summary is missing.")
+        return self._read(self._stored_file(row["path"]))
+
     def prepare(
         self, id: str = "", transcript_path: str = "", summary_path: str = "", *,
         agent_id: str, prompt_id: str = "", prompt: str = "", comment: str = "",
     ) -> Record:
         job = self.store.job(id or Path(transcript_path).parent.name)
         id = job["id"]
-        folder = self._folder(id)
+        self._folder(id)
         transcript = Path(job["result"] or "")
         if (
-            job["state"] not in {"ready", "review"} or transcript.parent.resolve() != folder
+            job["state"] not in {"ready", "review"}
             or transcript.is_symlink() or not transcript.is_file()
             or transcript.suffix.lower() != ".md"
             or transcript_path and (
@@ -185,11 +193,7 @@ class Summaries:
             prompt_id = prompt_id or self.store.settings().get(
                 "summary_default_prompt", DEFAULT_PROMPT["id"]
             )
-            selected = (
-                DEFAULT_PROMPT if prompt_id == DEFAULT_PROMPT["id"]
-                else self.store.record("summary_prompts", prompt_id)
-            )
-            prompt = selected["body"]
+            prompt = self.prompts.usable(prompt_id)["body"]
         else:
             prompt_id = ""
         if comment:
@@ -206,9 +210,12 @@ class Summaries:
         }
 
     def _save(self, target: Path, markdown: str, replace: bool) -> None:
-        if not isinstance(markdown, str) or not markdown.strip() or "\x00" in markdown:
+        if not isinstance(markdown, str):
             raise ValueError("The agent did not return Markdown.")
-        encoded = (markdown.strip() + "\n").encode("utf-8")
+        markdown = markdown.removeprefix("\ufeff")
+        if not markdown.strip() or "\x00" in markdown:
+            raise ValueError("The agent did not return Markdown.")
+        encoded = (markdown.rstrip("\r\n") + "\n").encode("utf-8")
         if len(encoded) > MAX_SUMMARY:
             raise ValueError("The summary exceeds 1 MB.")
         temporary = None
@@ -230,7 +237,7 @@ class Summaries:
         job = self.store.job(row["id"])
         try:
             if not error:
-                target = self._target(job, row["target"], {})
+                target = self._target(job, row["target"], row)
                 self._save(target, markdown, target == Path(row.get("path") or ""))
                 row["path"] = str(target)
         except FileExistsError:

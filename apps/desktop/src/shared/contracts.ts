@@ -2,10 +2,11 @@ export type Locale = 'en' | 'ru'
 export type CaptureMode = 'screen' | 'microphone'
 export type Theme = 'system' | 'light' | 'dark'
 export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
-export type MediaKind = 'video' | 'transcript'
+export type MediaKind = 'video' | 'transcript' | 'summary'
 export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'agent' | 'directory'
-export type SummaryPrompt = { id: string; name: string; body: string; builtin?: boolean }
-export type Harness = 'codex' | 'claude' | 'opencode' | 'pi' | 'omp' | 'grok' | 'agy' | 'custom'
+export type SummaryPrompt = { id: string; name: string; body: string; filename?: string; version?: number; builtin?: boolean; problem?: string }
+export type PromptVersion = { version: number; name: string; body: string; created_at: string }
+export type Harness = 'codex' | 'claude' | 'opencode' | 'pi' | 'omp' | 'grok' | 'agy' | 'devin' | 'custom'
 export type SummaryAgent = {
   id: string; name: string; kind: 'cli' | 'api'; adapter?: Harness
   executable?: string; args?: string[]; base_url?: string; has_key?: boolean
@@ -42,6 +43,18 @@ export type Job = {
   result: string | null
   names: Record<string, string>
   overrides: Record<string, string>
+  fingerprint?: string | null
+  batch_id?: string | null
+  capture_id?: string | null
+  capture_state?: 'complete' | 'incomplete'
+  diarization_state?: 'off' | 'queued' | 'running' | 'ready' | 'failed'
+  diarization_error?: string | null
+  diarization_progress?: number
+  summary_requested?: number
+  transcript_path?: string | null
+  summary_path?: string | null
+  video_path?: string | null
+  video_url?: string | null
 }
 export type Meeting = {
   id: string
@@ -60,6 +73,10 @@ export type Meeting = {
   url: string
   meeting_url: string
   local_job_id?: string
+  transcript_path?: string | null
+  summary_path?: string | null
+  video_path?: string | null
+  video_url?: string | null
 }
 export type Account = {
   id: string; email: string; name: string; full_drive: boolean; needs_sign_in?: boolean
@@ -87,10 +104,26 @@ export type Preferences = {
   capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
   detectors?: Record<string, 'off' | 'observe' | 'auto'>
 }
+export type Task = {
+  id: string; job_id: string; kind: 'transcription' | 'summary'; title: string
+  started: string; event_key: string | null; batch_id?: string | null
+  state: string; stage: string | null; capture_state?: string; diarization_state?: string; diarization_progress?: number
+  progress: number; audio_duration?: number | null; audio_processed?: number
+  error: string | null; result: string | null; result_available: boolean; action: string
+}
+export type MediaInspection = {
+  path: string; name: string; started?: string; ended?: string; duration?: number | null
+  dated?: boolean; error?: string
+}
+export type BatchResult = {
+  batch_id: string
+  results: ({ path: string; id?: string; state?: string; existing?: boolean; error?: string })[]
+}
 export type Snapshot = {
   version: number
   default_model: string
   jobs: Job[]
+  tasks?: Task[]
   events: Meeting[]
   event_tags?: Record<string, string[]>
   summaries?: Record<string, MeetingSummary>
@@ -103,7 +136,10 @@ export type Snapshot = {
     binary: string; problem: string
   }
   settings: Preferences
-  recording?: { active: boolean; started: string; backend: 'native' | 'obs' }
+  recording?: {
+    active: boolean; started: string; backend: 'native' | 'obs'; id?: string
+    metadata?: Record<string, unknown>
+  }
   syncing: boolean
   google_authorizing?: boolean
   google_oauth_path?: string | null
@@ -120,7 +156,8 @@ export type Transcript = {
 }
 export type StudioEvent = {
   event: string
-  data: { id?: string; message?: string; review?: boolean; url?: string; path?: string
+  data: { id?: string; message?: string; review?: boolean
+  summarize?: boolean; url?: string; path?: string
     stage?: string; model?: string; errorType?: string }
 }
 
@@ -135,10 +172,12 @@ export type DiagnosticEntry = {
 export interface Desktop {
   call<T = void>(method: string, args?: Record<string, unknown>): Promise<T>
   choose(kind: FileKind): Promise<string | null>
+  chooseMany(kind: FileKind): Promise<string[]>
   openLink(url: string): Promise<void>
   openMeetingFile(id: string): Promise<void>
   removeTranscript(id: string): Promise<void>
-  reveal(id: string, kind: 'source' | 'result'): Promise<void>
+  deleteTask(id: string): Promise<void>
+  reveal(id: string, kind: 'source' | 'result' | 'summary'): Promise<void>
   mcp(): Promise<string>
   extension(): Promise<void>
   showMain(): Promise<void>

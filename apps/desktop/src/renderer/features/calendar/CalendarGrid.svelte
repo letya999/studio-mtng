@@ -128,9 +128,9 @@
   .calendar-host :global(.fc-day-today) { background: color-mix(in srgb, var(--accent-soft) 46%, transparent); }
   .calendar-host :global(.fc-col-header-cell-cushion) { font-weight: 620; padding: 7px; text-transform: capitalize; }
   .calendar-host :global(.fc-timegrid-slot) { height: 29px; }
-  .calendar-host :global(.fc-timegrid-slot-label) { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .calendar-host :global(.fc-timegrid-slot-label), .calendar-host :global([data-time]) { color: var(--muted); font-variant-numeric: tabular-nums; }
   .calendar-host :global(.fc-timegrid-axis-cushion), .calendar-host :global(.fc-timegrid-slot-label-cushion) { padding: 3px 7px; }
-  .calendar-host :global(.fc-timegrid-event) { box-shadow: none; border: 0; border-radius: 5px; cursor: pointer; overflow: hidden; }
+  .calendar-host :global(.fc-timegrid-event), .calendar-host :global(div[role=button]:has(.event-cell)) { box-shadow: none; border: 0; border-radius: 5px; cursor: pointer; overflow: hidden; }
   .calendar-host :global(.fc-daygrid-event) { cursor: pointer; }
   .calendar-host :global(.fc-daygrid-event-dot) { border-color: var(--accent); }
   .calendar-host :global(.event-cell) {
@@ -141,7 +141,7 @@
   }
   .calendar-host :global(.event-cell:hover) { background: color-mix(in srgb, var(--event-color) 32%, var(--surface)); }
   .calendar-host :global(.event-title) { font-size: 11px; font-weight: 640; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .calendar-host :global(.event-clock) { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  .calendar-host :global(.event-clock) { font-size: 11px; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--ink) 84%, var(--event-color)); white-space: nowrap; }
   .calendar-host :global(.event-transcript) { position: absolute; right: 6px; top: 5px; width: 6px; height: 6px; border: 1px solid var(--accent); border-radius: 50%; background: var(--accent); }
   .calendar-host :global(.event-cell:has(.event-transcript) .event-title) { padding-right: 9px; }
   .calendar-host :global(.fc-list-event-time) { display: none; }

@@ -53,3 +53,7 @@ export function safeError(message: string) {
     .replace(/(^|\s)\/(?:[^\s"']+\/)[^\s"']*/g, '$1[path]')
     .trim().slice(0, 400)
 }
+
+export function persistentEvent(event: string, level: DiagnosticEntry['level']) {
+  return event !== 'sync' || level !== 'info'
+}

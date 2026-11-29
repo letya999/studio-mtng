@@ -1,0 +1,88 @@
+<script lang="ts">
+  import { FileAudio, RefreshCw } from '@lucide/svelte'
+  import type { Desktop, Job, Locale, Meeting, Snapshot, Task } from '../../../shared/contracts'
+  import type { Words } from '../../../shared/i18n'
+  import { shortDate, time } from '../../shared/dates'
+  import { clockText } from '../../shared/duration'
+  import Button from '../../shared/ui/Button.svelte'
+  import RecordingActions from '../../entities/recording/RecordingActions.svelte'
+  import RecordingMeta from '../../entities/recording/RecordingMeta.svelte'
+  import SummaryCard from '../../entities/summary/SummaryCard.svelte'
+  import AudioPreview from './AudioPreview.svelte'
+  import { stages, states } from './jobLabels'
+
+  let { selected, task, api, snapshot, words, locale, act, transcribe, showMeeting, remove, rename }: {
+    selected: Job; task?: Task; api?: Desktop; snapshot: Snapshot; words: Words; locale: Locale
+    act: (fn: () => Promise<unknown>) => Promise<void>; transcribe: () => Promise<void>
+    showMeeting: (event: Meeting) => void; remove: () => void; rename?: () => void
+  } = $props()
+  const linked = $derived(snapshot.events.find((event) => event.id === selected.event_key))
+  const summaryRunning = $derived(snapshot.summaries?.[selected.id]?.status === 'running')
+</script>
+
+<div class="stack job-detail">
+  <div class="job-heading">
+    <div class="stack">
+      <p class="small muted">{shortDate(selected.started, locale)} · {time(selected.started, locale)}</p>
+      <h2>{selected.title}</h2>
+    </div>
+    {#if api}
+      <RecordingActions job={selected} {task} {linked} {api} {words} {act} {showMeeting}
+        {remove} {transcribe} {rename} {summaryRunning} />
+    {/if}
+  </div>
+  <span class="pill info">{words[states[selected.state]]}</span>
+  <RecordingMeta job={selected} {snapshot} {locale} {words} {showMeeting}
+    openLink={(url) => { if (api) void act(() => api.openLink(url)) }}
+    reveal={(kind) => { if (api) void act(() => api.reveal(selected.id, kind)) }} />
+  {#if api && snapshot.summaries?.[selected.id]}
+    <SummaryCard summary={snapshot.summaries[selected.id]} {words}
+      open={() => void act(() => api.call('openSummary', { id: selected.id }))}
+      load={(id) => api.call('summaryMarkdown', { id })} openLink={(url) => void act(() => api.openLink(url))} />
+  {/if}
+  {#if selected.state === 'running'}
+    <div class="row spread">
+      <p class="muted">{words[stages[selected.stage ?? 'extract']]}</p>
+      <span class="mono">{Math.round(selected.progress * 100)}%</span>
+    </div>
+    <progress value={selected.progress} max="1" aria-label={words.running}></progress>
+    {#if selected.audio_duration}
+      <p class="muted">{words.audioProcessed}
+        <span class="mono">{clockText(selected.audio_processed)} / {clockText(selected.audio_duration)}</span>
+      </p>
+    {/if}
+  {/if}
+  {#if ['queued', 'running'].includes(selected.diarization_state ?? '')}
+    <div class="row spread">
+      <p class="muted">{words.diarization}</p>
+      <span class="mono">{Math.round((selected.diarization_progress ?? 0) * 100)}%</span>
+    </div>
+    <progress value={selected.diarization_progress ?? 0} max="1" aria-label={words.diarization}></progress>
+  {/if}
+  {#if selected.diarization_state === 'failed'}
+    <div class="row spread">
+      <p class="overflow" role="alert">{words.diarization} · {selected.diarization_error ?? words.failed}</p>
+      {#if api}<Button onclick={() => void act(() => api.call('rediarize', { id: selected.id }))}>
+        <RefreshCw />{words.retry}
+      </Button>{/if}
+    </div>
+  {/if}
+  {#if selected.error}<p class="overflow" role="alert">{selected.error}</p>{/if}
+  {#if api && selected.error?.includes('Locate file')}
+    <Button onclick={() => void act(async () => {
+      const media = await api.choose('media')
+      if (media) await api.call('locateSource', { id: selected.id, media, queue: true })
+    })}><FileAudio />{words.locateFile}</Button>
+  {/if}
+  {#if api && ['failed', 'cancelled'].includes(selected.state)}
+    {#key selected.id}<AudioPreview {api} id={selected.id} track={selected.track ?? undefined} {words} />{/key}
+  {/if}
+</div>
+
+<style>
+  .job-detail { padding: 20px; }
+  .job-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+  .job-heading .stack { gap: 4px; }
+  .job-heading h2 { overflow-wrap: anywhere; }
+  .job-detail .pill { align-self: flex-start; }
+</style>

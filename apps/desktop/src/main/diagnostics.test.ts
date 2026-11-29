@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Diagnostics, safeError } from './diagnostics'
+import { Diagnostics, persistentEvent, safeError } from './diagnostics'
 
 test('logs keep only the active and previous batches across restarts', () => {
   const directory = mkdtempSync(join(tmpdir(), 'studio-logs-'))
@@ -20,5 +20,8 @@ test('logs keep only the active and previous batches across restarts', () => {
     expect(detail).toContain('[url]')
     expect(detail).not.toContain('Alice')
     expect(detail).not.toContain('token')
+    expect(persistentEvent('sync', 'info')).toBe(false)
+    expect(persistentEvent('sync', 'error')).toBe(true)
+    expect(persistentEvent('jobStage', 'info')).toBe(true)
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })

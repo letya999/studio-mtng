@@ -96,9 +96,18 @@ def run(database: Path) -> None:
         return find_transcripts(database, title, start, end, calendar)
 
     @server.tool()
-    def start_recording() -> dict:
-        """Start recording in the open desktop app with its configured capture backend."""
-        return desktop_command(database, "recordStart", {})
+    def start_recording(
+        event_id: str = "", title: str = "", attendees: list[str] | None = None,
+        summarize: bool = False,
+    ) -> dict:
+        """Start recording with its configured backend, optionally linked to a calendar event."""
+        metadata = {
+            "event_key": event_id, "title": title, "attendees": attendees or [],
+            "summarize": summarize,
+        }
+        return desktop_command(database, "recordStart", {
+            key: value for key, value in metadata.items() if value not in ("", [])
+        })
 
     @server.tool()
     def transcribe_file(
@@ -121,6 +130,45 @@ def run(database: Path) -> None:
             "media": str(media),
             "metadata": {key: value for key, value in metadata.items() if value is not None},
         })
+
+    @server.tool()
+    def transcribe_files(
+        paths: list[str], title: str | None = None, description: str | None = None,
+        attendees: list[str] | None = None, meeting_url: str | None = None,
+        event_id: str | None = None, model: str | None = None, diarize: bool | None = None,
+        speaker_count: int | None = None, audio_track: int | None = None,
+    ) -> dict:
+        """Queue up to 50 local media files as one batch; each row has an ID or file error."""
+        metadata = {
+            "title": title, "description": description, "attendees": attendees,
+            "meeting_url": meeting_url, "event_key": event_id, "model": model, "diarize": diarize,
+            "speaker_count": speaker_count,
+            "track": audio_track - 1 if audio_track is not None else None,
+        }
+        return desktop_command(database, "submitTranscriptionBatch", {
+            "paths": paths,
+            "metadata": {key: value for key, value in metadata.items() if value is not None},
+        })
+
+    @server.tool()
+    def get_batch_status(batch_id: str) -> dict:
+        """Return jobs and task states for one transcription batch."""
+        return desktop_command(database, "batchStatus", {"batch_id": batch_id})
+
+    @server.tool()
+    def list_tasks() -> list[dict]:
+        """List transcription and summary tasks exactly as exposed to the desktop UI."""
+        return desktop_command(database, "tasks", {})
+
+    @server.tool()
+    def get_recording_materials(job_id: str) -> dict:
+        """Return full local paths or links for video, transcript, summary, and audio."""
+        return desktop_command(database, "materials", {"id": job_id})
+
+    @server.tool()
+    def get_recording_status(id: str = "") -> dict:
+        """Return active capture state and the job created after the recording file closes."""
+        return desktop_command(database, "recordingStatus", {"id": id})
 
     @server.tool()
     def list_summary_agents() -> dict:

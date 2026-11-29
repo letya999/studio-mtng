@@ -18,6 +18,7 @@ const adapters = {
   omp: ['Oh My Pi', '.bun/bin', '.local/bin'],
   grok: ['Grok Build', '.grok/bin', '.local/bin'],
   agy: ['Antigravity', '.local/bin', 'AppData/Local/agy/bin'],
+  devin: ['Devin CLI', '.local/bin', 'AppData/Local/devin/cli/bin'],
 } as const
 
 async function executable(path: string) {
@@ -95,6 +96,10 @@ export function cliArguments(agent: SummaryAgent, files: Files, instruction: str
     case 'agy':
       return ['--output-format', 'text', '--mode', 'plan', '--sandbox', '--print-timeout', '140s',
         '--disable-slash-commands', ...m, ...effort('--effort'), ...extra, '-p', instruction]
+    case 'devin':
+      return ['--process-model', 'in-process', '--permission-mode', 'auto',
+        '--respect-workspace-trust', 'false', '--verbosity', '0', ...m, ...extra,
+        '--prompt-file', files.input, '-p']
     default:
       return extra
   }
@@ -269,6 +274,12 @@ export class SummaryCommands {
       throw new Error('Choose an available AI agent.')
     }
     return this.engine.call('summaryDefault', fields)
+  }
+
+  async auto(id: string) {
+    const settings = await this.settings()
+    if (!settings.default_agent) return undefined
+    return this.summarize({ id, agent_id: settings.default_agent }, false)
   }
 
   async summarize(fields: Record<string, unknown>, wait: boolean) {

@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import wave
@@ -108,7 +109,7 @@ def test_obs_duplicate_stop_inserts_one_inbox_item(archive, tmp_path):
     obs._message(stop)
     assert not obs.recording
     assert [(row["state"], Path(row["source"])) for row in store.jobs()] == [
-        ("inbox", fixture.resolve())
+        ("queued", fixture.resolve())
     ]
     assert [name for name, _ in emitted] == ["recorded"]
 
@@ -175,7 +176,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     jobs._process(claimed)
     result = store.job(job_id)
     assert result["state"] == "ready"
-    assert Path(result["source"]).name.endswith(" — Команда Б.wav")
+    assert Path(result["source"]) == media
     assert Path(result["result"]).name.endswith(" — Команда Б.md")
     assert media.read_bytes() == b"test audio"
     assert [entry["stage"] for name, entry in emitted if name == "jobStage"] == [
@@ -183,7 +184,13 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
         "transcribe",
         "export",
     ]
-    assert emitted[-1] == ("transcribed", {"id": job_id, "review": False})
+    assert emitted[-1] == ("transcribed", {"id": job_id, "review": False, "summarize": False})
+
+    moved_dir = tmp_path / "moved-transcripts"
+    moved_dir.mkdir()
+    moved = moved_dir / "moved-transcript.md"
+    Path(result["result"]).replace(moved)
+    store.patch(job_id, result=str(moved))
 
     jobs.name_speakers(job_id, {"SPEAKER_01": "Анна"}, {"2": "Олег"})
     exported = json.loads(Path(result["result"]).with_suffix(".json").read_text(encoding="utf-8"))
@@ -197,7 +204,12 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
         "Вторая фраза",
         "Третья фраза",
     ]
-    assert find_transcripts(store.path, "Команда")[0]["path"] == result["result"]
+    assert "Анна" in moved.read_text(encoding="utf-8")
+    assert "Олег" in moved.read_text(encoding="utf-8")
+    assert store.job(job_id)["result"] == str(moved)
+    assert store.job(job_id)["names"] == {"SPEAKER_01": "Анна"}
+    assert store.job(job_id)["overrides"] == {"2": "Олег"}
+    assert find_transcripts(store.path, "Команда")[0]["path"] == str(moved)
     assert find_transcripts(store.path, "другая") == []
 
 
@@ -226,7 +238,15 @@ def test_no_speech_never_creates_a_finished_transcript(archive, tmp_path, monkey
 
     monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
     monkeypatch.setattr("local_whisper_studio.desktop.jobs.transcribe_audio", fake_inference)
-    assert jobs.preview(job["id"]) == {"audible": not silent}
+    assert jobs.preview(job["id"])["running"] is True
+    preview = {"running": True}
+    for _ in range(100):
+        if not preview.get("running"):
+            break
+        import time
+        time.sleep(0.01)
+        preview = jobs.preview(job["id"])
+    assert preview == {"audible": not silent, "running": False}
     with pytest.raises(ValueError, match="track is silent" if silent else "No speech detected"):
         jobs._process(store.claim())
     assert bool(recognition) is not silent
@@ -367,7 +387,7 @@ def test_native_capture_publishes_one_managed_job(archive):
     audio.write_bytes(b"captured audio")
     job = jobs.native_finished(id)
     assert job["origin"] == "native" and job["source"] == str(audio)
-    assert job["state"] == "inbox"
+    assert job["state"] == "queued"
     assert jobs.native_finished(id) == job
     assert len(emitted) == 1 and emitted[0][0] == "recorded"
 
@@ -537,7 +557,7 @@ def test_meeting_files_are_suggested_attached_and_imported(archive, tmp_path):
     assert (job["event_key"], job["title"], job["attendees"]) == (
         "meeting", "Planning", ["Participant"],
     )
-    assert Path(job["source"]).is_relative_to(paths.recordings_dir)
+    assert Path(job["source"]) == recording.resolve()
 
 
 def test_remove_transcript_stages_only_generated_files_and_keeps_recording(archive):
@@ -587,3 +607,448 @@ def test_submit_transcription_validates_fields_and_preserves_event_tags(archive,
     assert (job["state"], job["title"], job["attendees"], job["diarize"], job["track"]) == (
         "queued", "Override", ["A"], 0, 1,
     )
+
+
+def write_test_wav(path: Path, seconds: float = 1) -> None:
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\x00\x10" * int(16000 * seconds))
+
+
+def test_batch_import_is_idempotent_and_partial_failure_is_isolated(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    first, second = tmp_path / "first.wav", tmp_path / "second.wav"
+    write_test_wav(first)
+    write_test_wav(second, 2)
+    missing = tmp_path / "missing.wav"
+    batch = studio.submit_transcription_batch([str(first), str(missing), str(second)], {})
+    assert len(batch["results"]) == 3
+    assert batch["results"][1]["error"]
+    ids = [row.get("id") for row in batch["results"] if row.get("id")]
+    assert len(ids) == 2
+    repeat = studio.submit_transcription_batch([str(first), str(second)], {})
+    assert [row.get("id") for row in repeat["results"]] == ids
+    assert len(studio.store.jobs()) == 2
+    status = studio.batch_status(batch["batch_id"])
+    assert {row["id"] for row in status["jobs"]} == set(ids)
+    assert {row["kind"] for row in status["tasks"]} >= {"transcription"}
+
+
+
+def wait_signature(source):
+    stat = source.stat()
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def test_track_previews_are_cached_separately(archive, tmp_path, monkeypatch):
+    store, jobs, _ = archive
+    source = tmp_path / "multi-track.mp4"
+    source.write_bytes(b"fixture")
+    job = jobs.import_media(str(source))
+    calls = []
+
+    def fake_extract(source, target, *, track, seconds=None):
+        calls.append(track)
+        with wave.open(str(target), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(b"\x00" * 16000)
+
+    def wait(track):
+        preview = {"running": True}
+        for _ in range(100):
+            if not preview.get("running"):
+                break
+            import time
+            time.sleep(0.01)
+            preview = jobs.preview(job["id"], track)
+        return preview
+
+    monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
+    assert jobs.preview(job["id"], 0)["running"] is True
+    assert wait(0) == {"audible": True, "running": False}
+    assert jobs.preview(job["id"], 1)["running"] is True
+    assert wait(1)["audible"] is True
+    folder = jobs.paths.recordings_dir / job["id"]
+    assert (folder / "preview-track-0.wav").is_file()
+    assert (folder / "preview-track-1.wav").is_file()
+    assert calls == [0, 1]
+    assert wait(0)["audible"] is True
+    assert calls == [0, 1]
+
+
+def test_legacy_job_without_fingerprint_is_matched_by_size_and_hash(archive, tmp_path):
+    store, jobs, _ = archive
+    legacy = tmp_path / "legacy.wav"
+    candidate = tmp_path / "candidate.wav"
+    write_test_wav(legacy)
+    write_test_wav(candidate)
+    legacy_id = "a" * 32
+    store.add_job(
+        id=legacy_id, source=str(legacy), title="Legacy", started="2025-01-01T10:00:00+00:00",
+        ended="2025-01-01T10:00:01+00:00", origin="file",
+    )
+    found, created = jobs.import_media_once(str(candidate))
+    assert not created and found["id"] == legacy_id
+    assert store.job(legacy_id)["fingerprint"] == found["fingerprint"]
+    assert len(store.jobs()) == 1
+
+
+def test_same_media_is_recognized_after_rename_and_source_can_be_relocated(archive, tmp_path):
+    store, jobs, _ = archive
+    source = tmp_path / "original.wav"
+    write_test_wav(source)
+    job = jobs.import_media(str(source))
+    renamed = tmp_path / "renamed.wav"
+    source.rename(renamed)
+    again, created = jobs.import_media_once(str(renamed))
+    assert not created and again["id"] == job["id"]
+    moved = tmp_path / "folder" / "elsewhere.wav"
+    moved.parent.mkdir()
+    renamed.rename(moved)
+    assert jobs.import_media(str(moved))["id"] == job["id"]
+    other = tmp_path / "other.wav"
+    write_test_wav(other, 2)
+    store.patch(job["id"], state="failed", error="missing")
+    with pytest.raises(ValueError, match="same recording"):
+        jobs.locate_source(job["id"], str(other))
+    other.unlink()
+    moved.rename(other)
+    located = jobs.locate_source(job["id"], str(other))
+    assert located["source"] == str(other) and located["error"] is None
+
+
+def test_diarization_failure_keeps_transcript_and_retry(
+    archive, tmp_path, monkeypatch
+):
+    store, jobs, _ = archive
+    source = tmp_path / "speech.wav"
+    write_test_wav(source)
+    job = jobs.import_media(str(source))
+    jobs.queue(job["id"], {"diarize": True, "title": "Diarization"})
+    claimed = store.claim()
+
+    def fake_extract(source, target, *, track):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_test_wav(target)
+
+    monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.jobs.transcribe_audio",
+        lambda audio, **_: Transcript(
+            str(audio), "ru", 1, "test", [Segment(0, 1, "text", "SPEAKER_00")]
+        ),
+    )
+    jobs._process(claimed)
+    ready = store.job(job["id"])
+    assert ready["state"] == "ready" and ready["diarization_state"] == "queued"
+    assert Path(ready["result"]).is_file()
+
+    def broken_diarization(*_, **__):
+        raise RuntimeError("diarization broke")
+
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.jobs.run_diarization_process", broken_diarization
+    )
+    jobs._diarize(store.claim_diarization())
+    failed = store.job(job["id"])
+    assert failed["state"] == "ready"
+    assert failed["diarization_state"] == "failed"
+    assert "diarization broke" in failed["diarization_error"]
+    assert Path(failed["result"]).is_file()
+    jobs.rediarize(job["id"])
+    assert store.job(job["id"])["diarization_state"] == "queued"
+
+
+def test_diarization_worker_writes_atomic_transcript_and_progress(tmp_path, monkeypatch, capsys):
+    from local_whisper_studio.desktop import diarization_runner
+    from local_whisper_studio.storage import transcript_from_dict, transcript_to_dict
+
+    audio = tmp_path / "audio.wav"
+    speech = tmp_path / "speech.json"
+    output = tmp_path / "diarized.json"
+    transcript = Transcript(str(audio), "ru", 1, "test", [Segment(0, 1, "text", "SPEAKER_00")])
+    speech.write_text(json.dumps(transcript_to_dict(transcript)), encoding="utf-8")
+
+    def fake_diarization(segments, audio_path, *, num_speakers, progress):
+        assert audio_path == audio and num_speakers == 2
+        progress(0.4, "half")
+        progress(0.4, "half again")
+        progress(1, "done")
+        for segment in segments:
+            segment.speaker = "SPEAKER_01"
+
+    monkeypatch.setattr(diarization_runner, "apply_diarization", fake_diarization)
+    diarization_runner.run_diarization_worker(audio, speech, output, 2)
+    result = transcript_from_dict(json.loads(output.read_text(encoding="utf-8")))
+    assert result.segments[0].speaker == "SPEAKER_01"
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [row["progress"] for row in rows] == [0.4, 1]
+
+
+def test_diarization_process_streams_progress_and_reports_stderr(tmp_path):
+    from local_whisper_studio.desktop.diarization_runner import (
+        diarization_command,
+        run_diarization_process,
+    )
+    from local_whisper_studio.storage import transcript_to_dict
+
+    data = tmp_path / "data"
+    audio = tmp_path / "audio.wav"
+    speech = tmp_path / "speech.json"
+    output = tmp_path / "diarized.json"
+    transcript = Transcript(str(audio), "ru", 1, "test", [Segment(0, 1, "text", "SPEAKER_00")])
+    speech.write_text(json.dumps(transcript_to_dict(transcript)), encoding="utf-8")
+
+    frozen = diarization_command(data, audio, speech, output, 2, executable="engine", frozen=True)
+    source = diarization_command(data, audio, speech, output, 2, executable="python", frozen=False)
+    assert frozen[:2] == ["engine", "--data"]
+    assert source[:3] == ["python", "-m", "local_whisper_studio.desktop.worker"]
+
+    class FakeProcess:
+        def __init__(self, code=0):
+            self.stdout = io.StringIO('noise\n{"progress": 0.5}\n{"progress": 1}\n')
+            self.code = code
+            self.killed = False
+
+        def wait(self, timeout=None):
+            return self.code
+
+        def kill(self):
+            self.killed = True
+
+    popen_options = []
+
+    def successful_popen(*_, **kwargs):
+        popen_options.append(kwargs)
+        output.write_text(speech.read_text(encoding="utf-8"), encoding="utf-8")
+        return FakeProcess()
+
+    values = []
+    started = []
+    run_diarization_process(
+        data, audio, speech, output, 2, values.append,
+        popen=successful_popen, on_start=started.append,
+    )
+    assert values == [0.5, 1.0] and len(started) == 1 and output.is_file()
+    assert "creationflags" in popen_options[0]
+
+    def failing_popen(*_, **kwargs):
+        kwargs["stderr"].write(b"worker broke")
+        return FakeProcess(2)
+
+    output.unlink()
+    with pytest.raises(RuntimeError, match="worker broke"):
+        run_diarization_process(data, audio, speech, output, 2, lambda _: None, popen=failing_popen)
+    assert not output.exists()
+
+
+def test_failed_tasks_can_be_deleted_without_touching_external_source(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    source = tmp_path / "external.wav"
+    write_test_wav(source)
+    job_id = "d" * 32
+    studio.store.add_job(
+        id=job_id, source=str(source), title="Broken", started="2025-01-01T10:00:00+00:00",
+        ended="2025-01-01T10:00:01+00:00", origin="file",
+    )
+    studio.store.patch(job_id, state="failed", error="broken")
+    managed = [studio.jobs.paths.outputs_dir / job_id, studio.jobs.paths.recordings_dir / job_id]
+    for folder in managed:
+        folder.mkdir(parents=True)
+        (folder / "artifact").write_text("artifact", encoding="utf-8")
+    result = studio.delete_task(job_id + ":transcription")
+    assert result["cleared"] == "transcription"
+    assert not [row for row in studio.store.jobs() if row["id"] == job_id]
+    assert source.is_file()
+    staged = Path(result["staged"])
+    assert (staged / "outputs" / "artifact").is_file()
+    assert (staged / "recordings" / "artifact").is_file()
+
+
+def test_failed_summary_and_diarization_tasks_can_be_cleared(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    job_id = "e" * 32
+    output = studio.jobs.paths.outputs_dir / job_id
+    output.mkdir(parents=True)
+    transcript = output / "transcript.md"
+    transcript.write_text("# Transcript\n", encoding="utf-8")
+    source = tmp_path / "source.wav"
+    write_test_wav(source)
+    studio.store.add_job(
+        id=job_id, source=str(source), title="Ready", started="2025-01-01T10:00:00+00:00",
+        ended="2025-01-01T10:00:01+00:00", origin="file", state="ready", result=str(transcript),
+        stem="transcript",
+    )
+    studio.store.patch_diarization(
+        job_id, expected="off", diarization_state="failed", diarization_error="broken"
+    )
+    cleared = studio.delete_task(job_id + ":transcription")
+    assert cleared["cleared"] == "diarization"
+    assert studio.store.job(job_id)["diarization_state"] == "off"
+
+    summary = output / "meeting-summary.md"
+    summary.write_text("# Summary\n", encoding="utf-8")
+    studio.store.put("meeting_summaries", {
+        "id": job_id, "status": "failed", "path": str(summary), "error": "agent broke",
+        "updated_at": "2025-01-01T10:02:00+00:00",
+    })
+    deleted = studio.delete_task(job_id + ":summary")
+    assert deleted["cleared"] == "summary"
+    assert not summary.exists()
+    with pytest.raises(ValueError):
+        studio.store.record("meeting_summaries", job_id)
+
+
+
+def test_model_catalog_and_task_rows_include_diarization(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    roles = {row["id"]: row["role"] for row in studio.jobs.catalog()}
+    assert roles["sherpa-onnx-pyannote-segmentation-3-0"] == "segmentation"
+    assert roles["wespeaker_en_voxceleb_resnet34_LM.onnx"] == "embedding"
+    source = tmp_path / "source.wav"
+    write_test_wav(source)
+    job_id = "f" * 32
+    studio.store.add_job(
+        id=job_id, source=str(source), title="Task", started="2025-01-01T10:00:00+00:00",
+        ended="2025-01-01T10:00:01+00:00", origin="file", state="ready", result="x.md",
+    )
+    studio.store.patch_diarization(
+        job_id, expected="off", diarization_state="running", diarization_progress=0.42
+    )
+    rows = studio.snapshot()["tasks"]
+    transcription = next(row for row in rows if row["kind"] == "transcription")
+    assert transcription["diarization_state"] == "running"
+    assert transcription["diarization_progress"] == 0.42
+
+
+
+def test_local_export_moves_materials_and_materials_reports_full_paths(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    studio.paths.ensure()
+    job_id = "7" * 32
+    video = tmp_path / "meeting.mp4"
+    video.write_bytes(b"video")
+    output = studio.paths.outputs_dir / job_id
+    output.mkdir(parents=True)
+    (output / "speech.json").write_text('{"segments": [], "duration": 1}', encoding="utf-8")
+    transcript = output / "meeting.md"
+    transcript.write_text("# Transcript\n", encoding="utf-8")
+    summary = output / "meeting-summary.md"
+    summary.write_text("# Summary\n", encoding="utf-8")
+    studio.store.add_job(
+        id=job_id, source=str(video), title="Meeting", started="2025-01-01T10:00:00+00:00",
+        ended="2025-01-01T10:10:00+00:00", origin="file", state="ready",
+        result=str(transcript), stem="meeting",
+    )
+    studio.store.put("meeting_summaries", {
+        "id": job_id, "status": "ready", "path": str(summary),
+        "updated_at": "2025-01-01T10:11:00+00:00",
+    })
+    destinations = {}
+    for kind in ("video", "transcript", "summary"):
+        folder = tmp_path / kind
+        folder.mkdir()
+        destinations[kind] = studio._local_folder(str(folder), kind)["id"]
+        studio.export(job_id, destinations[kind])
+    for _ in range(100):
+        if not studio.export_progress and not studio.uploading:
+            break
+        import time
+        time.sleep(0.02)
+    assert not video.exists() and not transcript.exists() and not summary.exists()
+    assert (tmp_path / "video" / "meeting.mp4").is_file()
+    assert (tmp_path / "transcript" / "meeting.md").is_file()
+    assert (tmp_path / "summary" / "meeting.md").is_file()
+    assert Path(studio.store.job(job_id)["source"]) == tmp_path / "video" / "meeting.mp4"
+    assert Path(studio.store.job(job_id)["result"]) == (
+        tmp_path / "transcript" / "meeting.md"
+    )
+    assert Path(studio.store.record("meeting_summaries", job_id)["path"]) == (
+        tmp_path / "summary" / "meeting.md"
+    )
+    materials = studio.materials(job_id)
+    assert materials["video_path"] == str((tmp_path / "video" / "meeting.mp4").resolve())
+    assert materials["transcript_path"] == str((tmp_path / "transcript" / "meeting.md").resolve())
+    assert materials["summary_path"] == str((tmp_path / "summary" / "meeting.md").resolve())
+    opened = studio.transcript(job_id)["job"]
+    assert opened["video_path"] == materials["video_path"]
+    assert opened["transcript_path"] == materials["transcript_path"]
+    assert opened["summary_path"] == materials["summary_path"]
+
+
+
+def test_live_snapshot_omits_heavy_calendar_events(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    studio.paths.ensure()
+    studio.store.sync_events("account", "calendar", "2025-01-01", "2025-01-02", [{
+        "id": "event", "account": "account", "calendar": "calendar", "calendar_name": "Calendar",
+        "color": "", "title": "Meeting", "description": "", "attendees": [],
+        "start": "2025-01-01T10:00:00+00:00", "end": "2025-01-01T11:00:00+00:00",
+        "all_day": False, "start_date": None, "end_date": None, "url": "", "meeting_url": "",
+    }])
+    full = studio.snapshot()
+    live = studio.live_snapshot()
+    assert len(full["events"]) == 1
+    assert live["events"] == []
+    assert live["event_tags"] == {}
+    assert live["jobs"] == full["jobs"]
+    assert live["tasks"] == full["tasks"]
+
+
+def test_restart_recovers_closed_capture_once_and_marks_unclosed_capture(archive):
+    store, jobs, _ = archive
+    complete = "b" * 32
+    incomplete = "c" * 32
+    for capture_id, name in ((complete, "source.webm"), (incomplete, "source.webm.part")):
+        folder = jobs.paths.recordings_dir / capture_id
+        folder.mkdir(parents=True)
+        (folder / "capture.json").write_text(json.dumps({
+            "mode": "microphone", "started": "2025-01-01T08:00:00Z",
+        }), encoding="utf-8")
+        (folder / name).write_bytes(b"capture")
+    first = jobs.native_finished(complete)
+    second = jobs.native_finished(complete)
+    partial = jobs.native_interrupted(incomplete)
+    assert first["id"] == second["id"] == complete
+    assert len([row for row in store.jobs() if row["id"] == complete]) == 1
+    assert first["capture_state"] == "complete" and first["state"] == "queued"
+    assert partial["capture_state"] == "incomplete" and partial["state"] == "failed"
+    assert partial["error"]
+
+
+def test_obs_filename_timestamp_and_duration_define_recording_interval(tmp_path):
+    from local_whisper_studio.desktop.calendar import infer_media_interval
+
+    media = tmp_path / "2026-01-14 10-30-00.wav"
+    write_test_wav(media, 2)
+    start, end, dated = infer_media_interval(media, 2)
+    assert dated
+    expected = datetime(2026, 1, 14, 10, 30).astimezone(UTC).isoformat()
+    assert start == expected
+    delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    assert delta == __import__("datetime").timedelta(seconds=2)
+
+
+def test_title_only_link_meeting_renames_without_requeueing(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    source = tmp_path / "capture.wav"
+    source.write_bytes(b"capture")
+    job_id = "a" * 32
+    studio.store.add_job(
+        id=job_id,
+        title="Original title",
+        source=str(source),
+        started="2026-01-14T10:00:00+00:00",
+        ended="2026-01-14T11:00:00+00:00",
+        origin="file",
+        state="failed",
+        error="ffmpeg failed",
+    )
+    updated = studio.link_meeting(job_id, {"title": "Renamed recording"})
+    assert updated["title"] == "Renamed recording"
+    assert updated["state"] == "failed"
+    assert updated["error"] == "ffmpeg failed"
+    assert updated["event_key"] is None
+    stored = studio.store.job(job_id)
+    assert stored["title"] == "Renamed recording"
+    assert stored["state"] == "failed"

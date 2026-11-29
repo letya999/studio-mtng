@@ -2,10 +2,10 @@
   import { onMount } from 'svelte'
   import {
     ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    FileAudio, FileText, FolderOpen, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
-    Sparkles, Square, Trash2, X,
+    FileAudio, FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
+    Square, X,
   } from '@lucide/svelte'
-  import type { Job, Locale, Meeting, Snapshot, StudioEvent, Transcript, WorkCalendar } from '../shared/contracts'
+  import type { BatchResult, Destination, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
   import type { Message } from '../shared/i18n'
   import { wordsFor } from '../shared/i18n'
   import Button from './shared/ui/Button.svelte'
@@ -15,17 +15,18 @@
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
   import { localMeetings, localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
-  import { clockText } from './shared/duration'
   import RecordingCard from './features/recording/RecordingCard.svelte'
-  import AudioPreview from './features/recording/AudioPreview.svelte'
+  import InboxDetails from './features/recording/InboxDetails.svelte'
+  import RecordingRow from './features/recording/RecordingRow.svelte'
+  import { states } from './features/recording/jobLabels'
   import Settings from './features/settings/Settings.svelte'
   import { settingsSections, type SettingsSection } from './features/settings/sections'
   import TranscriptView from './features/library/TranscriptView.svelte'
-  import ActionMenu from './shared/ui/ActionMenu.svelte'
-  import RecordingMeta from './features/library/RecordingMeta.svelte'
-  import SummaryCard from './features/library/SummaryCard.svelte'
+  import { transcriptPlainText } from './features/library/transcriptText'
+  import type { ExtraAction } from './entities/recording/extraAction'
   import SummaryDialog from './features/library/SummaryDialog.svelte'
-  import SummaryConfiguration from './features/library/SummaryConfiguration.svelte'
+  import AgentSettings from './features/agents/AgentSettings.svelte'
+  import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
@@ -77,14 +78,25 @@
   let review = $state(false)
   let query = $state('')
   let tagQuery = $state('')
-  let deleteTarget = $state<Job>()
+  type DeleteTarget = { job: Job; task?: Task }
+  let deleteTarget = $state<DeleteTarget>()
+  let renameTarget = $state<Job>()
+  let renameTitle = $state('')
   let summaryTarget = $state<Job>()
   let deleting = $state(false)
   let deleteProblem = $state('')
+  let batchPreview = $state<MediaInspection[]>([])
+  let batchBusy = $state(false)
+  let activeTitle = $state('')
+  let activePeople = $state('')
+  let activeEvent = $state('')
+  let activeMetadataId = $state('')
   let from = $state('')
   let to = $state('')
   let filterCalendar = $state('')
   let selectedJob = $state('')
+  let selectedTaskId = $state('')
+  let exportRequest = $state<{ id: string; nonce: number }>()
   let noticeText = $state('')
   let problem = $state(false)
   let timeout: ReturnType<typeof setTimeout>
@@ -99,6 +111,7 @@
     return [{ calendar, updated, minutes, account }]
   }))
   let inFlight = false
+  let fullPending = false
   const sidebar = [
     { id: 'calendar', icon: CalendarDays }, { id: 'inbox', icon: Inbox },
     { id: 'library', icon: Captions }, { id: 'models', icon: HardDrive },
@@ -109,13 +122,6 @@
     { id: 'timeGridDay', label: 'day' }, { id: 'timeGridWeek', label: 'week' },
     { id: 'dayGridMonth', label: 'month' }, { id: 'listWeek', label: 'agenda' },
   ] as const
-  const states: Record<Job['state'], Message> = {
-    inbox: 'pending', queued: 'queued', running: 'running', cancelled: 'cancelled',
-    failed: 'failed', review: 'review', ready: 'ready',
-  }
-  const stages: Record<string, Message> = {
-    extract: 'extract', transcribe: 'transcription', diarize: 'diarization', export: 'exporting',
-  }
   const localEvents = $derived(localMeetings(snapshot.jobs, words.localRecordings))
   const availableCalendars = $derived(new Map(snapshot.calendars.map((item) => [item.account + '/' + item.id, item])))
   const calendarEvents = $derived([...snapshot.events, ...localEvents].filter((item) => {
@@ -123,22 +129,47 @@
     return !layout.hiddenAccounts?.[item.account] && calendarVisible(key, availableCalendars.get(key))
   }).map((item) => ({ ...item, color: snapshot.settings.calendar_colors?.[item.account + '/' + item.calendar] ?? item.color })))
   const tagSearch = $derived(tagQuery.trim().toLocaleLowerCase(locale))
-  const visibleEvents = $derived(calendarEvents.filter((item) => !tagSearch ||
-    snapshot.event_tags?.[item.id]?.some((tag) => tag.toLocaleLowerCase(locale).includes(tagSearch))))
-  const tagResults = $derived(tagSearch
-    ? [...visibleEvents].sort((a, b) => Date.parse(b.start) - Date.parse(a.start)).slice(0, 30) : [])
-  const inbox = $derived(snapshot.jobs.filter((job) => !['review', 'ready'].includes(job.state)))
   const archive = $derived(snapshot.jobs.filter((job) => {
     if (!job.result || !['ready', 'review'].includes(job.state)) return false
     if (!job.title.toLocaleLowerCase(locale).includes(query.toLocaleLowerCase(locale))) return false
     const key = dayKey(new Date(job.started))
     if (from && key < from || to && key > to) return false
     const event = snapshot.events.find((item) => item.id === job.event_key)
+    const tags = snapshot.event_tags?.[job.event_key ?? ''] ?? []
+    if (tagSearch && !tags.some((tag) => tag.toLocaleLowerCase(locale).includes(tagSearch))) return false
     const calendar = event ? event.account + '/' + event.calendar
       : ['file', 'native'].includes(job.origin) && !job.event_key ? localCalendarKey : ''
     return !filterCalendar || calendar === filterCalendar
   }))
-  const selected = $derived(inbox.find((item) => item.id === selectedJob))
+  const fallbackTasks = $derived(snapshot.jobs.filter((job) =>
+    ['queued', 'running', 'failed'].includes(job.state)
+    || ['queued', 'running', 'failed'].includes(job.diarization_state ?? '')
+  ).map((job) => ({
+    id: job.id + ':transcription', job_id: job.id, kind: 'transcription' as const, title: job.title,
+    started: job.started, event_key: job.event_key, state: job.state, stage: job.stage,
+    progress: job.progress, audio_duration: job.audio_duration, audio_processed: job.audio_processed,
+    error: job.error, result: job.result, result_available: Boolean(job.result),
+    action: job.state === 'failed' ? 'retry' : ['queued', 'running'].includes(job.state) ? 'cancel' : '',
+    capture_state: job.capture_state, diarization_state: job.diarization_state,
+    diarization_progress: job.diarization_progress,
+  })))
+  const taskEntries = $derived((snapshot.tasks ?? fallbackTasks).flatMap((task) => {
+    const job = snapshot.jobs.find((item) => item.id === task.job_id)
+    if (!job) return []
+    const open = ['queued', 'running', 'failed', 'pending'].includes(task.state)
+      || ['queued', 'running', 'failed'].includes(task.diarization_state ?? '')
+    return open ? [{ task, job }] : []
+  }))
+  const selected = $derived(snapshot.jobs.find((item) => item.id === selectedJob))
+  const selectedTask = $derived.by(() => {
+    if (!selected) return undefined
+    const tasks = snapshot.tasks ?? fallbackTasks
+    return tasks.find((task) => task.id === selectedTaskId)
+      ?? tasks.find((task) => task.job_id === selected.id && (
+        ['queued', 'running', 'failed', 'pending'].includes(task.state)
+        || ['queued', 'running', 'failed'].includes(task.diarization_state ?? '')
+      ))
+  })
   const related = $derived(snapshot.jobs.filter((item) =>
     item.id === activeMeeting?.local_job_id || item.event_key === activeMeeting?.id))
   const uiLabels = $derived(new Map(Object.entries(words).map(([key, value]) => [value, key])))
@@ -156,15 +187,30 @@
     timeout = setTimeout(() => { noticeText = '' }, error ? 10_500 : 4500)
   }
 
-  async function refresh() {
-    if (!api || inFlight) return
+  async function refresh(light = false) {
+    if (!api) return
+    if (inFlight) {
+      if (!light) fullPending = true
+      return
+    }
     inFlight = true
     try {
-      snapshot = await api.call<Snapshot>('snapshot')
+      const next = await api.call<Snapshot>(light ? 'liveSnapshot' : 'snapshot')
+      if (light) {
+        next.events = snapshot.events
+        next.event_tags = snapshot.event_tags
+      }
+      snapshot = next
       connectivity = ''
     } catch (error) {
       connectivity = String((error as Error).message ?? error)
-    } finally { inFlight = false }
+    } finally {
+      inFlight = false
+      if (fullPending) {
+        fullPending = false
+        void refresh()
+      }
+    }
   }
 
   function theme() {
@@ -175,6 +221,14 @@
   $effect(theme)
   $effect(() => { document.documentElement.lang = locale })
   $effect(() => { localStorage.setItem(calendarUIKey, JSON.stringify(layout)) })
+  $effect(() => {
+    const id = snapshot.recording?.active ? snapshot.recording.id ?? 'active' : ''
+    if (id === activeMetadataId) return
+    activeMetadataId = id
+    const metadata = snapshot.recording?.metadata ?? {}
+    activeTitle = typeof metadata.title === 'string' ? metadata.title : ''
+    activePeople = Array.isArray(metadata.attendees) ? metadata.attendees.join('\n') : ''
+  })
 
   async function act(fn: () => Promise<unknown>) {
     try { await fn(); await refresh() }
@@ -213,6 +267,48 @@
     review = nameVoices
     content = result
     section = 'library'
+  }
+
+  function openRecordingExport(job: Job) {
+    if (!api) return
+    void act(async () => {
+      if (content?.job.id !== job.id) await showTranscript(job.id)
+      exportRequest = { id: job.id, nonce: (exportRequest?.nonce ?? 0) + 1 }
+    })
+  }
+
+  async function saveRecordingMarkdown(job: Job) {
+    if (!api) return
+    const path = await api.choose('directory')
+    if (!path) return
+    const destination = await api.call<Destination>('localFolder', { path, kind: 'transcript' })
+    await api.call('export', {
+      id: job.id, destination: destination.id, remove_video: false, allow_cross_account: false,
+    })
+    notice(words.uploadStarted)
+  }
+
+  async function copyRecordingTranscript(job: Job) {
+    if (!api) return
+    const result = content?.job.id === job.id ? content : await api.call<Transcript>('transcript', { id: job.id })
+    if (!result.segments.length) {
+      notice(words.noSpeech)
+      return
+    }
+    await navigator.clipboard.writeText(transcriptPlainText(result, words.unknown, words.speaker))
+    notice(words.copied)
+  }
+
+  function recordingExtras(job: Job): ExtraAction[] {
+    if (!api || !job.result) return []
+    const run = (fn: () => Promise<void>) => () => { void act(fn) }
+    return [
+      { label: words.reviewRecording, icon: 'calendar', onclick: () => { void act(() => showDraft(job.id)) } },
+      { label: words.saveMarkdown, icon: 'folderPlus', onclick: run(() => saveRecordingMarkdown(job)) },
+      { label: words.exportFiles, icon: 'folder', onclick: () => openRecordingExport(job) },
+      { label: words.copyTranscript, icon: 'copy', onclick: run(() => copyRecordingTranscript(job)) },
+      { label: words.who, icon: 'user', onclick: () => { void act(() => showTranscript(job.id, true)) } },
+    ]
   }
 
   function receive(event: StudioEvent) {
@@ -274,7 +370,7 @@
     const preference = matchMedia('(prefers-color-scheme: dark)')
     preference.addEventListener('change', theme)
     void refresh()
-    const interval = setInterval(() => { clock = Date.now(); void refresh() }, 1400)
+    const interval = setInterval(() => { clock = Date.now(); if (!document.hidden) void refresh(true) }, 2600)
     return () => {
       remove?.()
       for (const event of interactions) document.removeEventListener(event, interaction, true)
@@ -293,8 +389,20 @@
     section = next
     activeMeeting = undefined
     if (next !== 'library') content = undefined
-    if (next !== 'inbox') selectedJob = ''
+    if (next !== 'inbox') {
+      selectedJob = ''
+      selectedTaskId = ''
+    }
   }
+  async function saveActiveMetadata() {
+    if (!api) return
+    await act(() => api.call('recordMetadata', { metadata: {
+      title: activeTitle.trim(), event_key: activeEvent,
+      attendees: activePeople.split(/[\n;]+/).map((value) => value.trim()).filter(Boolean),
+    }}))
+    notice(words.saved)
+  }
+
   function toggleRecord() {
     if (!api || busy) return
     busy = true
@@ -304,12 +412,37 @@
   function addMedia() {
     if (!api) return
     void act(async () => {
-      const media = await api.choose('media')
-      if (!media) return
-      const job = await api.call<Job>('importMedia', { media })
-      go('inbox')
-      await showDraft(job.id)
+      const media = await api.chooseMany('media')
+      if (!media.length) return
+      if (media.length === 1) {
+        const job = await api.call<Job>('importMedia', { media: media[0] })
+        go('inbox')
+        await showDraft(job.id)
+        return
+      }
+      batchPreview = await api.call<MediaInspection[]>('inspectMediaBatch', { paths: media })
     })
+  }
+  async function submitBatch() {
+    if (!api || batchBusy) return
+    batchBusy = true
+    try {
+      const result = await api.call<BatchResult>('submitTranscriptionBatch', {
+        paths: batchPreview.filter((item) => !item.error).map((item) => item.path), metadata: {},
+      })
+      batchPreview = []
+      go('inbox')
+      notice(result.results.some((item) => item.error) ? words.failed : words.queuedExternal,
+        result.results.some((item) => item.error))
+    } finally { batchBusy = false; await refresh() }
+  }
+  async function recordMeeting(meeting: Meeting) {
+    if (!api) return
+    await api.call('recordStart', { metadata: {
+      event_key: meeting.id, title: meeting.title, description: meeting.description,
+      attendees: meeting.attendees, meeting_url: meeting.meeting_url, summarize: false,
+    }})
+    activeMeeting = undefined
   }
   async function importMeetingRecording(path: string) {
     const meeting = activeMeeting
@@ -350,27 +483,68 @@
     activeMeeting = event
   }
 
-  function selectJob(job: Job) {
-    if (section === 'inbox') selectedJob = job.id
-    else void act(() => showTranscript(job.id))
+  function openRecording(job: Job) {
+    activeMeeting = undefined
+    if (job.result && ['review', 'ready'].includes(job.state)) {
+      void act(() => showTranscript(job.id))
+    } else if (['inbox', 'failed', 'cancelled'].includes(job.state)) {
+      void act(() => showDraft(job.id))
+    } else {
+      go('inbox')
+      selectedJob = job.id
+      selectedTaskId = ''
+    }
   }
 
-  function askDelete(job: Job) {
+  function selectJob(job: Job, task?: Task) {
+    if (section === 'inbox') {
+      selectedJob = job.id
+      selectedTaskId = task?.id ?? ''
+    } else void act(() => showTranscript(job.id))
+  }
+
+  function askRename(job: Job) {
+    renameTarget = job
+    renameTitle = job.title
+  }
+
+  async function saveRename() {
+    const target = renameTarget
+    const title = renameTitle.trim()
+    if (!api || !target || !title) return
+    await act(async () => {
+      await api.call('linkMeeting', { id: target.id, metadata: { title } })
+      if (content?.job.id === target.id) content = await api.call<Transcript>('transcript', { id: target.id })
+      renameTarget = undefined
+      notice(words.saved)
+    })
+  }
+
+  function askDelete(job: Job, task?: Task) {
     deleteProblem = ''
-    deleteTarget = job
+    deleteTarget = { job, task }
+  }
+
+  function deleteDetail(target: DeleteTarget) {
+    if (!target.task) return words.deleteTranscriptDetail
+    if (target.task.kind === 'summary') return words.deleteSummaryTaskDetail
+    if (target.task.diarization_state === 'failed') return words.deleteDiarizationTaskDetail
+    return words.deleteTranscriptionTaskDetail
   }
 
   async function deleteTranscript() {
     if (!api || !deleteTarget || deleting) return
-    const id = deleteTarget.id
+    const target = deleteTarget
+    const id = target.job.id
     deleting = true
     deleteProblem = ''
     try {
-      await api.removeTranscript(id)
+      if (target.task) await api.deleteTask(target.task.id)
+      else await api.removeTranscript(id)
       if (content?.job.id === id) content = undefined
       deleteTarget = undefined
       await refresh()
-      notice(words.transcriptDeleted)
+      notice(target.task ? words.taskDeleted : words.transcriptDeleted)
     } catch (error) { deleteProblem = String((error as Error).message ?? error) }
     finally { deleting = false }
   }
@@ -390,25 +564,15 @@
     account={account ? snapshot.settings.account_labels?.[account.id] || account.email : undefined}
     folder={snapshot.settings.meeting_files_dir} alternate={detailMode === 'side' ? 'dialog' : 'side'}
     switchView={() => { layout.detailMode = detailMode === 'side' ? 'dialog' : 'side' }}
-    importRecording={importMeetingRecording} tags={snapshot.event_tags?.[meeting.id] ?? []}
-    searchTag={(tag) => { tagQuery = tag; activeMeeting = undefined }}
+    importRecording={importMeetingRecording} recordMeeting={recordMeeting}
+    tags={snapshot.event_tags?.[meeting.id] ?? []}
+    recordings={related} openRecording={openRecording}
+    recordingLabel={(job) => words[states[job.state]]}
     saveTags={async (tags) => {
       if (!api) return
       const saved = await api.call<string[]>('setEventTags', { id: meeting.id, tags })
       snapshot.event_tags = { ...snapshot.event_tags, [meeting.id]: saved }
     }} />
-  {#each related as job (job.id)}
-    <Button tone="primary" onclick={() => {
-      if (job.result && ['review', 'ready'].includes(job.state)) {
-        activeMeeting = undefined
-        void act(() => showTranscript(job.id))
-      } else if (['inbox', 'failed', 'cancelled'].includes(job.state)) {
-        activeMeeting = undefined
-        void act(() => showDraft(job.id))
-      } else { go('inbox'); selectedJob = job.id }
-    }}><Captions />{['review', 'ready'].includes(job.state) ? words.transcript
-      : ['inbox', 'failed', 'cancelled'].includes(job.state) ? words.transcribe : words[states[job.state]]}</Button>
-  {/each}
 {/snippet}
 
 {#if tray}
@@ -418,6 +582,17 @@
     </span></div>
     <p class="muted small">{noticeText || (native ? words.readyForRecording : words.trayHint)}</p>
     {@render recordButton()}
+    {#if recording}
+      <form class="stack" onsubmit={(event) => { event.preventDefault(); void saveActiveMetadata() }}>
+        <label class="field">{words.pickEvent}<select bind:value={activeEvent}>
+          <option value="">{words.noMatch}</option>
+          {#each snapshot.events as event}<option value={event.id}>{time(event.start, locale)} · {event.title || words.noMeeting}</option>{/each}
+        </select></label>
+        <label class="field">{words.title}<input bind:value={activeTitle} maxlength="160" /></label>
+        <label class="field">{words.attendees}<textarea rows="2" bind:value={activePeople}></textarea></label>
+        <Button type="submit" disabled={!api}>{words.save}</Button>
+      </form>
+    {/if}
     <Button onclick={() => { void api?.showMain() }}>{words.openStudio}<ArrowUpRight /></Button>
   </div>
 {:else}
@@ -446,7 +621,7 @@
             data-log={'nav.' + item.id}
             onclick={() => go(item.id)}>
             <item.icon /><span>{words[item.id]}</span>
-            {#if item.id === 'inbox' && inbox.length}<small>{inbox.length}</small>{/if}
+            {#if item.id === 'inbox' && taskEntries.length}<small>{taskEntries.length}</small>{/if}
           </button>
         {/each}
       </nav>
@@ -538,9 +713,6 @@
               aria-pressed={view === mode.id} onclick={() => { view = mode.id }}>{words[mode.label]}</button>{/each}
           </div>
           <div class="row wrap calendar-actions">
-            <label class="field search tag-search"><Search />
-              <input type="search" bind:value={tagQuery} aria-label={words.searchMeetingTags} placeholder={words.searchMeetingTags} />
-            </label>
             <label class="row small muted">{words.meetingPresentation}
               <select value={detailMode} onchange={(event) => {
                 layout.detailMode = event.currentTarget.value === 'dialog' ? 'dialog' : 'side'
@@ -556,16 +728,6 @@
             {words.connect}<ArrowUpRight /></button>{/if}
           </div>
         </div>
-        {#if tagSearch}
-          <div class="tag-results row wrap">
-            {#each tagResults as event (event.id)}
-              <button type="button" data-log="calendar.tag.result" onclick={() => showCalendarEvent(event)}>
-                <span>{event.title || words.noMeeting}</span>
-                <small class="muted">{event.start_date ?? shortDate(event.start, locale, timeZone)}</small>
-              </button>
-            {:else}<small class="muted" role="status">{words.noTagMatches}</small>{/each}
-          </div>
-        {/if}
         {#if signInRequired.length || staleCalendars.length || snapshot.google_authorizing}
           <div class="calendar-status">
             {#if snapshot.google_authorizing && api}
@@ -597,7 +759,7 @@
         {/if}
         <div class="calendar-frame" class:expanded={activeMeeting && detailMode === 'side'}>
           <div class="grid-shell">
-            <CalendarGrid events={visibleEvents} jobs={snapshot.jobs}
+            <CalendarGrid events={calendarEvents} jobs={snapshot.jobs}
               {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
               select={(event) => { activeMeeting = event }} />
             {#if !snapshot.accounts.length && !localEvents.length}
@@ -622,7 +784,7 @@
         {/if}
       {:else if (section === 'prompts' || section === 'aiAgents') && api}
         <div class="scroll-pane">
-          <SummaryConfiguration mode={section} {api} {words} />
+          {#if section === 'prompts'}<PromptWorkspace {api} {words} />{:else}<AgentSettings {api} {words} />{/if}
         </div>
       {:else if section === 'settings' && api}
         <div class="scroll-pane">
@@ -631,7 +793,9 @@
       {:else if section === 'models'}
         <div class="scroll-pane model-list">
           <p class="muted overflow">{words.paths} · {snapshot.paths.models}</p>
-          {#each snapshot.models as model (model.id)}
+          {#each snapshot.models as model, index (model.id)}
+            {#if index === 0}<h2 class="model-heading">{words.speechModels}</h2>{/if}
+            {#if model.role === 'segmentation'}<h2 class="model-heading">{words.diarizationModels}</h2>{/if}
             <div class="model-row">
               <div class="stack">
                 <h3>{model.id}</h3>
@@ -657,6 +821,8 @@
             {#if section === 'library'}
               <div class="filters form">
                 <label class="field search"><Search /><input bind:value={query} aria-label={words.searchTitle} placeholder={words.searchTitle} /></label>
+                <label class="field search"><Search /><input bind:value={tagQuery} aria-label={words.searchRecordingTags}
+                  placeholder={words.searchRecordingTags} /></label>
                 <label class="field">{words.calendar}<select bind:value={filterCalendar}>
                   <option value="">{words.allCalendars}</option>
                   {#if localEvents.length}<option value={localCalendarKey}>{words.localRecordings}</option>{/if}
@@ -671,62 +837,23 @@
                 </div>
               </div>
             {/if}
-            {#each section === 'inbox' ? inbox : archive as item (item.id)}
+            {#each section === 'inbox' ? taskEntries : archive.map((job) => ({ job, task: undefined as Task | undefined })) as entry (entry.task?.id ?? entry.job.id)}
+              {@const item = entry.job}
               {@const linked = snapshot.events.find((event) => event.id === item.event_key)}
-              {@const menuId = 'record-actions-' + item.id}
-              <div class="record-entry" class:active={selectedJob === item.id || content?.job.id === item.id}>
-                <div class="record-line">
-                  <button type="button" class="record-row" data-log="recording.select" onclick={() => selectJob(item)}>
-                    {#if section === 'inbox'}<FileAudio />{:else}<FileText />{/if}
-                    <span><strong>{item.title}</strong><small>{shortDate(item.started, locale)} · {words[states[item.state]]}</small></span>
-                  </button>
-                  <ActionMenu id={menuId} label={words.rowActions}>
-                    {#if linked}
-                      <button type="button" role="menuitem" tabindex="-1" data-log="recording.linked-event"
-                        onclick={() => showCalendarEvent(linked)}>
-                        <CalendarDays />{words.showLinkedMeeting}
-                      </button>
-                    {/if}
-                    {#if api}
-                      <button type="button" role="menuitem" tabindex="-1" data-log="recording.reveal-source"
-                        onclick={() => void act(() => api.reveal(item.id, 'source'))}>
-                        <FolderOpen />{words.revealVideo}
-                      </button>
-                      {#if section === 'library'}
-                        {#if item.result}
-                          <button type="button" role="menuitem" tabindex="-1" data-log="recording.summarize"
-                            disabled={snapshot.summaries?.[item.id]?.status === 'running'}
-                            onclick={() => { summaryTarget = item }}><Sparkles />{words.sendSummary}</button>
-                        {/if}
-                        <button type="button" role="menuitem" tabindex="-1" data-log="recording.reveal-transcript"
-                          onclick={() => void act(() => api.reveal(item.id, 'result'))}>
-                          <FileText />{words.revealText}
-                        </button>
-                        <hr />
-                        <button type="button" role="menuitem" tabindex="-1" class="transcript-danger" data-log="recording.delete-transcript"
-                          onclick={() => askDelete(item)}>
-                          <Trash2 />{words.deleteTranscript}
-                        </button>
-                      {:else if item.state === 'queued' || item.state === 'running'}
-                        <button type="button" role="menuitem" tabindex="-1" data-log="recording.cancel"
-                          onclick={() => void act(() => api.call('cancel', { id: item.id }))}>
-                          <X />{words.cancel}
-                        </button>
-                      {:else}
-                        <button type="button" role="menuitem" tabindex="-1" data-log="recording.transcribe"
-                          onclick={() => void act(() => showDraft(item.id))}>
-                          <Captions />{words.transcribe}
-                        </button>
-                      {/if}
-                    {/if}
-                  </ActionMenu>
-                </div>
-              </div>
+              <RecordingRow {item} task={entry.task} {section} {linked} {api} {words} {locale} {act}
+                tags={snapshot.event_tags?.[item.event_key ?? ''] ?? []}
+                active={selectedJob === item.id || content?.job.id === item.id}
+                select={() => selectJob(item, entry.task)} showMeeting={showCalendarEvent}
+                summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}
+                transcribe={() => showDraft(item.id)} rename={() => askRename(item)}
+                extra={section === 'library' ? recordingExtras(item) : []}
+                summaryRunning={snapshot.summaries?.[item.id]?.status === 'running'} />
             {:else}
               <div class="empty">
                 {#if section === 'inbox'}<Inbox />{:else}<Captions />{/if}
                 <h2>{section === 'inbox' ? words.noInbox : words.noArchive}</h2>
-                <p>{section === 'inbox' ? words.noInboxDetail : words.noArchiveDetail}</p>
+                <p>{section === 'inbox' ? words.noInboxDetail
+                  : tagSearch ? words.noRecordingTagMatches : words.noArchiveDetail}</p>
               </div>
             {/each}
           </div>
@@ -734,9 +861,9 @@
             {#if section === 'library' && content && api}
               {#key content.job.id}
                 <TranscriptView {content} {snapshot} {locale} {words} {api} {notice} {review}
-                  showMeeting={showCalendarEvent}
+                  showMeeting={showCalendarEvent} extra={recordingExtras(content.job)} {exportRequest}
                   summarize={() => { summaryTarget = content!.job }}
-                  removeTranscript={() => askDelete(content!.job)}
+                  removeTranscript={() => askDelete(content!.job)} rename={() => askRename(content!.job)}
                   retry={() => void act(() => showDraft(content!.job.id))}
                   settings={() => go('settings')} updated={async () => {
                     await showTranscript(content!.job.id)
@@ -744,50 +871,14 @@
                   }} />
               {/key}
             {:else if section === 'inbox' && selected}
-              <div class="stack job-detail">
-                <div class="job-heading">
-                  <div class="stack">
-                    <p class="small muted">{shortDate(selected.started, locale)} · {time(selected.started, locale)}</p>
-                    <h2>{selected.title}</h2>
-                  </div>
-                  {#if api}
-                    <ActionMenu id={'inbox-actions-' + selected.id} label={words.rowActions}>
-                      {#if selected.state === 'inbox' || selected.state === 'failed' || selected.state === 'cancelled'}
-                        <button type="button" role="menuitem" tabindex="-1" onclick={() => void act(() => showDraft(selected!.id))}>
-                          {#if selected.state === 'inbox'}<Captions />{words.transcribe}{:else}<RefreshCw />{words.retry}{/if}
-                        </button>
-                      {:else}
-                        <button type="button" role="menuitem" tabindex="-1"
-                          onclick={() => void act(() => api.call('cancel', { id: selected!.id }))}><X />{words.cancel}</button>
-                      {/if}
-                      <button type="button" role="menuitem" tabindex="-1"
-                        onclick={() => void act(() => api.reveal(selected!.id, 'source'))}><FolderOpen />{words.revealVideo}</button>
-                    </ActionMenu>
-                  {/if}
-                </div>
-                <span class="pill info">{words[states[selected.state]]}</span>
-                <RecordingMeta job={selected} {snapshot} {locale} {words} showMeeting={showCalendarEvent}
-                  openLink={(url) => { if (api) void act(() => api.openLink(url)) }} />
-                {#if api && snapshot.summaries?.[selected.id]}
-                  <SummaryCard summary={snapshot.summaries[selected.id]} {words}
-                    open={() => void act(() => api.call('openSummary', { id: selected!.id }))} />
-                {/if}
-                {#if selected.state === 'running'}
-                  <div class="row spread">
-                    <p class="muted">{words[stages[selected.stage ?? 'extract']]}</p>
-                    <span class="mono">{Math.round(selected.progress * 100)}%</span>
-                  </div>
-                  <progress value={selected.progress} max="1" aria-label={words.running}></progress>
-                  {#if selected.audio_duration}
-                    <p class="muted">{words.audioProcessed}
-                      <span class="mono">{clockText(selected.audio_processed)} / {clockText(selected.audio_duration)}</span>
-                    </p>
-                  {/if}
-                {/if}
-                {#if selected.error}<p class="overflow">{selected.error}</p>{/if}
-                {#if api && ['failed', 'cancelled'].includes(selected.state)}
-                  {#key selected.id}<AudioPreview {api} id={selected.id} track={selected.track ?? undefined} {words} />{/key}
-                {/if}
+              <InboxDetails {selected} task={selectedTask} {api} {snapshot} {words} {locale} {act}
+                transcribe={() => showDraft(selected.id)} showMeeting={showCalendarEvent}
+                remove={() => askDelete(selected, selectedTask)} rename={() => askRename(selected)} />
+            {:else}
+              <div class="empty detail-empty">
+                {#if section === 'inbox'}<Inbox />{:else}<Captions />{/if}
+                <h2>{words.chooseRecording}</h2>
+                <p>{words.chooseRecordingDetail}</p>
               </div>
             {/if}
           </div>
@@ -796,16 +887,51 @@
     </div>
   </div>
 {/if}
+{#if batchPreview.length}
+  <Modal title={words.importMedia} label={words.close} close={() => { if (!batchBusy) batchPreview = [] }}>
+    <div class="stack">
+      {#each batchPreview as item (item.path)}
+        <div class="row spread small">
+          <span class="overflow">{item.name}</span>
+          {#if item.error}<span class="transcript-danger">{item.error}</span>
+          {:else}<span class="muted">{shortDate(item.started ?? '', locale)} · {time(item.started ?? '', locale)}</span>{/if}
+        </div>
+      {/each}
+      <div class="modal-footer">
+        <Button disabled={batchBusy} onclick={() => { batchPreview = [] }}>{words.cancel}</Button>
+        <Button tone="primary" disabled={batchBusy || batchPreview.every((item) => item.error)}
+          onclick={() => void submitBatch()}><Captions />{words.transcribe}</Button>
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+{#if renameTarget}
+  <Modal title={words.renameRecording} label={words.close} close={() => { renameTarget = undefined }}>
+    <form class="form" onsubmit={(event) => { event.preventDefault(); void saveRename() }}>
+      <label class="field">{words.title}
+        <input bind:value={renameTitle} required maxlength="160" />
+      </label>
+      <div class="modal-footer">
+        <Button onclick={() => { renameTarget = undefined }}>{words.cancel}</Button>
+        <Button type="submit" tone="primary" disabled={!renameTitle.trim()}>{words.save}</Button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
 {#if deleteTarget}
-  <Modal title={words.deleteTranscript} label={words.close} close={() => { if (!deleting) deleteTarget = undefined }}>
+  <Modal title={deleteTarget.task ? words.deleteTask : words.deleteTranscript} label={words.close}
+    close={() => { if (!deleting) deleteTarget = undefined }}>
     <div class="stack delete-transcript">
-      <strong>{deleteTarget.title}</strong>
-      <p class="muted">{words.deleteTranscriptDetail}</p>
+      <strong>{deleteTarget.job.title}</strong>
+      {#if deleteTarget.task}<small class="muted">{deleteTarget.task.kind === 'summary' ? words.summaryTask : words.transcriptTask}</small>{/if}
+      <p class="muted">{deleteDetail(deleteTarget)}</p>
       {#if deleteProblem}<p class="transcript-danger" role="alert">{deleteProblem}</p>{/if}
       <div class="modal-footer">
         <Button disabled={deleting} onclick={() => { deleteTarget = undefined }}>{words.cancel}</Button>
         <button type="button" class="button transcript-danger" disabled={deleting}
-          onclick={() => void deleteTranscript()}>{words.deleteTranscript}</button>
+          onclick={() => void deleteTranscript()}>{deleteTarget.task ? words.deleteTask : words.deleteTranscript}</button>
       </div>
     </div>
   </Modal>
@@ -813,7 +939,7 @@
 
 {#if summaryTarget && api}
   <SummaryDialog job={summaryTarget} {api} {words} close={() => { summaryTarget = undefined }}
-    started={() => { summaryTarget = undefined; notice(words.summaryRunning); void refresh() }}
+    started={() => { summaryTarget = undefined; notice(words.summarySubmitted); void refresh() }}
     configure={() => { summaryTarget = undefined; go('aiAgents') }} />
 {/if}
 
@@ -826,7 +952,12 @@
       if (!api) return
       void act(async () => {
         const id = draft!.id
-        await api.call('queue', { id, metadata })
+        if (metadata.event_key === 'local') {
+          await api.call('linkMeeting', { id, metadata })
+          metadata = { ...metadata, event_key: 'local:' + id }
+        }
+        if (['ready', 'review'].includes(draft!.state)) await api.call('linkMeeting', { id, metadata })
+        else await api.call('queue', { id, metadata })
         draft = undefined
         go('inbox')
         selectedJob = id
@@ -842,7 +973,7 @@
 <style>
   .workspace { height: 100%; min-height: 0; display: grid; grid-template-columns: 225px minmax(0, 1fr); }
   .workspace.sidebar-closed { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 17px 14px 13px; background: var(--sidebar); border-right: 1px solid var(--line); }
+  .sidebar { display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 17px 16px 13px; background: var(--sidebar); border-right: 1px solid var(--line); }
   .identity { display: flex; gap: 11px; align-items: center; padding: 2px 3px 4px; }
   .identity strong { display: block; font-size: 17px; letter-spacing: -.035em; line-height: 1.3; }
   .mark { display: grid; place-items: center; width: 37px; height: 37px; background: var(--button); color: var(--button-ink); border-radius: 9px; }
@@ -883,11 +1014,6 @@
   .top-actions :global(svg), .tray-panel :global(svg) { width: 15px; height: 15px; }
   .calendar-toolbar { padding: 0 17px 10px; gap: 10px; flex-wrap: wrap; }
   .calendar-actions select { font-size: 12px; }
-  .tag-search { width: min(210px, 100%); }
-  .tag-results { margin: 0 17px 8px; padding: 4px 0; max-height: 19vh; overflow: auto; }
-  .tag-results button { display: flex; flex-wrap: wrap; gap: 4px 8px; border: 1px solid var(--line); border-radius: 5px;
-    background: var(--surface); padding: 4px 7px; font-size: 12px; text-align: left; }
-  .tag-results button:hover { background: var(--hover); }
   .calendar-status { margin: 0 17px 10px; display: grid; gap: 6px; font-size: 12px;
     color: var(--danger); max-height: 26vh; overflow: auto; overflow-wrap: anywhere; }
   .view-switch { display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); background: var(--sidebar); border-radius: 8px; }
@@ -907,24 +1033,13 @@
   .split { display: grid; grid-template-columns: minmax(235px, 300px) minmax(0, 1fr); overflow: hidden; }
   .items { border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; }
   .item-detail { overflow: auto; }
+  .detail-empty { min-height: 100%; align-content: center; padding: 40px 24px; }
   .filters { padding: 7px 11px 13px; border-bottom: 1px solid var(--line); }
   .search { position: relative; }
   .search :global(svg) { position: absolute; left: 8px; top: 8px; }
   .search input { padding-left: 29px; }
-  .record-row { width: 100%; padding: 11px 12px; border: 0; background: transparent; text-align: left; display: flex; gap: 9px; align-items: flex-start; }
-  .record-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-right: 6px; }
-  .record-entry.active { background: var(--accent-soft); }
-  .transcript-danger { color: var(--danger); }
-  .record-row > span { display: grid; gap: 3px; min-width: 0; }
-  .record-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .record-row small { color: var(--muted); }
-  .record-row:hover { background: var(--soft); }
-  .record-row :global(svg) { color: var(--accent); margin-top: 2px; }
-  .job-detail, .model-list { padding: 20px; }
-  .job-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; }
-  .job-heading .stack { gap: 4px; }
-  .job-heading h2 { overflow-wrap: anywhere; }
-  .job-detail .pill { align-self: flex-start; }
+  .model-list { padding: 20px; }
+  .model-heading { margin: 18px 0 0; font-size: 0.95rem; color: var(--muted); }
   .model-row { display: flex; flex-wrap: wrap; align-items: center; padding: 13px 0; gap: 10px; border-bottom: 1px solid var(--line); }
   .model-row .stack { gap: 4px; margin-right: auto; min-width: 210px; }
   .engine-message { margin: 0 17px 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -935,6 +1050,5 @@
     .workspace { grid-template-columns: 187px minmax(0, 1fr); }
     .topbar h1 { font-size: 20px; }
     .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) 225px; }
-    .sidebar { padding-left: 10px; padding-right: 10px; }
   }
 </style>

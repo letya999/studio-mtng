@@ -14,7 +14,7 @@ from .store import Record
 
 _URL = re.compile(r'https?://[^\s<>"\']+')
 TRANSCRIPT_EXTENSIONS = {".md", ".txt", ".srt", ".vtt", ".pdf", ".docx", ".csv"}
-_FILE_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T_](\d{2})[-.:](\d{2})")
+_FILE_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T_](\d{2})[-.:](\d{2})(?:[-.:](\d{2}))?")
 
 
 def moment(value: str) -> datetime:
@@ -125,6 +125,19 @@ def candidates(job: Record, events: list[Record], url: str = "") -> list[Record]
     return [row[-1] for row in sorted(matches)[:10]]
 
 
+def infer_media_interval(path: Path, duration: float | None) -> tuple[str, str, bool]:
+    """Return start, end, and whether the start came from the file name."""
+    stamp = _FILE_DATE.search(path.stem)
+    if stamp:
+        day, hour, minute, second = stamp.groups()
+        start = datetime.fromisoformat(f"{day}T{hour}:{minute}:{second or '00'}").astimezone(UTC)
+    else:
+        end_dt = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        start = end_dt - timedelta(seconds=duration or 0)
+    end = start + timedelta(seconds=duration or 0)
+    return utc(start), utc(end), bool(stamp)
+
+
 def meeting_files(directory: Path, event: Record) -> list[Record]:
     start, end = moment(event["start"]), moment(event["end"])
     if event.get("all_day"):
@@ -144,8 +157,10 @@ def meeting_files(directory: Path, event: Record) -> list[Record]:
                 continue
             stamp = _FILE_DATE.search(path.stem)
             if stamp:
-                day, hour, minute = stamp.groups()
-                when = datetime.fromisoformat(f"{day}T{hour}:{minute}").astimezone(UTC)
+                day, hour, minute, second = stamp.groups()
+                when = datetime.fromisoformat(
+                    f"{day}T{hour}:{minute}:{second or '00'}"
+                ).astimezone(UTC)
             else:
                 when = datetime.fromtimestamp(path.stat().st_mtime, UTC)
         except (OSError, ValueError):

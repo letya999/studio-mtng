@@ -28,6 +28,14 @@ jobs:
         working-directory: apps/desktop
       - run: bun run test
         working-directory: apps/desktop
+      - run: bun x --no-install playwright install --with-deps --only-shell chromium
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+      - run: bun x --no-install playwright install --only-shell chromium
+        if: runner.os != 'Linux'
+        working-directory: apps/desktop
+      - run: bun run test:ui
+        working-directory: apps/desktop
       - run: bun run build
         working-directory: apps/desktop
       - run: bun run build-storybook

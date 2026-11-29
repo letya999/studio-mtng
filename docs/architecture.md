@@ -4,6 +4,48 @@ Electron owns the system tray, windows, native file dialogs, and the lifecycle o
 
 The Python worker controls OBS, downloads and runs CPU models, processes the job queue, and integrates with Google Calendar and Drive. SQLite holds the queue, calendar cache, and archive metadata. The transcription CLI and desktop worker reuse audio processing, transcription, and output helpers.
 
+## Desktop UI architecture and testing
+
+Use Component-Driven Development (CDD) for every desktop UI change. Build or
+update components in isolation and use explicit props and callbacks for their
+interfaces. Cover the component's behavior in Playwright before wiring it into
+the full workspace. Use Storybook for reusable visual states.
+
+Use Feature-Sliced Design (FSD) for the renderer. The app shell owns navigation
+and composition. A feature slice owns its domain UI and workflows, including
+calendar, recordings, library, prompts, agents, and settings. Put reusable
+domain views such as recording metadata in `renderer/entities`. Feature
+slices import only their own modules and lower layers. The app shell
+composes the public components of multiple features. Shared primitives and
+formatting helpers depend only on shared contracts or platform APIs. The
+preload bridge owns access to Electron.
+
+Every renderer component requires a browser test that mounts it in isolation.
+Changes spanning components or crossing the desktop bridge also require a
+scenario test that exercises a real user interaction and checks the result.
+The browser harness checks that each Svelte component has an explicit test.
+Run `just check` for the full local gate or `bun run test:ui` from
+`apps/desktop` to run the Playwright suites separately.
+
+## Prompts and meeting summaries
+
+The **Prompts** workspace stores UTF-8 Markdown under `data/prompts` during
+development and under the app's `prompts` data subdirectory after installation.
+Open that folder from the workspace to edit or add `.md` files directly.
+The app reads changes when it loads the list or uses a prompt. It saves each
+observed distinct version as Markdown under `prompts/.versions/<id>` and in
+SQLite with the name, content, and date.
+Restore an earlier version to create a new revision. The SQLite copy also
+recovers a missing managed file. Use **Download Markdown** to save a copy
+to a destination you select.
+
+The meeting summary stays in the recording's managed output folder. The
+recording detail uses the same sanitized Markdown renderer as the prompt
+preview. It renders Markdown tables and opens web links only on interaction.
+Agent profiles display model names and named reasoning levels. Each adapter
+receives the values its CLI or API expects. Devin CLI uses its own reasoning
+settings.
+
 ## Recording and transcription
 
 - The tray controls built-in capture and OBS and displays a red indicator during recording. Built-in capture streams WebM chunks to a managed recording folder. Electron finalizes the file before publishing it to the worker, which registers one inbox item. On Windows, screen capture includes the primary display, microphone, and system audio. Microphone-only capture writes an audio WebM.

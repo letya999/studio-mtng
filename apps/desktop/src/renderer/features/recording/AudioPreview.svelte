@@ -17,8 +17,16 @@
     error = ''
     busy = true
     try {
-      const result = await api.call<{ audible: boolean }>('preview', { id, track })
-      preview = { url: `studio-media://${id}/preview?v=${Date.now()}`, audible: result.audible }
+      let result = await api.call<{ audible: boolean; running?: boolean }>('preview', { id, track })
+      for (let attempt = 0; result.running && attempt < 90; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 700))
+        result = await api.call<{ audible: boolean; running?: boolean }>('preview', { id, track })
+      }
+      if (result.running) throw new Error(words.previewBusy)
+      preview = {
+        url: `studio-media://${id}/preview?v=${Date.now()}${track === undefined ? '' : `&track=${track}`}`,
+        audible: result.audible,
+      }
     } catch (cause) {
       error = (cause as Error).message
     } finally {

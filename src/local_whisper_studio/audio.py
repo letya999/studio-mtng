@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,10 @@ def ensure_ffmpeg() -> None:
             "ffmpeg not found. Install ffmpeg or use Docker mode where ffmpeg is preinstalled."
         )
 
+
+
+def preview_filename(track: int | None = None) -> str:
+    return "preview.wav" if track is None else f"preview-track-{track}.wav"
 
 def extract_audio_16k_mono(
     source_path: Path, target_path: Path, *, track: int | None = None, seconds: int | None = None
@@ -64,3 +69,28 @@ def wav_duration(path: Path) -> float | None:
             return audio.getnframes() / audio.getframerate()
     except (OSError, EOFError, wave.Error):
         return None
+
+
+def media_duration(path: Path) -> float | None:
+    if path.suffix.lower() == ".wav":
+        return wav_duration(path)
+    if shutil.which("ffprobe") is None:
+        return None
+    proc = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-print_format", "json",
+            "-show_entries", "format=duration", str(path),
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=15,
+    )
+    if proc.returncode != 0:
+        return None
+    try:
+        duration = float(json.loads(proc.stdout)["format"]["duration"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return duration if duration > 0 else None

@@ -1,19 +1,21 @@
 <script lang="ts">
-  import { Captions, Check, Copy, ExternalLink, FileText, FolderOpen, FolderPlus, Play, Sparkles, Trash2, UserRound } from '@lucide/svelte'
+  import { Captions, Check, ExternalLink, FolderPlus, Play } from '@lucide/svelte'
   import type { Desktop, Destination, Locale, MediaKind, Meeting, Snapshot, Transcript } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { dateLabel, time } from '../../shared/dates'
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
   import AudioPlayer from '../../shared/ui/AudioPlayer.svelte'
-  import ActionMenu from '../../shared/ui/ActionMenu.svelte'
-  import RecordingMeta from './RecordingMeta.svelte'
-  import SummaryCard from './SummaryCard.svelte'
-  let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting, summarize, removeTranscript }: {
+  import RecordingActions from '../../entities/recording/RecordingActions.svelte'
+  import type { ExtraAction } from '../../entities/recording/extraAction'
+  import RecordingMeta from '../../entities/recording/RecordingMeta.svelte'
+  import SummaryCard from '../../entities/summary/SummaryCard.svelte'
+  let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting, summarize, removeTranscript, rename, extra = [], exportRequest }: {
     content: Transcript; snapshot: Snapshot; words: Words; locale: Locale; api: Desktop
     notice: (text: string, error?: boolean) => void; updated: () => Promise<void>
     settings: () => void; review: boolean; retry: () => void
     showMeeting: (event: Meeting) => void; summarize: () => void; removeTranscript: () => void
+    rename?: () => void; extra?: ExtraAction[]; exportRequest?: { id: string; nonce: number }
   } = $props()
   let editing = $state(false)
   let names = $state<Record<string, string>>({})
@@ -24,9 +26,9 @@
   let sampleFrom = $state(0)
   let sampleTo = $state(0)
   let exportOpen = $state(false)
-  let destinations = $state<Record<MediaKind, string>>({ video: '', transcript: '' })
-  let confirmed = $state<Record<MediaKind, boolean>>({ video: false, transcript: false })
-  const kinds: MediaKind[] = ['video', 'transcript']
+  let destinations = $state<Record<MediaKind, string>>({ video: '', transcript: '', summary: '' })
+  let confirmed = $state<Record<MediaKind, boolean>>({ video: false, transcript: false, summary: false })
+  const kinds: MediaKind[] = ['video', 'transcript', 'summary']
   let remove = $state(false)
   let selected = $state<number>()
   const job = $derived(content.job)
@@ -40,6 +42,12 @@
     editing = review
   })
   $effect(() => { if (review) editing = true })
+  let handledExport = 0
+  $effect(() => {
+    if (!exportRequest || exportRequest.id !== job.id || exportRequest.nonce === handledExport) return
+    handledExport = exportRequest.nonce
+    exportOpen = true
+  })
 
   const groups = $derived.by(() => {
     const map = new Map<string, typeof content.segments>()
@@ -54,6 +62,7 @@
   })
   const progress = $derived(Object.values(snapshot.export_progress).filter((item) => item.id === job.id))
   const event = $derived(snapshot.events.find((item) => item.id === job.event_key))
+  const summaryRunning = $derived(snapshot.summaries?.[job.id]?.status === 'running')
   const savedFolders = $derived([...snapshot.destinations].sort((a, b) =>
     Number(Boolean(event && b.account === event.account)) - Number(Boolean(event && a.account === event.account))))
   const turns = $derived.by(() => {
@@ -149,43 +158,15 @@
         <span class="small muted">{dateLabel(job.started, locale, { day: 'numeric', month: 'long', year: 'numeric' })} · {time(job.started, locale)}</span>
         <h2>{job.title}</h2>
       </div>
-      <ActionMenu id={'transcript-actions-' + job.id} label={words.rowActions}>
-      {#if job.result}
-        <button type="button" role="menuitem" tabindex="-1" disabled={snapshot.summaries?.[job.id]?.status === 'running'}
-          onclick={summarize}><Sparkles />{words.sendSummary}</button>
-      {/if}
-      {#if content.segments.length}
-        {#if job.state === 'ready'}
-          <button type="button" role="menuitem" tabindex="-1" onclick={() => addLocal('transcript', true)}><FolderPlus />{words.saveMarkdown}</button>
-          <button type="button" role="menuitem" tabindex="-1" onclick={() => { exportOpen = true }}><FolderOpen />{words.exportFiles}</button>
-        {/if}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(async () => {
-          await navigator.clipboard.writeText(content.segments.map((line, index) =>
-            `[${line.timecode}] ${speaker(line.speaker, index)}: ${line.text}`).join('\n'))
-          notice(words.copied)
-        })}><Copy />{words.copyTranscript}</button>
-      {:else if content.source_available && job.origin !== 'history'}
-        <button type="button" role="menuitem" tabindex="-1" onclick={retry}>{words.retry}</button>
-      {/if}
-      {#if job.result}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(() => api.reveal(job.id, 'result'))}><FileText />{words.revealText}</button>
-      {/if}
-      {#if content.source_available}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => void action(() => api.reveal(job.id, 'source'))}><FolderOpen />{words.revealVideo}</button>
-      {/if}
-      {#if groups.length || job.state === 'review'}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => { editing = true }}>
-          <UserRound />{words.who}
-        </button>
-      {/if}
-      <hr />
-      <button class="danger" type="button" role="menuitem" tabindex="-1" onclick={removeTranscript}><Trash2 />{words.deleteTranscript}</button>
-      </ActionMenu>
+      <RecordingActions {job} {api} {words} act={action} {showMeeting} linked={event}
+        summarize={summarize} remove={removeTranscript} transcribe={retry} {rename} {extra} {summaryRunning} />
     </div>
     {#if job.description}<p class="description">{job.description}</p>{/if}
     <RecordingMeta {job} {snapshot} {locale} {words} {showMeeting} audioDuration={content.duration}
-      openLink={(url) => void action(() => api.openLink(url))} />
-    <SummaryCard summary={snapshot.summaries?.[job.id]} {words} open={() => void action(() => api.call('openSummary', { id: job.id }))} />
+      openLink={(url) => void action(() => api.openLink(url))}
+      reveal={(kind) => void action(() => api.reveal(job.id, kind))} />
+    <SummaryCard summary={snapshot.summaries?.[job.id]} {words} open={() => void action(() => api.call('openSummary', { id: job.id }))}
+      load={(id) => api.call('summaryMarkdown', { id })} openLink={(url) => void action(() => api.openLink(url))} />
   </div>
   {#if content.audio}
     <AudioPlayer bind:player={audio} {words} src={`studio-media://${job.id}/audio`}
@@ -228,7 +209,7 @@
 {#snippet exportStatus()}
   {#each content.exports as item}
       <div class="row wrap"><span class="pill ok"><Check />{words.uploadDone}</span>
-        <small>{item.kind === 'video' ? words.video : words.textFile}</small>
+        <small>{item.kind === 'video' ? words.video : item.kind === 'summary' ? words.summaryTask : words.textFile}</small>
         {#if item.url}<Button onclick={() => void action(() => api.openLink(item.url!))}><ExternalLink />Drive</Button>
         {:else}<small class="muted overflow">{item.path}</small>{/if}
       </div>
@@ -244,9 +225,9 @@
       <div class="form-grid">
         {#each kinds as kind}
           {@const destination = savedFolders.find((item) => item.id === destinations[kind])}
-          {#if kind !== 'video' || content.source_available}
-          <div class="stack">
-            <label class="field">{kind === 'video' ? words.video : words.textFile}
+          {#if (kind !== 'video' || content.source_available) && (kind !== 'summary' || snapshot.summaries?.[job.id]?.available)}
+          <div class="stack" data-export-kind={kind}>
+            <label class="field">{kind === 'video' ? words.video : kind === 'summary' ? words.summaryTask : words.textFile}
               <select value={destinations[kind]} onchange={(change) => selectDestination(kind, change.currentTarget.value)}>
                 <option value="">{words.chooseFolder}</option>
                 {#each savedFolders.filter((item) => item.kind === kind) as item}
@@ -262,11 +243,11 @@
               <label class="check"><input type="checkbox" bind:checked={remove} />{words.removeVideo}</label>
             {/if}
             <div class="row wrap">
-              <Button onclick={() => addLocal(kind)}><FolderPlus />{words.localFolder}</Button>
+              <Button onclick={() => addLocal(kind, true)}><FolderPlus />{words.moveToFolder}</Button>
               {#if destination}
                 <Button tone="primary" disabled={(needsConfirmation(destination) && !confirmed[kind])
                   || progress.some((item) => item.destination === destination.id)}
-                  onclick={() => exportTo(kind, destination)}>{words.upload}</Button>
+                  onclick={() => exportTo(kind, destination)}>{destination.type === 'local' ? words.move : words.upload}</Button>
               {/if}
             </div>
           </div>
@@ -300,9 +281,7 @@
           </div>
           <p><small class="muted mono">{group.example.timecode}</small> · {group.example.text}</p>
           <label class="field">{words.otherName}
-            <input list="speaker-names" value={names[group.speaker] ?? ''} onchange={(event) => {
-              names[group.speaker] = event.currentTarget.value
-            }} />
+            <input list="speaker-names" bind:value={names[group.speaker]} />
           </label>
         </div>
       {/each}
@@ -328,7 +307,6 @@
   .summary h2 { font-size: 22px; overflow-wrap: anywhere; }
   .heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
   .heading .stack { gap: 4px; }
-  .danger { color: var(--danger); }
   .description { white-space: pre-wrap; color: var(--muted); line-height: 1.5; }
   .segments { border-top: 1px solid var(--line); margin-top: 13px; }
   .segments summary { cursor: pointer; font-weight: 620; padding: 9px 3px; }

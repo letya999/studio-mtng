@@ -1,17 +1,20 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ArrowUpRight, Captions, FileAudio, FileText, FolderOpen, Link2, PanelRight, SquareArrowOutUpRight } from '@lucide/svelte'
-  import type { Desktop, Locale, Meeting, MeetingFile, SuggestedMeetingFile } from '../../../shared/contracts'
+  import { ArrowUpRight, Captions, ChevronRight, Circle, FileAudio, FileText, FolderOpen, Link2, PanelRight, SquareArrowOutUpRight } from '@lucide/svelte'
+  import type { Desktop, Job, Locale, Meeting, MeetingFile, SuggestedMeetingFile } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { meetingTime, shortDate, zoneOption } from '../../shared/dates'
   import Button from '../../shared/ui/Button.svelte'
 
   let { meeting, calendar, account, zone, locale, words, api, folder, alternate, switchView, importRecording,
-    tags, searchTag, saveTags }: {
+    recordMeeting, tags, saveTags, recordings = [], openRecording, recordingLabel }: {
     meeting: Meeting; calendar: string; account?: string; zone: string; locale: Locale; words: Words
     api?: Desktop; folder?: string; alternate: 'dialog' | 'side'; switchView: () => void
     importRecording: (path: string) => Promise<void>
-    tags: string[]; searchTag: (tag: string) => void; saveTags: (tags: string[]) => Promise<void>
+    recordMeeting?: (meeting: Meeting) => Promise<void>
+    tags: string[]; saveTags: (tags: string[]) => Promise<void>
+    recordings?: Job[]; openRecording?: (job: Job) => void
+    recordingLabel?: (job: Job) => string
   } = $props()
 
   let attached = $state<MeetingFile | null>(null)
@@ -85,7 +88,7 @@
   <div class="stack detail-section">
     <div class="row wrap">
       {#each tags as tag}
-        <button class="pill tag" type="button" data-log="calendar.tag.search" onclick={() => searchTag(tag)}>{tag}</button>
+        <span class="pill tag">{tag}</span>
       {/each}
       {#if api}<Button onclick={() => { tagText = tags.join(', '); editingTags = !editingTags }}>{words.editMeetingTags}</Button>{/if}
     </div>
@@ -102,6 +105,20 @@
       </form>
     {/if}
   </div>
+  {#if recordings.length}
+    <div class="stack detail-section">
+      <h3>{words.linkedRecordings}</h3>
+      <div class="recording-links">
+        {#each recordings as recording (recording.id)}
+          <button type="button" class="recording-link" onclick={() => openRecording?.(recording)}>
+            <FileAudio />
+            <span><strong>{recording.title}</strong><small>{recordingLabel?.(recording) ?? words.recording}</small></span>
+            <ChevronRight />
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
   <div class="row wrap">
     {#if meeting.meeting_url}<Button onclick={() => open(meeting.meeting_url)} disabled={!api || busy}><Link2 />{words.openMeetingLink}</Button>{/if}
     {#if meeting.url && meeting.url !== meeting.meeting_url}<Button onclick={() => open(meeting.url)} disabled={!api || busy}><ArrowUpRight />{words.openEvent}</Button>{/if}
@@ -124,7 +141,11 @@
       {/if}
       <div class="row wrap">
         {#if !meeting.local_job_id}
-          <Button tone="primary" disabled={busy} onclick={() => void perform(async () => {
+          {#if recordMeeting}
+            <Button tone="primary" disabled={busy}
+              onclick={() => void perform(() => recordMeeting(meeting))}><Circle />{words.recordThisMeeting}</Button>
+          {/if}
+          <Button disabled={busy} onclick={() => void perform(async () => {
             const path = await api.choose('media')
             if (path) await importRecording(path)
           })}><Captions />{words.chooseMeetingRecording}</Button>
@@ -188,6 +209,14 @@
   .suggested-files { align-items: start; }
   .suggested-files span { text-align: left; overflow-wrap: anywhere; min-width: 0; }
   .meeting-error { color: var(--danger); }
-  .tag { border: 1px solid var(--line); overflow-wrap: anywhere; max-width: 100%; cursor: pointer; }
-  .tag:hover { background: var(--hover); }
+  .tag { border: 1px solid var(--line); overflow-wrap: anywhere; max-width: 100%; }
+  .recording-links { display: grid; gap: 7px; }
+  .recording-link { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+    gap: 9px; width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: transparent; text-align: left; }
+  .recording-link:hover { background: var(--hover); }
+  .recording-link span { display: grid; gap: 2px; min-width: 0; }
+  .recording-link strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recording-link small { color: var(--muted); }
+  .recording-link :global(svg) { color: var(--muted); }
 </style>

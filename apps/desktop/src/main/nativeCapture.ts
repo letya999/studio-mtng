@@ -12,6 +12,7 @@ type Capture = {
   mode: CaptureMode
   started: string
   bytes: number
+  metadata: Record<string, unknown>
 }
 
 export class NativeCapture {
@@ -19,15 +20,18 @@ export class NativeCapture {
 
   get active() { return this.current }
 
-  async start(owner: WebContents, directory: string, mode: CaptureMode, loopback: boolean) {
+  async start(
+    owner: WebContents, directory: string, mode: CaptureMode, loopback: boolean,
+    metadata: Record<string, unknown> = {},
+  ) {
     if (this.current) return
     const id = randomUUID().replaceAll('-', '')
     const folder = join(directory, id)
     const started = new Date().toISOString()
     await mkdir(folder, { recursive: true })
-    await writeFile(join(folder, 'capture.json'), JSON.stringify({ started, mode }), { flag: 'wx' })
+    await writeFile(join(folder, 'capture.json'), JSON.stringify({ started, mode, metadata }), { flag: 'wx' })
     const file = await open(join(folder, 'source.webm.part'), 'wx')
-    this.current = { id, folder, file, owner, mode, started: '', bytes: 0 }
+    this.current = { id, folder, file, owner, mode, started: '', bytes: 0, metadata }
     try {
       await owner.executeJavaScript(
         `window.studioRecorder.start(${JSON.stringify(mode)}, ${loopback})`, true,
@@ -47,6 +51,16 @@ export class NativeCapture {
     }
     await capture.file.writeFile(bytes)
     capture.bytes += bytes.byteLength
+  }
+
+  async updateMetadata(metadata: Record<string, unknown>) {
+    const capture = this.current
+    if (!capture) return false
+    capture.metadata = { ...capture.metadata, ...metadata }
+    await writeFile(join(capture.folder, 'capture.json'), JSON.stringify({
+      started: capture.started || new Date().toISOString(), mode: capture.mode, metadata: capture.metadata,
+    }))
+    return true
   }
 
   async stop() {

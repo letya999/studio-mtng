@@ -1,0 +1,231 @@
+import { expect, test, type Page } from '@playwright/test'
+import { messages as words } from '../src/shared/i18n'
+import { job, meeting, pendingJob } from './desktopFixture'
+import type {} from './harness'
+
+const covered: string[] = []
+function component(name: string, assertion: (page: Page) => Promise<void>) {
+  covered.push(name)
+  test(name, async ({ page }) => {
+    await page.goto('/tests/harness.html')
+    await page.evaluate((name) => window.testHarness.render(name), name)
+    await assertion(page)
+  })
+}
+function button(page: Page, name: string | RegExp) { return page.getByRole('button', { name, exact: typeof name === 'string' }) }
+function call(page: Page, name: string) {
+  return page.evaluate((name) => window.testHarness.calls.find((entry) => entry.name === name), name)
+}
+
+component('Button', async (page) => {
+  await button(page, 'Run').click()
+  expect(await call(page, 'clicked')).toBeDefined()
+})
+
+component('StoryButton', async (page) => {
+  await expect(button(page, 'Unavailable')).toBeDisabled()
+})
+
+component('ActionMenu', async (page) => {
+  await button(page, 'Test actions').press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: 'Save' })).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitem', { name: 'Close' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('menu')).toBeHidden()
+})
+
+component('Modal', async (page) => {
+  await expect(page.getByRole('dialog', { name: 'Test dialog' })).toContainText('Dialog body')
+  await page.keyboard.press('Escape')
+  expect(await call(page, 'closed')).toBeDefined()
+})
+
+component('Markdown', async (page) => {
+  await expect(page.getByRole('cell', { name: 'Ship on Tuesday' })).toBeVisible()
+  await expect(page.locator('.markdown a').filter({ hasText: 'Invalid' })).not.toHaveAttribute('href')
+  await expect(page.locator('.markdown script, .markdown img')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Open' }).click()
+  expect(await call(page, 'openLink')).toEqual({ name: 'openLink', fields: { url: 'https://docs.example.test/page' } })
+})
+
+component('MarkdownEditor', async (page) => {
+  await expect(page.getByRole('heading', { name: 'Existing markup' })).toBeVisible()
+  await button(page, words.markdownSource).click()
+  const input = page.getByRole('textbox', { name: words.promptText })
+  await input.fill('')
+  await button(page, words.insertTable).click()
+  await expect(input).toHaveValue(/\| --- \| --- \|/)
+  await input.fill('| Decision |\n| --- |\n| Ship |')
+  await button(page, words.markdownPreview).click()
+  await expect(page.getByRole('cell', { name: 'Ship' })).toBeVisible()
+  await button(page, words.markdownSource).click()
+  await expect(input).toHaveValue(/\| Ship \|/)
+})
+
+component('AudioPlayer', async (page) => {
+  await expect.poll(() => call(page, 'audio-error')).toBeDefined()
+  await expect(page.locator('audio')).toHaveAttribute('src', '/missing.wav')
+})
+
+component('AudioPreview', async (page) => {
+  await button(page, words.previewAudio).click()
+  await expect(page.getByRole('alert')).toHaveText(words.playerError)
+  await expect(button(page, words.previewAudio)).toBeEnabled()
+  expect(await call(page, 'preview')).toEqual({ name: 'preview', fields: { id: pendingJob.id, track: 2 } })
+})
+
+component('CalendarGrid', async (page) => {
+  await page.getByText(meeting.title, { exact: true }).click()
+  expect(await call(page, 'select')).toMatchObject({ fields: { value: { id: meeting.id } } })
+})
+
+component('StoryCalendar', async (page) => {
+  await expect(page.getByRole('table', { name: 'November 2026' })).toBeVisible()
+  await expect(page.getByText('Weekly planning', { exact: true })).toHaveCount(0)
+  await expect(page.locator('[data-theme=dark]')).toBeVisible()
+})
+
+component('MiniCalendar', async (page) => {
+  await button(page, 'November 24, 2026').click()
+  expect(await call(page, 'date')).toMatchObject({ fields: { value: 24 } })
+})
+
+component('MeetingDetails', async (page) => {
+  await expect(page.getByText('Discuss the launch')).toBeVisible()
+  await expect(page.getByText('Alex', { exact: true })).toBeVisible()
+  await expect(page.getByText('Release', { exact: true })).toBeVisible()
+  await button(page, /Launch recording/).click()
+  expect(await call(page, 'openRecording')).toMatchObject({ fields: { value: { id: job.id } } })
+})
+
+component('RecordingActions', async (page) => {
+  await button(page, words.rowActions).press('ArrowDown')
+  await page.getByRole('menuitem', { name: words.revealText }).click()
+  expect(await call(page, 'reveal')).toMatchObject({ fields: { id: job.id, kind: 'result' } })
+})
+
+component('RecordingMeta', async (page) => {
+  await expect(page.getByText('1:02:05')).toBeVisible()
+  await expect(page.getByText(/Release calendar/)).toBeVisible()
+  await expect(page.getByText('/test/meeting-summary.md')).toBeVisible()
+  await button(page, words.revealSummary).click()
+  expect(await call(page, 'reveal')).toMatchObject({ fields: { value: 'summary' } })
+  await button(page, meeting.title).click()
+  expect(await call(page, 'meeting')).toMatchObject({ fields: { value: { id: meeting.id } } })
+})
+
+component('RecordingRow', async (page) => {
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  expect(await call(page, 'selected')).toBeDefined()
+  await button(page, words.rowActions).click()
+  await page.getByRole('menuitem', { name: words.sendSummary }).click()
+  expect(await call(page, 'summarize')).toBeDefined()
+})
+
+component('InboxDetails', async (page) => {
+  await expect(page.getByRole('heading', { name: pendingJob.title })).toBeVisible()
+  await expect(page.getByText('42%')).toBeVisible()
+  await expect(page.getByRole('progressbar', { name: words.diarization })).toHaveAttribute('value', '0.42')
+  await expect(page.getByText(words.noLinkedEvent)).toBeVisible()
+  await button(page, words.rowActions).click()
+  await page.getByRole('menuitem', { name: words.transcribe }).click()
+  expect(await call(page, 'transcribe')).toBeDefined()
+})
+
+component('RecordingCard', async (page) => {
+  await page.getByLabel(words.pickEvent).selectOption(meeting.id)
+  await button(page, words.transcribe).click()
+  expect(await call(page, 'accept')).toMatchObject({
+    fields: { value: { event_key: meeting.id, title: meeting.title, attendees: ['Alex'] } },
+  })
+})
+
+component('SummaryCard', async (page) => {
+  await expect(page.getByRole('heading', { name: 'Launch decisions' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Alex' })).toBeVisible()
+  await button(page, words.openSummary).click()
+  expect(await call(page, 'open')).toBeDefined()
+})
+
+component('SummaryDialog', async (page) => {
+  await expect(page.getByLabel(words.chooseAgent).locator('option:checked')).toHaveText('Codex · GPT-5.4 · High · Default')
+  await page.getByLabel(words.summaryPrompt).selectOption('custom')
+  await page.getByRole('textbox', { name: words.promptText, exact: true }).fill('Only decisions')
+  await page.getByLabel(words.summaryComment).fill('Include owners')
+  await button(page, words.summarySend).click()
+  expect(await call(page, 'summarize')).toEqual({
+    name: 'summarize',
+    fields: { id: job.id, agent_id: 'cli:codex', prompt_id: '', prompt: 'Only decisions', comment: 'Include owners' },
+  })
+})
+
+component('TranscriptView', async (page) => {
+  await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeVisible()
+  await page.getByText(words.speakerTranscript, { exact: true }).click()
+  await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeHidden()
+  await button(page, words.rowActions).click()
+  await page.getByRole('menuitem', { name: words.sendSummary }).click()
+  expect(await call(page, 'summarize')).toBeDefined()
+})
+
+component('Settings', async (page) => {
+  await page.getByLabel(words.language).selectOption('ru')
+  expect(await call(page, 'preferences')).toMatchObject({ fields: { values: { locale: 'ru' } } })
+})
+
+component('Diagnostics', async (page) => {
+  await button(page, words.showLogs).click()
+  await expect(page.getByText(/app.started/)).toBeVisible()
+  await page.getByRole('combobox', { name: words.diagnostics }).selectOption('error')
+  await expect(page.getByText(/app.started/)).toBeHidden()
+  await expect(page.getByText(/agent.failure/)).toBeVisible()
+})
+
+component('PromptEditor', async (page) => {
+  await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
+  await button(page, words.downloadPrompt).click()
+  expect(await call(page, 'downloadPrompt')).toEqual({ name: 'downloadPrompt', fields: { id: 'release' } })
+  await button(page, words.markdownSource).click()
+  await page.getByRole('textbox', { name: words.promptText }).fill('## Edited revision')
+  await button(page, words.save).click()
+  expect(await call(page, 'saveSummaryPrompt')).toMatchObject({
+    fields: { id: 'release', version: 1, body: '## Edited revision' },
+  })
+  await expect(page.getByRole('heading', { name: 'Edited revision' })).toBeVisible()
+})
+
+component('PromptWorkspace', async (page) => {
+  await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
+  await button(page, words.addPrompt).click()
+  await expect(page.getByRole('textbox', { name: words.agentName })).toBeEmpty()
+  await button(page, words.openPromptsFolder).click()
+  expect(await call(page, 'openPromptDirectory')).toBeDefined()
+})
+
+component('AgentSettings', async (page) => {
+  await expect(page.getByText('CLI · GPT-5.4 · High', { exact: true })).toBeVisible()
+  await page.getByText('Codex', { exact: true }).locator('../../..').getByRole('button', { name: words.editAgent }).click()
+  await expect(page.getByLabel(words.agentModel)).toHaveValue('GPT-5.4')
+  await page.getByRole('combobox', { name: words.agentReasoning, exact: true }).selectOption({ label: words.reasoningLow })
+  await button(page, words.save).click()
+  expect(await call(page, 'saveSummaryAgent')).toMatchObject({ fields: { model: 'gpt-5.4', reasoning: 'low' } })
+  await page.getByText('Devin CLI', { exact: true }).locator('../../..').getByRole('button', { name: words.editAgent }).click()
+  await expect(page.getByText(words.devinReasoning)).toBeVisible()
+  await expect(page.getByRole('combobox', { name: words.agentReasoning, exact: true })).toHaveCount(0)
+  await page.getByLabel(words.agentModel).fill('Claude Opus 4.6')
+  await button(page, words.save).click()
+  expect(await page.evaluate(() => window.testHarness.calls.filter(({ name }) => name === 'saveSummaryAgent').at(-1)))
+    .toMatchObject({ fields: { adapter: 'devin', model: 'claude-opus-4.6', reasoning: '' } })
+})
+
+component('App', async (page) => {
+  await button(page, words.library).click()
+  await expect(page.getByRole('heading', { name: words.library })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Launch recording/ })).toBeVisible()
+})
+
+test('all renderer components have an explicit component test', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  expect(await page.evaluate(() => window.testHarness.files)).toEqual(covered.toSorted())
+})

@@ -1,0 +1,58 @@
+<script lang="ts">
+  import { FileAudio, FileText } from '@lucide/svelte'
+  import type { Desktop, Job, Locale, Meeting, Task } from '../../../shared/contracts'
+  import type { Words } from '../../../shared/i18n'
+  import { shortDate } from '../../shared/dates'
+  import RecordingActions from '../../entities/recording/RecordingActions.svelte'
+  import type { ExtraAction } from '../../entities/recording/extraAction'
+  import { states } from './jobLabels'
+
+  let { item, section, active, linked, task, tags = [], api, words, locale, act, select, showMeeting, summarize, remove, transcribe, rename, extra = [], summaryRunning = false }: {
+    item: Job; section: 'inbox' | 'library'; active: boolean; linked?: Meeting
+    task?: Task; tags?: string[]
+    api?: Desktop; words: Words; locale: Locale; act: (fn: () => Promise<unknown>) => Promise<void>
+    select: () => void; showMeeting: (event: Meeting) => void; summarize: () => void
+    remove: () => void; transcribe: () => Promise<void>; rename?: () => void
+    extra?: ExtraAction[]; summaryRunning?: boolean
+  } = $props()
+  const taskKind = $derived(task?.kind === 'summary' ? words.summaryTask : words.transcriptTask)
+  const taskState = $derived(!task ? words[states[item.state]] : task.kind === 'summary'
+    ? task.state === 'ready' ? words.ready
+      : task.state === 'running' ? words.summaryRunning
+      : task.state === 'failed' ? words.summaryFailed
+      : task.state === 'pending' ? words.queued : words.pending
+    : task.diarization_state === 'running'
+      ? words.diarization + ' · ' + Math.round((task.diarization_progress ?? 0) * 100) + '%'
+      : task.diarization_state === 'queued' ? words.diarization + ' · ' + words.queued
+      : task.diarization_state === 'failed' ? words.diarization + ' · ' + words.failed : words[states[item.state]])
+</script>
+
+<div class="record-entry" class:active={active}>
+  <div class="record-line">
+    <button type="button" class="record-row" data-log="recording.select" onclick={() => select()}>
+      {#if section === 'inbox'}<FileAudio />{:else}<FileText />{/if}
+      <span>
+        <strong>{item.title}</strong>
+        <small>{section === 'inbox' ? taskKind + ' · ' : ''}{shortDate(item.started, locale)} · {taskState}{task?.error ? ' · ' + task.error : ''}</small>
+        {#if section === 'library' && tags.length}
+          <span class="tag-row">{#each tags as tag}<span class="pill">{tag}</span>{/each}</span>
+        {/if}
+      </span>
+    </button>
+    <RecordingActions job={item} {task} {linked} {api} {words} {act} {showMeeting}
+      {summarize} {remove} {transcribe} {rename} {extra} {summaryRunning} />
+  </div>
+</div>
+
+<style>
+  .record-row { width: 100%; padding: 11px 12px; border: 0; background: transparent; text-align: left; display: flex; gap: 9px; align-items: flex-start; }
+  .record-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-right: 6px; }
+  .record-entry.active { background: var(--accent-soft); }
+  .record-row > span { display: grid; gap: 3px; min-width: 0; }
+  .record-row strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .record-row small { color: var(--muted); }
+  .tag-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .tag-row :global(.pill) { font-size: 11px; }
+  .record-row:hover { background: var(--soft); }
+  .record-row :global(svg) { color: var(--accent); margin-top: 2px; }
+</style>
