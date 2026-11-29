@@ -168,12 +168,35 @@ test('open the linked recording from a calendar meeting', async ({ page }) => {
 })
 
 test('search library recordings by tags', async ({ page }) => {
-  await page.evaluate((id) => { window.testHarness.snapshot.event_tags = { [id]: ['Release'] } }, meeting.id)
+  await page.evaluate((id) => { window.testHarness.snapshot.recording_tags = { [id]: ['Release'] } }, job.id)
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByLabel(words.searchRecordingTags).fill('Release')
   await expect(page.getByRole('button', { name: /Launch recording/ })).toBeVisible()
   await page.getByLabel(words.searchRecordingTags).fill('Missing')
   await expect(page.getByText(words.noRecordingTagMatches)).toBeVisible()
+})
+
+
+test('edit recording tags and rename a tag across recordings', async ({ page }) => {
+  await page.evaluate(({ first, second }) => {
+    window.testHarness.snapshot.recording_tags = { [first]: ['Release'], [second]: ['Release', 'Ops'] }
+  }, { first: job.id, second: pendingJob.id })
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  const editor = page.locator('.recording-tags')
+  await editor.getByRole('button', { name: words.editRecordingTags }).click()
+  await editor.getByLabel(words.recordingTags).fill('Release, Offline')
+  await editor.getByRole('button', { name: words.save }).click()
+  await expect(editor.getByText('Offline')).toBeVisible()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'setRecordingTags')?.fields?.tags)).toEqual(['Release', 'Offline'])
+
+  await editor.getByRole('button', { name: words.editRecordingTags }).click()
+  await editor.getByLabel(words.renameTagEverywhere).selectOption('Release')
+  await editor.getByLabel(words.newTagName).fill('Launch')
+  await editor.getByRole('button', { name: words.renameTag }).click()
+  await expect(editor.locator('.pill', { hasText: 'Launch' })).toBeVisible()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'renameRecordingTag')?.fields)).toEqual({ old: 'Release', new: 'Launch' })
+  await expect.poll(async () => page.evaluate((id) => window.testHarness.snapshot.recording_tags?.[id], pendingJob.id)).toEqual(['Launch', 'Ops'])
 })
 
 test('use the same recording actions in the library row and transcript heading', async ({ page }) => {

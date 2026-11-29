@@ -126,6 +126,7 @@ export type Snapshot = {
   tasks?: Task[]
   events: Meeting[]
   event_tags?: Record<string, string[]>
+  recording_tags?: Record<string, string[]>
   summaries?: Record<string, MeetingSummary>
   calendars: WorkCalendar[]
   accounts: Account[]

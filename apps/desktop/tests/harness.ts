@@ -38,7 +38,7 @@ const props: Record<string, Record<string, unknown>> = {
   },
   RecordingActions: { job, api, words: messages, act, showMeeting: emit('meeting'),
     summarize: emit('summarize'), remove: emit('remove'), transcribe: emit('transcribe'), rename: emit('rename') },
-  RecordingMeta: { job, snapshot, showMeeting: emit('meeting'), reveal: emit('reveal') },
+  RecordingMeta: { job, snapshot, showMeeting: emit('meeting'), reveal: emit('reveal'), saveTags: async () => {}, renameTag: async () => {} },
   RecordingRow: { item: job, section: 'library', linked: meeting, active: true, act, select: emit('selected'),
     tags: ['Release'], showMeeting: noOp, summarize: emit('summarize'), remove: noOp, transcribe: noOp, rename: emit('rename') },
   InboxDetails: { selected: { ...pendingJob, diarization_state: 'running', diarization_progress: 0.42 }, snapshot, act, showMeeting: noOp, transcribe: emit('transcribe'), remove: noOp, rename: emit('rename') },

@@ -135,7 +135,7 @@
     const key = dayKey(new Date(job.started))
     if (from && key < from || to && key > to) return false
     const event = snapshot.events.find((item) => item.id === job.event_key)
-    const tags = snapshot.event_tags?.[job.event_key ?? ''] ?? []
+    const tags = snapshot.recording_tags?.[job.id] ?? []
     if (tagSearch && !tags.some((tag) => tag.toLocaleLowerCase(locale).includes(tagSearch))) return false
     const calendar = event ? event.account + '/' + event.calendar
       : ['file', 'native'].includes(job.origin) && !job.event_key ? localCalendarKey : ''
@@ -841,7 +841,7 @@
               {@const item = entry.job}
               {@const linked = snapshot.events.find((event) => event.id === item.event_key)}
               <RecordingRow {item} task={entry.task} {section} {linked} {api} {words} {locale} {act}
-                tags={snapshot.event_tags?.[item.event_key ?? ''] ?? []}
+                tags={snapshot.recording_tags?.[item.id] ?? []}
                 active={selectedJob === item.id || content?.job.id === item.id}
                 select={() => selectJob(item, entry.task)} showMeeting={showCalendarEvent}
                 summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}

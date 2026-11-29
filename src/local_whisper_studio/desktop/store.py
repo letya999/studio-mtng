@@ -85,6 +85,7 @@ class Store:
                 CREATE INDEX IF NOT EXISTS event_dates ON events(start, end);
                 CREATE TABLE IF NOT EXISTS meeting_files (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS event_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS recording_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS uploads (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
@@ -103,6 +104,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS meeting_summaries (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
                 );
+            """)
+            conn.execute("""
+                INSERT OR IGNORE INTO recording_tags (id, data)
+                SELECT jobs.id, event_tags.data FROM jobs
+                JOIN event_tags ON event_tags.id = jobs.event_key
             """)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
             migrations = {
@@ -311,6 +317,55 @@ class Store:
             else:
                 conn.execute("DELETE FROM event_tags WHERE id = ?", (id,))
 
+    def recording_tags(self) -> dict[str, list[str]]:
+        with self.connection() as conn:
+            return {
+                row["id"]: json.loads(row["data"])
+                for row in conn.execute("SELECT id, data FROM recording_tags")
+            }
+
+    def set_recording_tags(self, id: str, tags: list[str]) -> None:
+        with self.connection() as conn:
+            if tags:
+                conn.execute(
+                    "INSERT OR REPLACE INTO recording_tags VALUES (?, ?)", (id, json.dumps(tags))
+                )
+            else:
+                conn.execute("DELETE FROM recording_tags WHERE id = ?", (id,))
+
+    def copy_event_tags_to_recording(self, id: str, event_key: str) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO recording_tags (id, data) "
+                "SELECT ?, data FROM event_tags WHERE id = ?",
+                (id, event_key),
+            )
+
+    def rename_recording_tag(self, old: str, new: str) -> int:
+        changed = 0
+        with self.connection() as conn:
+            for table in ("recording_tags", "event_tags"):
+                rows = conn.execute(f"SELECT id, data FROM {table}").fetchall()
+                for row in rows:
+                    tags = json.loads(row["data"])
+                    if not any(tag.casefold() == old.casefold() for tag in tags):
+                        continue
+                    merged = []
+                    seen = set()
+                    for tag in tags:
+                        value = new if tag.casefold() == old.casefold() else tag
+                        key = value.casefold()
+                        if key not in seen:
+                            seen.add(key)
+                            merged.append(value)
+                    conn.execute(
+                        f"INSERT OR REPLACE INTO {table} VALUES (?, ?)",
+                        (row["id"], json.dumps(merged, ensure_ascii=False)),
+                    )
+                    if table == "recording_tags":
+                        changed += 1
+        return changed
+
     def remove_transcript(self, job: Record, keep_recording: bool) -> None:
         with self.connection() as conn:
             has_summary = conn.execute(
@@ -325,6 +380,8 @@ class Store:
                 changed = conn.execute(
                     "DELETE FROM jobs WHERE id = ? AND state = ?", (job["id"], job["state"])
                 ).rowcount
+                if changed:
+                    conn.execute("DELETE FROM recording_tags WHERE id = ?", (job["id"],))
             if not changed:
                 raise ValueError("The transcript changed. Refresh the library and try again.")
             conn.execute(
@@ -414,6 +471,7 @@ class Store:
                 "DELETE FROM uploads WHERE json_extract(data, '$.job') = ?", (job["id"],)
             )
             conn.execute("DELETE FROM meeting_summaries WHERE id = ?", (job["id"],))
+            conn.execute("DELETE FROM recording_tags WHERE id = ?", (job["id"],))
 
     def remove_summary_item(self, table: str, key: str) -> None:
         queries = {

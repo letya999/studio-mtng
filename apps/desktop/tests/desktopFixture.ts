@@ -24,7 +24,7 @@ export const transcript: Transcript = {
   segments: [{ text: 'Ship on Tuesday.', start: 0, end: 30, speaker: 'SPEAKER_00', timecode: '00:00 – 00:30' }],
 }
 export const snapshot: Snapshot = {
-  ...demo, jobs: [job, pendingJob], events: [meeting],
+  ...demo, jobs: [job, pendingJob], events: [meeting], recording_tags: {},
   settings: { ...demo.settings, locale: 'en', calendar_zone: 'UTC', calendar_labels: { '1/north': 'Release calendar' } },
   models: [{ id: demo.default_model, role: 'primary', ready: true, downloading: false, bytes: 1, path: '', quantization: null }],
   paths: { outputs: '/test', recordings: '/test', models: '/test' },
@@ -105,6 +105,22 @@ export const api: Desktop = {
           overrides: { ...(fields?.overrides as Record<string, string>) },
         }
         break
+      case 'setRecordingTags':
+        snapshot.recording_tags = { ...snapshot.recording_tags, [String(fields?.id)]: (fields?.tags as string[]) }
+        result = fields?.tags
+        break
+      case 'renameRecordingTag': {
+        const oldTag = String(fields?.old).toLocaleLowerCase()
+        const next = String(fields?.new)
+        let count = 0
+        snapshot.recording_tags = Object.fromEntries(Object.entries(snapshot.recording_tags ?? {}).map(([id, tags]) => {
+          if (!tags.some((tag) => tag.toLocaleLowerCase() === oldTag)) return [id, tags]
+          count += 1
+          return [id, [...new Set(tags.map((tag) => tag.toLocaleLowerCase() === oldTag ? next : tag))]]
+        }))
+        result = { tag: next, count }
+        break
+      }
       case 'summarySettings': result = options; break
       case 'promptHistory': result = [...revisions].reverse(); break
       case 'summaryMarkdown': result = markdown; break

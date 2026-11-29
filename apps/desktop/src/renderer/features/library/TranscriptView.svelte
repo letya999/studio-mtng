@@ -164,7 +164,9 @@
     {#if job.description}<p class="description">{job.description}</p>{/if}
     <RecordingMeta {job} {snapshot} {locale} {words} {showMeeting} audioDuration={content.duration}
       openLink={(url) => void action(() => api.openLink(url))}
-      reveal={(kind) => void action(() => api.reveal(job.id, kind))} />
+      reveal={(kind) => void action(() => api.reveal(job.id, kind))}
+      saveTags={async (tags) => { await api.call('setRecordingTags', { id: job.id, tags }); await updated() }}
+      renameTag={async (oldTag, newTag) => { await api.call('renameRecordingTag', { old: oldTag, new: newTag }); await updated() }} />
     <SummaryCard summary={snapshot.summaries?.[job.id]} {words} open={() => void action(() => api.call('openSummary', { id: job.id }))}
       load={(id) => api.call('summaryMarkdown', { id })} openLink={(url) => void action(() => api.openLink(url))} />
   </div>

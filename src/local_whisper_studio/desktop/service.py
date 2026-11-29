@@ -126,6 +126,19 @@ def attach_materials(
             if job.get(key):
                 event[key] = job[key]
 
+def clean_tags(tags: list[str]) -> list[str]:
+    if not isinstance(tags, list) or len(tags) > 20:
+        raise ValueError("Provide up to 20 tags.")
+    if any(not isinstance(tag, str) or len(tag) > 50 for tag in tags):
+        raise ValueError("Use tags of up to 50 characters.")
+    values = {}
+    for tag in tags:
+        tag = " ".join(tag.split())
+        if tag:
+            values.setdefault(tag.casefold(), tag)
+    return list(values.values())
+
+
 def validate_metadata(fields: Record, *, transcription: bool = False) -> Record:
     limits = {"title": 160, "description": 32000, "meeting_url": 2048, "event_key": 40}
     allowed = {*limits, "attendees", "summarize"}
@@ -197,6 +210,7 @@ class Studio:
             "jobs": jobs,
             "events": events,
             "event_tags": {} if light else self.store.event_tags(),
+            "recording_tags": self.store.recording_tags(),
             "summaries": summaries,
             "tasks": task_rows(jobs, summaries),
             "calendars": self.store.records("calendars"),
@@ -423,22 +437,33 @@ class Studio:
             patch["event_key"] = None
         if not self.store.patch(id, expected=job["state"], **patch):
             raise ValueError("The recording changed. Refresh and try again.")
+        if event_key and not str(event_key).startswith("local:"):
+            self.store.copy_event_tags_to_recording(id, str(event_key))
         return self.store.job(id)
 
     def update_event_tags(self, id: str, tags: list[str]) -> list[str]:
         self.meeting(id)
-        if not isinstance(tags, list) or len(tags) > 20:
-            raise ValueError("Provide up to 20 tags.")
-        if any(not isinstance(tag, str) or len(tag) > 50 for tag in tags):
-            raise ValueError("Use tags of up to 50 characters.")
-        values = {}
-        for tag in tags:
-            tag = " ".join(tag.split())
-            if tag:
-                values.setdefault(tag.casefold(), tag)
-        result = list(values.values())
+        result = clean_tags(tags)
         self.store.set_event_tags(id, result)
         return result
+
+    def update_recording_tags(self, id: str, tags: list[str]) -> list[str]:
+        self.store.job(id)
+        result = clean_tags(tags)
+        self.store.set_recording_tags(id, result)
+        return result
+
+    def rename_recording_tag(self, old: str, new: str) -> Record:
+        old_tag = clean_tags([old])
+        new_tag = clean_tags([new])
+        if not old_tag or not new_tag:
+            raise ValueError("Enter a tag name.")
+        if old_tag[0] == new_tag[0]:
+            return {"tag": new_tag[0], "count": 0}
+        count = self.store.rename_recording_tag(old_tag[0], new_tag[0])
+        if not count:
+            raise ValueError("Tag not found.")
+        return {"tag": new_tag[0], "count": count}
 
     def remove_transcript(self, id: str) -> str | None:
         if any(upload["id"] == id for upload in list(self.export_progress.values())):
@@ -741,6 +766,8 @@ class Studio:
             "rediarize": self.jobs.rediarize,
             "recordingMetadata": self.recording_metadata,
             "setEventTags": self.update_event_tags,
+            "setRecordingTags": self.update_recording_tags,
+            "renameRecordingTag": self.rename_recording_tag,
             "removeTranscript": self.remove_transcript,
             "deleteTask": self.delete_task,
             "materials": self.materials,

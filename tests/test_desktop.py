@@ -1052,3 +1052,37 @@ def test_title_only_link_meeting_renames_without_requeueing(tmp_path):
     stored = studio.store.job(job_id)
     assert stored["title"] == "Renamed recording"
     assert stored["state"] == "failed"
+
+
+def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    start, end = "2026-01-14T10:00:00+00:00", "2026-01-14T11:00:00+00:00"
+    studio.store.sync_events("account", "calendar", start, end, [{
+        "id": "event", "account": "account", "calendar": "calendar", "calendar_name": "Calendar",
+        "color": "", "title": "Planning", "description": "", "attendees": [],
+        "start": start, "end": end, "all_day": False, "start_date": None,
+        "end_date": None, "url": "", "meeting_url": "",
+    }])
+    studio.update_event_tags("event", ["Release"])
+    first, second = "a" * 32, "b" * 32
+    for job_id, title in ((first, "First"), (second, "Second")):
+        source = tmp_path / f"{title}.wav"
+        source.write_bytes(b"capture")
+        studio.store.add_job(
+            id=job_id, title=title, source=str(source), started=start, ended=end,
+            origin="file", state="inbox",
+        )
+    studio.link_meeting(first, {"event_key": "event"})
+    assert studio.store.recording_tags()[first] == ["Release"]
+    assert studio.update_recording_tags(first, ["release", "Offline", "Offline"]) == [
+        "release", "Offline"
+    ]
+    studio.update_recording_tags(second, ["Release"])
+    result = studio.rename_recording_tag("release", "Launch")
+    assert result == {"tag": "Launch", "count": 2}
+    tags = studio.store.recording_tags()
+    assert tags[first] == ["Launch", "Offline"]
+    assert tags[second] == ["Launch"]
+    assert studio.store.event_tags()["event"] == ["Launch"]
+    assert studio.update_recording_tags(first, []) == []
+    assert first not in studio.store.recording_tags()
