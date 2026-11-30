@@ -87,6 +87,13 @@
   let deleteProblem = $state('')
   let batchPreview = $state<MediaInspection[]>([])
   let batchBusy = $state(false)
+  let startOpen = $state(false)
+  let startTitle = $state('')
+  let startPeople = $state('')
+  let startEvent = $state('')
+  let startDescription = $state('')
+  let startLink = $state('')
+  let startSuggestions = $state<Meeting[]>([])
   let activeTitle = $state('')
   let activePeople = $state('')
   let activeEvent = $state('')
@@ -403,10 +410,52 @@
     notice(words.saved)
   }
 
-  function toggleRecord() {
+  function openStartDialog() {
+    const now = Date.now()
+    startSuggestions = snapshot.events
+      .filter((event) => !event.all_day && Date.parse(event.start) <= now && now <= Date.parse(event.end))
+      .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+      .slice(0, 3)
+    const first = startSuggestions[0]
+    startEvent = first?.id ?? ''
+    startTitle = first?.title ?? ''
+    startPeople = first?.attendees.join('\n') ?? ''
+    startDescription = first?.description ?? ''
+    startLink = first?.meeting_url ?? ''
+    startOpen = true
+  }
+
+  function fillStartEvent(id: string) {
+    startEvent = id
+    const meeting = startSuggestions.find((item) => item.id === id)
+    startTitle = meeting?.title ?? ''
+    startPeople = meeting?.attendees.join('\n') ?? ''
+    startDescription = meeting?.description ?? ''
+    startLink = meeting?.meeting_url ?? ''
+  }
+
+  function startRecordingWithMetadata() {
     if (!api || busy) return
     busy = true
-    void act(() => api.call(recording ? 'recordStop' : 'recordStart'))
+    const metadata = {
+      event_key: startEvent || null, title: startTitle.trim(), description: startDescription.trim(),
+      meeting_url: startLink.trim(),
+      attendees: startPeople.split(/[\n;]+/).map((value) => value.trim()).filter(Boolean),
+    }
+    void act(async () => {
+      await api.call('recordStart', { metadata })
+      startOpen = false
+    }).finally(() => { busy = false })
+  }
+
+  function toggleRecord() {
+    if (!api || busy) return
+    if (!recording) {
+      openStartDialog()
+      return
+    }
+    busy = true
+    void act(() => api.call('recordStop'))
       .finally(() => { busy = false })
   }
   function addMedia() {
@@ -943,6 +992,27 @@
     configure={() => { summaryTarget = undefined; go('aiAgents') }} />
 {/if}
 
+{#if startOpen && api}
+  <Modal title={words.startRecording} label={words.close} close={() => { startOpen = false }}>
+    <form class="form" onsubmit={(event) => { event.preventDefault(); startRecordingWithMetadata() }}>
+      <label class="field">{words.pickEvent}
+        <select value={startEvent} onchange={(event) => fillStartEvent(event.currentTarget.value)}>
+          <option value="">{words.noMatch}</option>
+          {#each startSuggestions as item}
+            <option value={item.id}>{time(item.start, locale)} · {item.title || words.noMeeting} · {item.calendar_name}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="field">{words.title}<input bind:value={startTitle} maxlength="160" /></label>
+      <label class="field">{words.attendees}<textarea rows="3" bind:value={startPeople}></textarea></label>
+      <div class="modal-footer">
+        <Button onclick={() => { startOpen = false }}>{words.cancel}</Button>
+        <Button type="submit" tone="primary" disabled={busy}><Circle fill="currentColor" />{words.startRecording}</Button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
 {#if draft && api}
   <RecordingCard job={draft} {api} {locale} {words} models={snapshot.models} accounts={snapshot.accounts}
     defaultModel={snapshot.settings.model ?? snapshot.default_model} candidates={matching}
@@ -956,8 +1026,8 @@
           await api.call('linkMeeting', { id, metadata })
           metadata = { ...metadata, event_key: 'local:' + id }
         }
-        if (['ready', 'review'].includes(draft!.state)) await api.call('linkMeeting', { id, metadata })
-        else await api.call('queue', { id, metadata })
+        await api.call('linkMeeting', { id, metadata })
+        if (!['ready', 'review', 'queued', 'running'].includes(draft!.state)) await api.call('queue', { id, metadata })
         draft = undefined
         go('inbox')
         selectedJob = id

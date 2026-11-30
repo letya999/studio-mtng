@@ -42,6 +42,12 @@
       clock.textContent = arg.event.extendedProps.clock as string
       wrap.append(clock)
     }
+    if (meeting.meeting_url) {
+      const call = document.createElement('span')
+      call.className = 'event-call'
+      call.textContent = words.callLink
+      wrap.append(call)
+    }
     if (hasText) {
       const mark = document.createElement('span')
       mark.className = 'event-transcript'
@@ -142,6 +148,7 @@
   .calendar-host :global(.event-cell:hover) { background: color-mix(in srgb, var(--event-color) 32%, var(--surface)); }
   .calendar-host :global(.event-title) { font-size: 11px; font-weight: 640; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .calendar-host :global(.event-clock) { font-size: 11px; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--ink) 84%, var(--event-color)); white-space: nowrap; }
+  .calendar-host :global(.event-call) { position: absolute; right: 4px; bottom: 2px; font-size: 9px; font-weight: 700; color: color-mix(in srgb, var(--event-color) 76%, var(--ink)); }
   .calendar-host :global(.event-transcript) { position: absolute; right: 6px; top: 5px; width: 6px; height: 6px; border: 1px solid var(--accent); border-radius: 50%; background: var(--accent); }
   .calendar-host :global(.event-cell:has(.event-transcript) .event-title) { padding-right: 9px; }
   .calendar-host :global(.fc-list-event-time) { display: none; }

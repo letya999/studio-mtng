@@ -2,8 +2,8 @@ import type { Desktop, DiagnosticEntry, Job, Meeting, Snapshot, SummarySettings,
 import { demo } from '../src/renderer/shared/fixture'
 
 const now = new Date()
-const meetingStart = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 9, 30))
-const meetingEnd = new Date(meetingStart.getTime() + 45 * 60_000)
+const meetingStart = new Date(now.getTime() - 10 * 60_000)
+const meetingEnd = new Date(now.getTime() + 35 * 60_000)
 
 export const meeting: Meeting = {
   ...demo.events[0], title: 'Launch planning', description: 'Discuss the launch', attendees: ['Alex'],

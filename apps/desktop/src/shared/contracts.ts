@@ -148,7 +148,7 @@ export type Snapshot = {
   export_progress: Record<string, { id: string; destination: string; progress: number }>
 }
 export type Segment = {
-  start: number; end: number; text: string; speaker: string; timecode: string
+  start: number; end: number; text: string; speaker: string; speaker_id?: string; timecode: string
 }
 export type Transcript = {
   job: Job; audio: boolean; source_available: boolean; removable_video: boolean

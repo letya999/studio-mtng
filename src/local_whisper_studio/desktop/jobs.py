@@ -860,10 +860,13 @@ class Jobs:
     def transcript(self, id: str) -> Record:
         job = self.store.job(id)
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
-        segments = [
-            {key: segment[key] for key in ("start", "end", "text", "speaker", "timecode")}
-            for segment in raw["segments"]
-        ]
+        segments = []
+        for index, segment in enumerate(raw["segments"]):
+            row = {key: segment[key] for key in ("start", "end", "text", "speaker", "timecode")}
+            label = row["speaker"]
+            row["speaker_id"] = label
+            row["speaker"] = job["overrides"].get(str(index), job["names"].get(label, label))
+            segments.append(row)
         return {"job": job, "segments": segments, "duration": raw["duration"]}
 
     def name_speakers(self, id: str, names: Record, overrides: Record) -> None:
@@ -871,7 +874,7 @@ class Jobs:
         job = content["job"]
         if job["state"] not in {"review", "ready"}:
             raise ValueError("Transcript is still processing")
-        labels = {segment["speaker"] for segment in content["segments"]}
+        labels = {segment.get("speaker_id", segment["speaker"]) for segment in content["segments"]}
         job["names"] = {k: v.strip()[:160] for k, v in names.items() if k in labels and v.strip()}
         job["overrides"] = {
             k: v.strip()[:160]

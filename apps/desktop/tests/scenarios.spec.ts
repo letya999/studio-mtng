@@ -225,3 +225,22 @@ test('show diarization models in a separate models group', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'sherpa-onnx-pyannote-segmentation-3-0' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'wespeaker_en_voxceleb_resnet34_LM.onnx' })).toBeVisible()
 })
+
+test('suggest current meetings before starting a recording', async ({ page }) => {
+  await page.getByRole('button', { name: /Launch planning/ }).first().waitFor()
+  await page.evaluate(() => {
+    const now = Date.now()
+    const item = window.testHarness.snapshot.events[0]
+    item.start = new Date(now - 10 * 60_000).toISOString()
+    item.end = new Date(now + 20 * 60_000).toISOString()
+  })
+  await page.getByRole('button', { name: words.startRecording }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel(words.pickEvent)).toBeVisible()
+  await expect(dialog.getByLabel(words.title)).toHaveValue('Launch planning')
+  await expect(dialog.getByLabel(words.attendees)).toHaveValue('Alex')
+  await dialog.getByRole('button', { name: words.startRecording }).click()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'recordStart')?.fields)).toMatchObject({
+    metadata: { event_key: meeting.id, title: 'Launch planning', attendees: ['Alex'] },
+  })
+})

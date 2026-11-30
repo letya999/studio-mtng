@@ -52,10 +52,11 @@
   const groups = $derived.by(() => {
     const map = new Map<string, typeof content.segments>()
     for (const line of content.segments) {
-      if (!map.has(line.speaker)) map.set(line.speaker, [])
-      map.get(line.speaker)!.push(line)
+      const id = line.speaker_id ?? line.speaker
+      if (!map.has(id)) map.set(id, [])
+      map.get(id)!.push(line)
     }
-    return [...map].filter(([speaker]) => speaker !== 'UNKNOWN').map(([speaker, lines]) => ({
+    return [...map].map(([speaker, lines]) => ({
       speaker, example: [...lines].sort((a, b) => b.end - b.start - (a.end - a.start))[0],
       count: lines.length,
     }))
