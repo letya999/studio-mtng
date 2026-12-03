@@ -221,6 +221,13 @@ component('Diagnostics', async (page) => {
   await expect(page.getByText(/agent.failure/)).toBeVisible()
 })
 
+component('PeopleView', async (page) => {
+  await page.getByLabel(words.personName).fill('Violetta')
+  await button(page, words.addPerson).click()
+  await expect(page.getByRole('heading', { name: 'Violetta' })).toBeVisible()
+  await expect(page.getByText(words.noPersonRecordings)).toBeVisible()
+})
+
 component('PromptEditor', async (page) => {
   await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
   await button(page, words.downloadPrompt).click()

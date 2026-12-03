@@ -38,7 +38,7 @@ const dictationEngine = new Engine(() => {}, () => {}, '--dictation-worker')
 
 const methods = new Set([
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
-  'cancel', 'importHistory', 'match', 'transcript', 'names', 'preload', 'authorize', 'cancelAuthorize',
+  'cancel', 'importHistory', 'match', 'transcript', 'names', 'people', 'addPerson', 'preload', 'authorize', 'cancelAuthorize',
   'disconnect', 'sync', 'folders', 'driveFolder', 'localFolder', 'export', 'detector',
   'meetingFile', 'attachMeetingFile', 'suggestMeetingFiles', 'setOAuthClient', 'setEventTags', 'setRecordingTags', 'renameRecordingTag',
   'recordMetadata', 'recordingStatus', 'inspectMediaBatch', 'submitTranscriptionBatch', 'batchStatus', 'tasks', 'locateSource', 'linkMeeting', 'rediarize', 'summarySettings', 'saveSummaryPrompt', 'saveSummaryAgent', 'summaryDefault', 'removeSummaryItem',
@@ -54,7 +54,7 @@ const jobId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.
   ? value : undefined
 const engine = new Engine((event) => {
   const { id, stage, model, errorType, message } = event.data
-  const failed = ['jobFailed', 'failure', 'googleAuthFailed'].includes(event.event)
+  const failed = ['jobFailed', 'failure', 'googleAuthFailed', 'speakerSuggestionFailed'].includes(event.event)
   const level = failed ? 'error' : 'info'
   if (persistentEvent(event.event, level)) {
     diagnostics.write('system', event.event, {

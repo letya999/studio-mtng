@@ -139,6 +139,7 @@ export type Snapshot = {
   accounts: Account[]
   destinations: Destination[]
   models: Model[]
+  people?: Person[]
   obs: {
     connected: boolean; recording: boolean; started: string; origin: string
     binary: string; problem: string
@@ -157,9 +158,16 @@ export type Snapshot = {
 export type Segment = {
   start: number; end: number; text: string; speaker: string; speaker_id?: string; timecode: string
 }
+export type Person = { id: string; name: string }
+export type PersonRecording = {
+  id: string; title: string; started: string; meeting?: string | null
+  examples: { start: number; end: number }[]
+}
+export type PersonDetails = Person & { recordings: PersonRecording[] }
 export type Transcript = {
   job: Job; audio: boolean; source_available: boolean; removable_video: boolean
   duration: number | null; segments: Segment[]
+  speaker_suggestions?: Record<string, string>
   exports: { kind: MediaKind; path?: string; url?: string; destination: string }[]
 }
 export type StudioEvent = {

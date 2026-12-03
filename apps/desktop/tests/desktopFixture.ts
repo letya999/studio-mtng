@@ -98,11 +98,38 @@ export const api: Desktop = {
         result = snapshot.jobs.find((item) => item.id === fields?.id)
         break
       }
-      case 'names':
+      case 'names': {
+        // Match Electron's structured-clone boundary instead of accepting renderer proxies.
+        const submitted = structuredClone(fields)
         transcript.job = {
           ...transcript.job,
-          names: { ...(fields?.names as Record<string, string>) },
-          overrides: { ...(fields?.overrides as Record<string, string>) },
+          names: { ...(submitted?.names as Record<string, string>) },
+          overrides: { ...(submitted?.overrides as Record<string, string>) },
+        }
+        for (const name of Object.values(transcript.job.names)) {
+          const id = name.toLowerCase()
+          if (!snapshot.people?.some((person) => person.id === id)) {
+            snapshot.people = [...(snapshot.people ?? []), { id, name }]
+          }
+        }
+        break
+      }
+      case 'people':
+        result = (snapshot.people ?? []).map((person) => ({
+          ...person, recordings: Object.values(transcript.job.names).includes(person.name)
+            ? [{ id: transcript.job.id, title: transcript.job.title, started: transcript.job.started, examples: [] }]
+            : [],
+        }))
+        break
+      case 'addPerson': {
+        const name = String(fields?.name).trim()
+        result = { id: name.toLowerCase(), name }
+        snapshot.people = [...(snapshot.people ?? []), { id: name.toLowerCase(), name }]
+        break
+      }
+      case 'rediarize':
+        transcript.job = {
+          ...transcript.job, diarization_state: 'queued', speaker_count: (fields?.speaker_count as number) ?? null,
         }
         break
       case 'setRecordingTags':

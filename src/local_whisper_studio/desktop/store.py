@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .speakers import person_key
+
 Record = dict[str, Any]
 _SUMMARY_TABLES = {"summary_prompts", "summary_agents", "meeting_summaries"}
 
@@ -73,6 +75,12 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_examples (
+                    job_id TEXT NOT NULL, person_id TEXT NOT NULL, start REAL NOT NULL,
+                    end REAL NOT NULL, embedding TEXT,
+                    PRIMARY KEY (job_id, person_id, start, end)
+                );
                 CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS calendars (
                     account TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL,
@@ -282,12 +290,16 @@ class Store:
         self, job_id: str, *, expected: str | None = None, **values: Any
     ) -> bool:
         allowed = {
-            "diarization_state", "diarization_error", "diarization_progress", "state", "result"
+            "diarization_state", "diarization_error", "diarization_progress", "state", "result",
+            "speaker_count", "diarize", "names", "overrides",
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown diarization field")
         assignments = ", ".join(f"{column} = ?" for column in values)
-        params = list(values.values())
+        params = [
+            json.dumps(value, ensure_ascii=False) if key in _JOB_JSON else value
+            for key, value in values.items()
+        ]
         params.append(job_id)
         sql = f"UPDATE jobs SET {assignments} WHERE id = ?"
         if expected:
@@ -384,6 +396,7 @@ class Store:
                     conn.execute("DELETE FROM recording_tags WHERE id = ?", (job["id"],))
             if not changed:
                 raise ValueError("The transcript changed. Refresh the library and try again.")
+            conn.execute("DELETE FROM voice_examples WHERE job_id = ?", (job["id"],))
             conn.execute(
                 "DELETE FROM uploads WHERE json_extract(data, '$.job') = ? "
                 "AND json_extract(data, '$.kind') = 'transcript'", (job["id"],),
@@ -472,6 +485,7 @@ class Store:
             )
             conn.execute("DELETE FROM meeting_summaries WHERE id = ?", (job["id"],))
             conn.execute("DELETE FROM recording_tags WHERE id = ?", (job["id"],))
+            conn.execute("DELETE FROM voice_examples WHERE job_id = ?", (job["id"],))
 
     def remove_summary_item(self, table: str, key: str) -> None:
         queries = {
@@ -554,3 +568,66 @@ class Store:
             for row in conn.execute("SELECT id, data FROM destinations").fetchall():
                 if json.loads(row["data"]).get("account") == account:
                     conn.execute("DELETE FROM destinations WHERE id = ?", (row["id"],))
+
+    def people(self) -> list[Record]:
+        with self.connection() as conn:
+            return [dict(row) for row in conn.execute("SELECT id, name FROM people ORDER BY name")]
+
+    def remember_person(self, name: str) -> Record:
+        key = person_key(name)
+        if not key:
+            raise ValueError("Enter a speaker name.")
+        with self.connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO people VALUES (?, ?)", (key, name))
+            return dict(conn.execute("SELECT id, name FROM people WHERE id = ?", (key,)).fetchone())
+
+    def save_speaker_names(self, id: str, names: Record, overrides: Record, examples: list) -> None:
+        with self.connection() as conn:
+            conn.executemany("INSERT OR IGNORE INTO people VALUES (?, ?)", [
+                (person_key(name), name) for name in {*names.values(), *overrides.values()}
+            ])
+            clips = {(person_key(name), start, end) for name, start, end in examples}
+            previous = {tuple(row) for row in conn.execute(
+                "SELECT person_id, start, end FROM voice_examples WHERE job_id = ?", (id,)
+            )}
+            conn.executemany(
+                "DELETE FROM voice_examples "
+                "WHERE job_id = ? AND person_id = ? AND start = ? AND end = ?",
+                [(id, *clip) for clip in previous - clips],
+            )
+            conn.executemany(
+                "INSERT INTO voice_examples (job_id, person_id, start, end) VALUES (?, ?, ?, ?)",
+                [(id, *clip) for clip in clips - previous],
+            )
+            self._patch(conn, id, dict(names=names, overrides=overrides, state="ready"))
+
+    def voice_examples(self, *, exclude: str, limit: int) -> list[Record]:
+        with self.connection() as conn:
+            rows = conn.execute("""
+                SELECT v.*, p.name FROM voice_examples v
+                JOIN people p ON p.id = v.person_id JOIN jobs j ON j.id = v.job_id
+                WHERE v.job_id != ? AND j.result IS NOT NULL
+                ORDER BY v.embedding IS NULL, j.started DESC, v.start LIMIT ?
+            """, (exclude, limit)).fetchall()
+        return [
+            {**row, "embedding": json.loads(row["embedding"]) if row["embedding"] else None}
+            for row in rows
+        ]
+
+    def voice_example_times(self) -> list[Record]:
+        with self.connection() as conn:
+            return [dict(row) for row in conn.execute("""
+                SELECT v.job_id, v.person_id, v.start, v.end FROM voice_examples v
+                JOIN jobs j ON j.id = v.job_id WHERE j.result IS NOT NULL ORDER BY v.start
+            """)]
+
+    def cache_voice_example(self, reference: Record, embedding: list[float]) -> None:
+        with self.connection() as conn:
+            conn.execute(
+                "UPDATE voice_examples SET embedding = ? WHERE job_id = ? AND person_id = ? "
+                "AND start = ? AND end = ?",
+                (
+                    json.dumps(embedding, allow_nan=False), reference["job_id"],
+                    reference["person_id"], reference["start"], reference["end"],
+                ),
+            )

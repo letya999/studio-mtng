@@ -54,6 +54,7 @@ const props: Record<string, Record<string, unknown>> = {
   },
   Settings: { snapshot, section: 'appearance', refresh: async () => {}, signInAgain: noOp },
   DictationWidget: { autostart: true },
+  PeopleView: { openRecording: emit('openRecording') },
   Diagnostics: {},
   PromptEditor: { prompt: options.prompts[0], changed: emit('changed') },
   PromptWorkspace: {},

@@ -25,6 +25,7 @@ from ..transcriber import load_asr_model, transcribe_audio
 from .calendar import infer_media_interval, utc
 from .diarization_runner import run_diarization_process
 from .dictation_models import DICTATION_MODELS
+from .speakers import carry_names, clean_name, person_key, voice_clips, voice_suggestions
 from .store import Record, Store
 
 SPEECH_MODELS = {
@@ -753,8 +754,11 @@ class Jobs:
         try:
             audio = self.paths.recordings_dir / job_id / "audio_16k_mono.wav"
             speech = self.paths.outputs_dir / job_id / "speech.json"
+            if not audio.is_file() and (source := self._speaker_source(job)):
+                extract_audio_16k_mono(source, audio, track=job["track"])
             if not audio.is_file() or not speech.is_file():
                 raise FileNotFoundError("The transcript audio or text is missing.")
+            prior = json.loads(speech.read_text(encoding="utf-8"))
             diarized = self.paths.outputs_dir / job_id / "diarized.json"
             process = None
 
@@ -781,10 +785,21 @@ class Jobs:
                         self.diarization_processes.discard(process)
             raw = json.loads(diarized.read_text(encoding="utf-8"))
             transcript_from_dict(raw)
+            fresh = self.store.job(job_id)
+            fresh["names"], fresh["overrides"] = carry_names(
+                prior["segments"], raw["segments"], fresh["names"], fresh["overrides"]
+            )
+            try:
+                raw.setdefault("metadata", {})["speaker_suggestions"] = voice_suggestions(
+                    self.store, self.paths, job_id, raw["segments"]
+                )
+            except Exception as exc:
+                self.emit("speakerSuggestionFailed", {
+                    "id": job_id, "errorType": type(exc).__name__,
+                })
+            result = self._publish(fresh, raw)
             self._write_speech(job_id, raw)
             diarized.unlink(missing_ok=True)
-            fresh = self.store.job(job_id)
-            result = self._publish(fresh, raw)
             self.store.patch_diarization(
                 job_id,
                 expected="running",
@@ -793,6 +808,8 @@ class Jobs:
                 diarization_error=None,
                 state="review",
                 result=result,
+                names=fresh["names"],
+                overrides=fresh["overrides"],
             )
             self.emit("transcribed", {"id": job_id, "review": True})
         except Exception as exc:
@@ -808,23 +825,41 @@ class Jobs:
                     "errorType": type(exc).__name__, "model": job["model"],
                 })
 
-    def rediarize(self, id: str) -> None:
+    @staticmethod
+    def _speaker_source(job: Record) -> Path | None:
+        for field in ("source", "renamed_to"):
+            if job.get(field) and (path := Path(job[field])).is_file():
+                return path
+        return None
+
+    def rediarize(self, id: str, speaker_count: int | None = -1) -> None:
         job = self.store.job(id)
-        if job["diarization_state"] != "failed":
-            raise ValueError("Choose a recording whose speaker separation failed.")
+        state = job["diarization_state"]
+        if job["state"] not in {"review", "ready"} or state in {"queued", "running"}:
+            raise ValueError("Wait for the current speaker separation to finish.")
+        if speaker_count == -1:
+            speaker_count = job["speaker_count"]
+        if speaker_count is not None and (
+            type(speaker_count) is not int or not 1 <= speaker_count <= 30
+        ):
+            raise ValueError("Speaker count must be between 1 and 30")
         if not (self.paths.outputs_dir / id / "speech.json").is_file():
             raise ValueError("The saved transcript is missing.")
-        if not (self.paths.recordings_dir / id / "audio_16k_mono.wav").is_file():
-            raise ValueError("The normalized audio is missing.")
+        audio = self.paths.recordings_dir / id / "audio_16k_mono.wav"
+        if not audio.is_file() and not self._speaker_source(job):
+            raise ValueError("Locate the original recording file and try again.")
         if not self.store.patch_diarization(
-            id, expected="failed", diarization_state="queued", diarization_error=None,
-            diarization_progress=0,
+            id, expected=state, diarization_state="queued", diarization_error=None,
+            diarization_progress=0, speaker_count=speaker_count, diarize=1,
         ):
             raise ValueError("The recording changed. Refresh and try again.")
         self.wake.set()
 
     def _publish(self, job: Record, raw: Record) -> str:
         rendered = transcript_from_dict(raw)
+        rendered.metadata = {
+            k: v for k, v in rendered.metadata.items() if k != "speaker_suggestions"
+        }
         rendered.source_path = Path(job["source"]).name
         for index, segment in enumerate(rendered.segments):
             label = segment.speaker
@@ -868,23 +903,71 @@ class Jobs:
             row["speaker_id"] = label
             row["speaker"] = job["overrides"].get(str(index), job["names"].get(label, label))
             segments.append(row)
-        return {"job": job, "segments": segments, "duration": raw["duration"]}
+        return {
+            "job": job, "segments": segments, "duration": raw["duration"],
+            "speaker_suggestions": raw.get("metadata", {}).get("speaker_suggestions", {}),
+        }
 
     def name_speakers(self, id: str, names: Record, overrides: Record) -> None:
         content = self.transcript(id)
         job = content["job"]
-        if job["state"] not in {"review", "ready"}:
+        state = job["diarization_state"]
+        if job["state"] not in {"review", "ready"} or state in {"queued", "running"}:
             raise ValueError("Transcript is still processing")
         labels = {segment.get("speaker_id", segment["speaker"]) for segment in content["segments"]}
-        job["names"] = {k: v.strip()[:160] for k, v in names.items() if k in labels and v.strip()}
+        people = {person["id"]: person["name"] for person in self.store.people()}
+
+        def canonical(value: str) -> str:
+            return people.setdefault(person_key(value), value)
+
+        job["names"] = {
+            k: canonical(name) for k, v in names.items() if k in labels and (name := clean_name(v))
+        }
         job["overrides"] = {
-            k: v.strip()[:160]
+            k: canonical(name)
             for k, v in overrides.items()
-            if k.isdecimal() and int(k) < len(content["segments"]) and v.strip()
+            if k.isdecimal() and int(k) < len(content["segments"]) and (name := clean_name(v))
         }
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
         self._publish(job, raw)
-        self.store.patch(id, names=job["names"], overrides=job["overrides"], state="ready")
+        audio = self.paths.recordings_dir / id / "audio_16k_mono.wav"
+        clips = (
+            voice_clips(raw["segments"], job["names"], job["overrides"]) if audio.is_file() else []
+        )
+        self.store.save_speaker_names(id, job["names"], job["overrides"], clips)
+
+    def add_person(self, name: str) -> Record:
+        return self.store.remember_person(clean_name(name))
+
+    def people_options(self, jobs: list[Record]) -> list[Record]:
+        people = {person["id"]: person for person in self.store.people()}
+        for job in jobs:
+            for name in (*job["names"].values(), *job["overrides"].values()):
+                key = person_key(name)
+                people.setdefault(key, {"id": key, "name": name})
+        return sorted(people.values(), key=lambda row: person_key(row["name"]))
+
+    def people(self) -> list[Record]:
+        jobs = self.store.jobs()
+        people = {row["id"]: {**row, "recordings": []} for row in self.people_options(jobs)}
+        events = {event["id"]: event["title"] for event in self.store.records("events")}
+        examples = {}
+        for row in self.store.voice_example_times():
+            examples.setdefault((row["person_id"], row["job_id"]), []).append({
+                "start": row["start"], "end": row["end"],
+            })
+        for job in jobs:
+            if not job["result"]:
+                continue
+            labels = (*job["names"].values(), *job["overrides"].values())
+            for key in dict.fromkeys(map(person_key, labels)):
+                person = people[key]
+                person["recordings"].append({
+                    "id": job["id"], "title": job["title"], "started": job["started"],
+                    "meeting": events.get(job["event_key"]),
+                    "examples": examples.get((key, job["id"]), []),
+                })
+        return list(people.values())
 
     def catalog(self) -> list[Record]:
         choices = {**SPEECH_MODELS, **{k: {"role": v} for k, v in AUX_MODELS.items()}}

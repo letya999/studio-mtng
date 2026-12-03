@@ -18,6 +18,8 @@
     rename?: () => void; extra?: ExtraAction[]; exportRequest?: { id: string; nonce: number }
   } = $props()
   let editing = $state(false)
+  let saving = $state(false)
+  let expectedSpeakers = $state<number>()
   let names = $state<Record<string, string>>({})
   let overrides = $state<Record<string, string>>({})
   let sample = $state<HTMLAudioElement>()
@@ -39,9 +41,15 @@
     initialized = job.id
     names = { ...job.names }
     overrides = { ...job.overrides }
+    expectedSpeakers = job.speaker_count ?? undefined
     editing = review
   })
-  $effect(() => { if (review) editing = true })
+  $effect(() => {
+    if (review) {
+      expectedSpeakers = job.speaker_count ?? undefined
+      editing = true
+    }
+  })
   let handledExport = 0
   $effect(() => {
     if (!exportRequest || exportRequest.id !== job.id || exportRequest.nonce === handledExport) return
@@ -63,13 +71,17 @@
   })
   const progress = $derived(Object.values(snapshot.export_progress).filter((item) => item.id === job.id))
   const event = $derived(snapshot.events.find((item) => item.id === job.event_key))
+  const personNames = $derived([...new Set([
+    ...(snapshot.people ?? []).map((person) => person.name), ...job.attendees,
+  ])].sort())
+  const separating = $derived(job.diarization_state === 'queued' || job.diarization_state === 'running')
   const summaryRunning = $derived(snapshot.summaries?.[job.id]?.status === 'running')
   const savedFolders = $derived([...snapshot.destinations].sort((a, b) =>
     Number(Boolean(event && b.account === event.account)) - Number(Boolean(event && a.account === event.account))))
   const turns = $derived.by(() => {
     const result: { name: string; start: number; lines: Transcript['segments'] }[] = []
     content.segments.forEach((line, index) => {
-      const name = speaker(line.speaker, index)
+      const name = speaker(line.speaker_id ?? line.speaker, index)
       const last = result.at(-1)
       if (last?.name === name) last.lines.push(line)
       else result.push({ name, start: index, lines: [line] })
@@ -118,13 +130,38 @@
     play(sample, sampleFrom, sampleTo)
   }
 
-  async function save() {
-    await action(async () => {
-      await api.call('names', { id: job.id, names, overrides })
-      editing = false
-      selected = undefined
-      await updated()
-    })
+  function closeNames() {
+    editing = false
+    selected = undefined
+    names = { ...job.names }
+    overrides = { ...job.overrides }
+    sample?.pause()
+  }
+
+  async function save(rerun = false) {
+    if (saving) return
+    saving = true
+    const id = job.id
+    const speakerCount = expectedSpeakers ?? null
+    const submittedNames = { ...names }
+    const submittedOverrides = { ...overrides }
+    try {
+      await action(async () => {
+        if (!rerun || JSON.stringify(submittedNames) !== JSON.stringify(job.names)
+          || JSON.stringify(submittedOverrides) !== JSON.stringify(job.overrides)) {
+          await api.call('names', { id, names: submittedNames, overrides: submittedOverrides })
+        }
+        if (rerun) await api.call('rediarize', { id, speaker_count: speakerCount })
+        if (job.id !== id) return
+        editing = false
+        selected = undefined
+        sample?.pause()
+        await updated()
+        notice(rerun ? words.speakerSeparationQueued : words.speakerNamesSaved)
+      })
+    } finally {
+      saving = false
+    }
   }
 
   function addLocal(kind: MediaKind, save = false) {
@@ -190,8 +227,8 @@
           </button>
           <div>
             <button class="speaker-label" title={words.editSegment}
-              onclick={() => { selected = index; overrides[index] = speaker(line.speaker, index) }}>
-              {speaker(line.speaker, index)}
+              onclick={() => { selected = index; overrides[index] = job.overrides[index] ?? '' }}>
+              {speaker(line.speaker_id ?? line.speaker, index)}
             </button>
             <p>{line.text}</p>
           </div>
@@ -266,16 +303,35 @@
   </Modal>
 {/if}
 
+{#snippet personChoice(value: string | undefined, choose: (name: string) => void)}
+  {#if personNames.length}
+    <label class="field">{words.choosePerson}
+      <select value={value ?? ''} onchange={(event) => choose(event.currentTarget.value)}>
+        <option value="">—</option>
+        {#each personNames as name}<option value={name}>{name}</option>{/each}
+      </select>
+    </label>
+  {/if}
+{/snippet}
+
 {#if editing}
-  <Modal title={words.who} label={words.close} close={() => { editing = false; sample?.pause() }}>
+  <Modal title={words.who} label={words.close} close={closeNames}>
     <div class="stack">
+      {#if content.audio || content.source_available}
+        <form class="row wrap speaker-setup" onsubmit={(event) => { event.preventDefault(); void save(true) }}>
+          <label class="field">{words.speakerCount}
+            <input type="number" min="1" max="30" placeholder={words.automatic} bind:value={expectedSpeakers} />
+          </label>
+          <Button type="submit" disabled={saving || separating}>{words.rediarizeWithCount}</Button>
+        </form>
+      {/if}
       {#if content.audio}
         <AudioPlayer bind:player={sample} {words} src={`studio-media://${job.id}/audio`}
           onError={() => notice(words.playerError, true)}
           onTime={() => { if (sample && sampleTo && sample.currentTime >= sampleTo) sample.pause() }} />
       {/if}
-      <datalist id="speaker-names">{#each job.attendees as name}<option value={name}>{name}</option>{/each}</datalist>
       {#each groups as group (group.speaker)}
+        {@const suggested = content.speaker_suggestions?.[group.speaker]}
         <div class="speaker-edit">
           <div class="row spread"><h3>{speaker(group.speaker)}</h3>
             {#if content.audio}
@@ -284,23 +340,29 @@
           </div>
           <p><small class="muted mono">{group.example.timecode}</small> · {group.example.text}</p>
           <label class="field">{words.otherName}
-            <input list="speaker-names" bind:value={names[group.speaker]} />
+            <input maxlength="160" bind:value={names[group.speaker]} />
           </label>
+          {@render personChoice(names[group.speaker], (name) => { names[group.speaker] = name })}
+          {#if suggested && !names[group.speaker]}
+            <Button onclick={() => { names[group.speaker] = suggested }}>{words.speakerSuggestion} · {suggested}</Button>
+          {/if}
         </div>
       {/each}
       {#if !groups.length}<p class="muted">{words.unknown}</p>{/if}
-      <div class="modal-footer"><Button onclick={() => { editing = false }}>{words.later}</Button>
-        <Button tone="primary" onclick={() => void save()}><Check />{words.saveNames}</Button>
+      <div class="modal-footer"><Button onclick={closeNames}>{words.later}</Button>
+        <Button tone="primary" disabled={saving || separating} onclick={() => void save()}><Check />{words.saveNames}</Button>
       </div>
     </div>
   </Modal>
 {/if}
 
 {#if selected !== undefined}
-  <Modal title={words.editSegment} label={words.close} close={() => { selected = undefined }}>
+  {@const index = selected}
+  <Modal title={words.editSegment} label={words.close} close={closeNames}>
     <div class="form"><p>{content.segments[selected].text}</p>
-      <label class="field">{words.otherName}<input bind:value={overrides[selected]} /></label>
-      <div class="modal-footer"><Button tone="primary" onclick={() => void save()}>{words.save}</Button></div>
+      <label class="field">{words.otherName}<input maxlength="160" bind:value={overrides[selected]} /></label>
+      {@render personChoice(overrides[index], (name) => { overrides[index] = name })}
+      <div class="modal-footer"><Button tone="primary" disabled={saving || separating} onclick={() => void save()}>{words.save}</Button></div>
     </div>
   </Modal>
 {/if}
@@ -311,6 +373,7 @@
   .heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
   .heading .stack { gap: 4px; }
   .description { white-space: pre-wrap; color: var(--muted); line-height: 1.5; }
+  .speaker-setup { align-items: end; }
   .segments { border-top: 1px solid var(--line); margin-top: 13px; }
   .segments summary { cursor: pointer; font-weight: 620; padding: 9px 3px; }
   .speaker-turn { border-top: 1px solid var(--line); }

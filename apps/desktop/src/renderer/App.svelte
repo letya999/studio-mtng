@@ -3,7 +3,7 @@
   import {
     ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
     FileAudio, FileText, HardDrive, Inbox, Mic, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
-    Square, X,
+    Square, Users, X,
   } from '@lucide/svelte'
   import type { BatchResult, Destination, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
   import type { Message } from '../shared/i18n'
@@ -22,6 +22,7 @@
   import Settings from './features/settings/Settings.svelte'
   import { settingsSections, type SettingsSection } from './features/settings/sections'
   import TranscriptView from './features/library/TranscriptView.svelte'
+  import PeopleView from './features/library/PeopleView.svelte'
   import { transcriptPlainText } from './features/library/transcriptText'
   import type { ExtraAction } from './entities/recording/extraAction'
   import SummaryDialog from './features/library/SummaryDialog.svelte'
@@ -47,7 +48,7 @@
   const native = $derived(snapshot.recording?.backend === 'native' || (
     !snapshot.recording && snapshot.settings.capture_backend !== 'obs'
   ))
-  let section = $state<'calendar' | 'inbox' | 'library' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
+  let section = $state<'calendar' | 'inbox' | 'library' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
   let settingsSection = $state<SettingsSection>('calendars')
   let settingsReturn: Exclude<typeof section, 'settings'> = 'calendar'
   const calendarUIKey = 'studio.calendar-layout'
@@ -123,7 +124,7 @@
   let fullPending = false
   const sidebar = [
     { id: 'calendar', icon: CalendarDays }, { id: 'inbox', icon: Inbox },
-    { id: 'library', icon: Captions }, { id: 'models', icon: HardDrive },
+    { id: 'library', icon: Captions }, { id: 'people', icon: Users }, { id: 'models', icon: HardDrive },
     { id: 'prompts', icon: FileText }, { id: 'aiAgents', icon: Bot },
     { id: 'settings', icon: Settings2 },
   ] as const
@@ -836,6 +837,10 @@
             <div class="stack">{#key activeMeeting.id}{@render meetingBody(activeMeeting)}{/key}</div>
           </Modal>
         {/if}
+      {:else if section === 'people' && api}
+        <div class="scroll-pane">
+          <PeopleView {api} {words} {locale} openRecording={(id) => void act(() => showTranscript(id))} />
+        </div>
       {:else if (section === 'prompts' || section === 'aiAgents') && api}
         <div class="scroll-pane">
           {#if section === 'prompts'}<PromptWorkspace {api} {words} />{:else}<AgentSettings {api} {words} />{/if}

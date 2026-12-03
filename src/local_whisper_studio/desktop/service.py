@@ -209,6 +209,7 @@ class Studio:
         return {
             "version": 1,
             "jobs": jobs,
+            "people": self.jobs.people_options(jobs),
             "events": events,
             "event_tags": {} if light else self.store.event_tags(),
             "recording_tags": self.store.recording_tags(),
@@ -806,6 +807,8 @@ class Studio:
             "getSummary": self.summaries.get,
             "setSummary": self.summaries.set,
             "names": self.jobs.name_speakers,
+            "people": self.jobs.people,
+            "addPerson": self.jobs.add_person,
             "media": self.media,
             "location": self.location,
             "preload": self.jobs.preload,
