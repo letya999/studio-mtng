@@ -93,7 +93,7 @@
     </div>
     <label class="check"><input type="checkbox" bind:checked={summarize} />{words.prepareSummary}</label>
     <label class="field">{words.model}<select bind:value={model}>
-      {#each models.filter((item) => item.quantization || item.id === defaultModel) as item}
+      {#each models.filter((item) => item.role !== 'dictation' && (item.quantization || item.id === defaultModel)) as item}
         <option value={item.id}>{item.id}</option>
       {/each}
     </select></label>

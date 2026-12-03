@@ -35,11 +35,12 @@ export class Engine {
   private next = 0
 
   constructor(private readonly emit: (event: StudioEvent) => void,
-              private readonly onDisconnect: (error: Error) => void) {}
+              private readonly onDisconnect: (error: Error) => void,
+              private readonly mode?: '--dictation-worker') {}
 
   private start() {
     const bundled = join(process.resourcesPath, 'runtime', 'tools')
-    const child = spawn(command, args, {
+    const child = spawn(command, this.mode ? [...args, this.mode] : args, {
       cwd: app.isPackaged ? dirname(command) : repo,
       env: {
         ...process.env,

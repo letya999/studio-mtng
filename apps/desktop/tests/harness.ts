@@ -53,6 +53,7 @@ const props: Record<string, Record<string, unknown>> = {
     review: false, retry: noOp, showMeeting: noOp, summarize: emit('summarize'), removeTranscript: noOp, rename: emit('rename'),
   },
   Settings: { snapshot, section: 'appearance', refresh: async () => {}, signInAgain: noOp },
+  DictationWidget: { autostart: true },
   Diagnostics: {},
   PromptEditor: { prompt: options.prompts[0], changed: emit('changed') },
   PromptWorkspace: {},
@@ -64,8 +65,29 @@ const harness = {
   snapshot,
   mediaSelection,
   files: Object.keys(modules).map(componentName).sort(),
+  mockPcmMicrophone() {
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      const context = new AudioContext({ sampleRate: 16_000 })
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      gain.gain.value = 0.2
+      const output = context.createMediaStreamDestination()
+      oscillator.connect(gain).connect(output)
+      oscillator.start()
+      await context.resume()
+      const track = output.stream.getAudioTracks()[0]
+      const stop = track.stop.bind(track)
+      track.stop = () => {
+        stop()
+        void context.close()
+        calls.push({ name: 'pcmMicrophoneStopped' })
+      }
+      return output.stream
+    } })
+  },
   async render(name: string) {
     if (name === 'App') { await import('../src/renderer/main'); return }
+    if (name === 'DictationWidget') this.mockPcmMicrophone()
     const { default: component } = await components[name]()
     mount(component, {
       target: document.getElementById('app')!,

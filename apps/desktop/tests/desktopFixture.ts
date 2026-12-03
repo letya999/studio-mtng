@@ -170,5 +170,14 @@ export const api: Desktop = {
   ] satisfies DiagnosticEntry[],
   captureChunk: async () => {},
   captureEnded: () => {},
+  pcmProbe: async (start) => { calls.push({ name: 'pcmProbe', fields: { start } }) },
+  async dictation(command, value) {
+    calls.push({ name: `dictation.${command}`, fields: typeof value === 'string' ? { value } : undefined })
+    if (command === 'start') return { confirmed: '', draft: '', target: 'ready', model: 'Test streaming model' }
+    if (command === 'audio' && value instanceof Float32Array && value.some((sample) => Math.abs(sample) > 0.03)) {
+      return { confirmed: 'Live partial', draft: ' text', target: 'paused' }
+    }
+    if (command === 'finish') return { confirmed: 'Live partial text, including the last word.', draft: '', target: 'ready' }
+  },
   onEvent: () => () => {},
 }

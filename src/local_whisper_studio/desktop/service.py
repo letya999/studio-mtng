@@ -15,6 +15,7 @@ from ..audio import preview_filename
 from ..settings import DEFAULT_MODEL, AppPaths
 from .calendar import TRANSCRIPT_EXTENSIONS, candidates, meeting_files
 from .detection import Detection
+from .dictation_models import DICTATION_MODELS
 from .google import Google, save_secret, secret
 from .jobs import Jobs, copy_safe, md5_file, media_stem
 from .obs import OBS, local_obs, obs_host
@@ -248,6 +249,8 @@ class Studio:
             "obs_host",
             "obs_recordings",
             "model",
+            "dictation_model",
+            "dictation_widget",
             "detectors",
             "locale",
             "calendar_zone",
@@ -262,6 +265,13 @@ class Studio:
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown application preference")
+        if "dictation_widget" in values and not isinstance(values["dictation_widget"], bool):
+            raise ValueError("Choose whether to show the dictation button.")
+        if "dictation_model" in values and (
+            not isinstance(values["dictation_model"], str)
+            or values["dictation_model"] not in DICTATION_MODELS
+        ):
+            raise ValueError("Choose a dictation model from the catalog.")
         port = values.get("obs_port", 4455)
         if not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError("OBS WebSocket port must be between 1 and 65535.")

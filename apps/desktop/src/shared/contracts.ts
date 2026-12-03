@@ -93,10 +93,17 @@ export type Destination = {
 }
 export type Model = {
   id: string; role: string; path: string; bytes: number; ready: boolean
+  label?: string
   downloading: boolean; quantization: string | null
 }
+export type DictationCommand = 'open' | 'models' | 'start' | 'audio' | 'finish' | 'cancel' | 'copy' | 'close'
+  | 'target' | 'resize' | 'edit' | 'problem'
+export type DictationTarget = 'ready' | 'noField' | 'paused' | 'blocked' | 'unsupported'
+export type DictationUpdate = { confirmed: string; draft: string; target: DictationTarget; model?: string }
 export type Preferences = {
   theme?: Theme; obs_path?: string; obs_port?: number; model?: string
+  dictation_model?: string
+  dictation_widget?: boolean
   obs_host?: string; obs_recordings?: string
   locale?: Locale; calendar_zone?: string; calendar_zones?: Record<string, string>; calendar_poll?: boolean
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
@@ -186,6 +193,8 @@ export interface Desktop {
   logs(): Promise<DiagnosticEntry[]>
   captureChunk(bytes: Uint8Array): Promise<void>
   captureEnded(): void
+  pcmProbe(start: boolean): Promise<void>
+  dictation(command: DictationCommand, value?: Float32Array | string | boolean): Promise<DictationUpdate | undefined>
   onEvent(callback: (event: StudioEvent) => void): () => void
 }
 

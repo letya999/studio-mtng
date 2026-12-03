@@ -8,6 +8,54 @@ test.beforeEach(async ({ page }) => {
   await page.evaluate(() => window.testHarness.render('App'))
 })
 
+test('leaving Recording settings stops the PCM microphone test', async ({ page }) => {
+  await page.evaluate(() => window.testHarness.mockPcmMicrophone())
+  await page.getByRole('button', { name: words.settings, exact: true }).click()
+  await page.getByRole('button', { name: words.recordingMode, exact: true }).click()
+  await page.getByRole('button', { name: words.pcmStart }).click()
+  await expect(page.getByText(words.pcmListening)).toBeVisible()
+  await page.getByRole('button', { name: words.appearance, exact: true }).click()
+  await expect(page.getByRole('heading', { name: words.pcmProbe })).toBeHidden()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(({ name, fields }) =>
+    name === 'pcmProbe' && fields?.start === false))).toBe(true)
+  expect(await page.evaluate(() => window.testHarness.calls.some(({ name }) => name === 'pcmMicrophoneStopped'))).toBe(true)
+  await page.getByRole('button', { name: words.recordingMode, exact: true }).click()
+  await expect(page.getByRole('button', { name: words.listen, exact: true })).toBeHidden()
+})
+
+test('continue here closes the old dictation and appends the new session to the draft', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => window.testHarness.render('DictationWidget'))
+  const draft = page.getByRole('log', { name: words.dictation })
+  const move = page.getByRole('button', { name: words.dictationContinueHere })
+  await move.click()
+  await expect(draft).toHaveText('Live partial text, including the last word. Live partial text')
+  expect(await page.evaluate(() => window.testHarness.calls.map(({ name }) => name)
+    .filter((name) => name === 'dictation.start' || name === 'dictation.finish')))
+    .toEqual(['dictation.start', 'dictation.finish', 'dictation.start'])
+})
+
+test('choose and download dictation models from the catalog without changing the meeting model', async ({ page }) => {
+  await page.evaluate(() => {
+    const { snapshot } = window.testHarness
+    const voice = { ...snapshot.models[0], label: 'Voice one', id: 'voice-one', role: 'dictation' }
+    snapshot.settings.dictation_model = voice.id
+    snapshot.models.push(voice, { ...voice, label: 'Voice two', id: 'voice-two' },
+      { ...voice, label: 'Voice three', id: 'voice-three', ready: false })
+  })
+  await page.getByRole('button', { name: words.models, exact: true }).click()
+  await expect(page.getByRole('heading', { name: words.dictationModels })).toBeVisible()
+  const row = (label: string) => page.locator('.model-row').filter({ has: page.getByRole('heading', { name: label }) })
+  await expect(row('Voice one').getByRole('radio')).toBeChecked()
+  await row('Voice two').getByRole('radio').check()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.find((entry) => entry.name === 'preferences')?.fields))
+    .toEqual({ values: { dictation_model: 'voice-two' } })
+  await expect(row('Voice three').getByRole('radio')).toBeDisabled()
+  await row('Voice three').getByRole('button', { name: words.download }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.find((entry) => entry.name === 'preload')?.fields))
+    .toEqual({ id: 'voice-three' })
+})
+
 test('send a recording to an agent and read the resulting Markdown table', async ({ page }) => {
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByRole('button', { name: /Launch recording/ }).click()

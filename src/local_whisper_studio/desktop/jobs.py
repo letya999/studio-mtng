@@ -24,6 +24,7 @@ from ..storage import transcript_from_dict, transcript_to_dict, write_outputs
 from ..transcriber import load_asr_model, transcribe_audio
 from .calendar import infer_media_interval, utc
 from .diarization_runner import run_diarization_process
+from .dictation_models import DICTATION_MODELS
 from .store import Record, Store
 
 SPEECH_MODELS = {
@@ -913,10 +914,18 @@ class Jobs:
                     "bytes": sum(p.stat().st_size for p in files if p.exists()),
                 }
             )
+        for key, spec in DICTATION_MODELS.items():
+            path = self.paths.models_dir / key
+            rows.append({
+                "id": key, "label": spec.label, "path": str(path), "role": "dictation",
+                "quantization": spec.quantization, "ready": spec.ready(path),
+                "downloading": key in self.downloading,
+                "bytes": sum(file.bytes for file in spec.artifacts.values()),
+            })
         return rows
 
     def preload(self, id: str) -> None:
-        if id not in SPEECH_MODELS and id not in AUX_MODELS:
+        if id not in SPEECH_MODELS and id not in AUX_MODELS and id not in DICTATION_MODELS:
             raise ValueError("Unknown model")
         if id in self.downloading:
             return
@@ -924,6 +933,9 @@ class Jobs:
 
         def run() -> None:
             try:
+                if id in DICTATION_MODELS:
+                    DICTATION_MODELS[id].install(self.paths.models_dir / id)
+                    return
                 with self.model_lock:
                     if id in SPEECH_MODELS or id == "silero-vad":
                         model = id if id in SPEECH_MODELS else DEFAULT_MODEL

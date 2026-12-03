@@ -17,6 +17,8 @@ const studio: Desktop = {
   logs: () => ipcRenderer.invoke('studio:logs'),
   captureChunk: (bytes) => ipcRenderer.invoke('studio:capture-chunk', bytes),
   captureEnded: () => ipcRenderer.send('studio:capture-ended'),
+  pcmProbe: (start) => ipcRenderer.invoke('studio:pcm-probe', start),
+  dictation: (command, value) => ipcRenderer.invoke('studio:dictation', command, value),
   onEvent: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, data: StudioEvent) => callback(data)
     ipcRenderer.on('studio:event', listener)

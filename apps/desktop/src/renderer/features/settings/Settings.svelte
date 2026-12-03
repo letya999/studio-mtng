@@ -3,6 +3,7 @@
   import type { Desktop, MediaKind, Snapshot, Theme } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
+  import PcmProbe from './PcmProbe.svelte'
   import Diagnostics from './Diagnostics.svelte'
   import type { SettingsSection } from './sections'
   let { snapshot, words, api, notice, refresh, signInAgain, section }: {
@@ -150,6 +151,7 @@
       {/if}
     </div>
   </section>
+  <PcmProbe {api} {words} disabled={snapshot.recording?.active} />
   <section>
     <div><h2>{words.obsSetup}</h2><p>{words.obsHint}</p></div>
     <div class="form">
@@ -418,7 +420,7 @@
 <style>
   .obs-test-error { color: var(--danger); overflow-wrap: anywhere; }
   .settings-rows { max-width: 1050px; padding: 0 26px 30px; }
-  section { display: grid; grid-template-columns: minmax(175px, .8fr) minmax(330px, 1.3fr); gap: 27px; align-items: start; padding: 23px 0; border-bottom: 1px solid var(--line); }
+  section, :global(.settings-pcm-probe) { display: grid; grid-template-columns: minmax(175px, .8fr) minmax(330px, 1.3fr); gap: 27px; align-items: start; padding: 23px 0; border-bottom: 1px solid var(--line); }
   section p { color: var(--muted); line-height: 1.55; margin-top: 6px; max-width: 285px; font-size: 13px; }
   section h2 { font-size: 16px; }
   .account-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -433,5 +435,5 @@
   .calendar-color input { width: 38px; height: 30px; padding: 2px 4px; }
   .path-select { align-items: end; }
   .path-select label { flex: 1; }
-  @media (max-width: 820px) { section { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
+  @media (max-width: 820px) { section, :global(.settings-pcm-probe) { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
 </style>

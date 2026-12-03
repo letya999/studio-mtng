@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import {
     ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    FileAudio, FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
+    FileAudio, FileText, HardDrive, Inbox, Mic, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
     Square, X,
   } from '@lucide/svelte'
   import type { BatchResult, Destination, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
@@ -40,6 +40,8 @@
   })
   const locale: Locale = $derived(snapshot.settings.locale ?? 'en')
   const words = $derived(wordsFor(locale))
+  const dictationModel = $derived(snapshot.settings.dictation_model
+    ?? snapshot.models.find((item) => item.role === 'dictation' && item.ready)?.id)
   const timeZone = $derived(snapshot.settings.calendar_zone ?? 'local')
   const recording = $derived(snapshot.recording?.active ?? snapshot.obs.recording)
   const native = $derived(snapshot.recording?.backend === 'native' || (
@@ -320,6 +322,7 @@
 
   function receive(event: StudioEvent) {
     switch (event.event) {
+      case 'dictationModels': if (!tray) go('models'); break
       case 'recorded':
         if (!tray && event.data.id) void act(() => showDraft(event.data.id!))
         break
@@ -748,6 +751,8 @@
           <h1>{section === 'calendar' ? pageTitle || words.calendar : section === 'settings' ? words[settingsSection] : words[section]}</h1>
         </div>
         <div class="row top-actions">
+          <Button label={words.dictation} tone="icon" disabled={!api || recording}
+            onclick={() => { if (api) void act(() => api.dictation('open')) }}><Mic /></Button>
           <Button onclick={addMedia} disabled={!api}><FileAudio /><span>{words.importMedia}</span></Button>
           {@render recordButton()}
         </div>
@@ -845,22 +850,30 @@
           {#each snapshot.models as model, index (model.id)}
             {#if index === 0}<h2 class="model-heading">{words.speechModels}</h2>{/if}
             {#if model.role === 'segmentation'}<h2 class="model-heading">{words.diarizationModels}</h2>{/if}
+            {#if model.role === 'dictation' && snapshot.models[index - 1]?.role !== 'dictation'}
+              <h2 class="model-heading">{words.dictationModels}</h2>
+            {/if}
             <div class="model-row">
               <div class="stack">
-                <h3>{model.id}</h3>
+                <h3>{model.label ?? model.id}</h3>
                 <span class="muted small" title={model.path}>{words[model.role as Message] ?? model.role}
                   {model.quantization ? ` · ${model.quantization}` : ''}
                   {model.bytes ? ' · ' + new Intl.NumberFormat(locale, { maximumFractionDigits: 1,
                     style: 'unit', unit: 'megabyte' }).format(model.bytes / 1_000_000) : ''}</span>
               </div>
               <span class:ok={model.ready} class="pill">{model.downloading ? words.downloading : model.ready ? words.installed : words.absent}</span>
-              {#if model.quantization}<label class="check"><input type="radio" name="asr-model"
+              {#if model.role === 'dictation'}<label class="check"><input type="radio" name="dictation-model"
+                disabled={!model.ready || model.downloading}
+                checked={dictationModel === model.id}
+                onchange={() => { if (api) void act(() => api.call('preferences', { values: { dictation_model: model.id } })) }}
+              />{words.used}</label>
+              {:else if model.quantization}<label class="check"><input type="radio" name="asr-model"
                 checked={(snapshot.settings.model ?? snapshot.default_model) === model.id}
                 onchange={() => { if (api) void act(() => api.call('preferences', { values: { model: model.id } })) }}
               />{words.used}</label>{/if}
-              <Button disabled={!api || model.ready || model.downloading} onclick={() => {
+              <Button disabled={!api || model.downloading || (model.ready && model.role !== 'dictation')} onclick={() => {
                 if (api) void act(() => api.call('preload', { id: model.id }))
-              }}>{words.download}</Button>
+              }}>{model.role === 'dictation' && model.ready ? words.dictationRepair : words.download}</Button>
             </div>
           {/each}
         </div>
