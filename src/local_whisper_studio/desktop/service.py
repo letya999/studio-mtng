@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from threading import Lock, Thread
@@ -832,11 +833,17 @@ def serve(data: Path) -> None:
     stdout = sys.stdout
     sys.stdout = sys.stderr
     lock = Lock()
+    detached = False
 
     def send(row: Record) -> None:
-        with lock:
-            stdout.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-            stdout.flush()
+        if detached:
+            return
+        try:
+            with lock:
+                stdout.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                stdout.flush()
+        except (BrokenPipeError, OSError):
+            pass
 
     studio = Studio(data, lambda event, payload: send({"event": event, "data": payload}))
     studio.start()
@@ -848,5 +855,14 @@ def serve(data: Path) -> None:
             send({"id": message["id"], "result": result})
         except Exception as exc:
             send({"id": message.get("id"), "error": str(exc)})
+    detached = True
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        for fd in {1, 2}:
+            os.dup2(devnull, fd)
+    finally:
+        os.close(devnull)
+    while studio.store.has_active_work() or studio.obs.recording or studio.obs.started:
+        time.sleep(1)
     studio.close()
     os._exit(0)

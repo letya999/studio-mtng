@@ -97,5 +97,13 @@ export class Engine {
     })
   }
 
-  close() { this.process?.stdin.end() }
+  close() {
+    const child = this.process
+    if (!child) return
+    child.stdin.end()
+    child.unref()
+    for (const stream of [child.stdin, child.stdout, child.stderr]) {
+      (stream as unknown as { unref?: () => void }).unref?.()
+    }
+  }
 }

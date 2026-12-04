@@ -142,6 +142,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     jobs.queue(job_id, {"title": "Команда Б", "diarize": False})
     assert store.claim()["id"] == job_id
     assert store.claim() is None
+    store.patch(job_id, worker_pid=None)
     store.recover()
     claimed = store.claim()
     assert claimed["id"] == job_id
@@ -1086,3 +1087,98 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
     assert studio.store.event_tags()["event"] == ["Launch"]
     assert studio.update_recording_tags(first, []) == []
     assert first not in studio.store.recording_tags()
+
+
+def test_engine_recovery_keeps_live_owned_job_and_requeues_orphaned_job(tmp_path):
+    import os
+
+    from local_whisper_studio.desktop.store import Store
+
+    store = Store(tmp_path / "studio.sqlite3")
+    start, end = "2026-01-14T10:00:00+00:00", "2026-01-14T11:00:00+00:00"
+    for job_id in ("a" * 32, "b" * 32):
+        source = tmp_path / f"{job_id}.wav"
+        source.write_bytes(b"capture")
+        store.add_job(
+            id=job_id, title="Recording", source=str(source), started=start,
+            ended=end, origin="file", state="queued",
+        )
+    live = store.claim()
+    assert live["worker_pid"] == os.getpid()
+    store.recover()
+    assert store.job(live["id"])["state"] == "running"
+    assert store.has_foreign_work() is False
+
+    orphaned = "b" * 32
+    store.patch(orphaned, state="running", worker_pid=None)
+    store.recover()
+    assert store.job(orphaned)["state"] == "queued"
+    assert store.job(orphaned)["worker_pid"] is None
+    assert store.has_active_work() is True
+
+
+def test_recover_requeues_diarization_owned_by_an_exited_process(tmp_path):
+    import subprocess
+    import sys
+
+    from local_whisper_studio.desktop.store import Store, pid_alive
+
+    store = Store(tmp_path / "studio.sqlite3")
+    job_id = "d" * 32
+    store.add_job(
+        id=job_id, source=str(tmp_path / "source.wav"), title="Recording",
+        started="2026-01-14T10:00:00+00:00", ended=None, origin="file",
+        state="ready", diarization_state="running", diarization_progress=0.36,
+    )
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as prior_worker:
+        assert prior_worker.wait(timeout=10) == 0
+        assert not pid_alive(prior_worker.pid)
+        store.patch(job_id, worker_pid=prior_worker.pid)
+        store.recover()
+        job = store.job(job_id)
+        assert (job["state"], job["diarization_state"], job["diarization_progress"]) == (
+            "ready", "queued", 0,
+        )
+        assert store.claim_diarization()["id"] == job_id
+
+
+def test_engine_survives_stdin_eof_while_work_is_active(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from local_whisper_studio.desktop.store import Store
+
+    dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    store = Store(tmp_path / "studio.sqlite3")
+    start, end = "2026-01-14T10:00:00+00:00", "2026-01-14T11:00:00+00:00"
+    for job_id, state in (("a" * 32, "running"), ("b" * 32, "queued")):
+        source = tmp_path / f"{job_id}.wav"
+        source.write_bytes(b"capture")
+        store.add_job(
+            id=job_id, title="Recording", source=str(source), started=start,
+            ended=end, origin="file", state=state,
+        )
+    store.patch("a" * 32, worker_pid=dummy.pid)
+    env = os.environ.copy()
+    source_root = str(Path(__file__).parents[1] / "src")
+    env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
+    process = subprocess.Popen(
+        [sys.executable, "-m", "local_whisper_studio.desktop", "--data", str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+    )
+    try:
+        assert process.stdin is not None
+        process.stdin.close()
+        time.sleep(1.5)
+        code = process.poll()
+        details = ""
+        if code is not None and process.stderr is not None:
+            details = process.stderr.read().decode("utf-8", "replace")
+        assert code is None, details
+    finally:
+        process.kill()
+        dummy.kill()
+        process.wait()
+        dummy.wait()

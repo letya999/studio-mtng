@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -46,8 +48,39 @@ _JOB_COLUMNS = {
     "diarization_error",
     "diarization_progress",
     "summary_requested",
+    "worker_pid",
 }
 _JOB_JSON = {"attendees", "names", "overrides"}
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
+        try:
+            # An exited process can keep its handle and PID until the last reference closes.
+            return kernel32.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 class Store:
@@ -71,7 +104,8 @@ class Store:
                     capture_state TEXT NOT NULL DEFAULT 'complete',
                     diarization_state TEXT NOT NULL DEFAULT 'off',
                     diarization_error TEXT, diarization_progress REAL NOT NULL DEFAULT 0,
-                    summary_requested INTEGER NOT NULL DEFAULT 0
+                    summary_requested INTEGER NOT NULL DEFAULT 0,
+                    worker_pid INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -135,6 +169,7 @@ class Store:
                     "NOT NULL DEFAULT 0",
                 "summary_requested": "ALTER TABLE jobs ADD COLUMN summary_requested INTEGER "
                     "NOT NULL DEFAULT 0",
+                "worker_pid": "ALTER TABLE jobs ADD COLUMN worker_pid INTEGER",
             }
             for column, sql in migrations.items():
                 if column not in columns:
@@ -255,35 +290,59 @@ class Store:
 
     def recover(self) -> None:
         with self.connection() as conn:
-            conn.execute("""
-                UPDATE jobs SET state = 'queued', progress = 0, audio_processed = 0
-                WHERE state = 'running'
-            """)
-            conn.execute("""
-                UPDATE jobs SET diarization_state = 'queued', diarization_progress = 0
-                WHERE diarization_state = 'running'
-            """)
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("""
+                SELECT id, state, diarization_state, worker_pid FROM jobs
+                WHERE state = 'running' OR diarization_state = 'running'
+            """).fetchall()
+            for row in rows:
+                if pid_alive(row["worker_pid"]):
+                    continue
+                patches = {"worker_pid": None}
+                if row["state"] == "running":
+                    patches.update(state="queued", progress=0, audio_processed=0)
+                if row["diarization_state"] == "running":
+                    patches.update(diarization_state="queued", diarization_progress=0)
+                self._patch(conn, row["id"], patches)
+
+    def has_active_work(self) -> bool:
+        with self.connection() as conn:
+            return bool(conn.execute("""
+                SELECT 1 FROM jobs
+                WHERE state IN ('queued', 'running')
+                   OR diarization_state IN ('queued', 'running')
+                LIMIT 1
+            """).fetchone())
+
+    def has_foreign_work(self) -> bool:
+        own = os.getpid()
+        with self.connection() as conn:
+            rows = conn.execute("""
+                SELECT worker_pid FROM jobs
+                WHERE state = 'running' OR diarization_state = 'running'
+            """).fetchall()
+        return any(pid_alive(row["worker_pid"]) and row["worker_pid"] != own for row in rows)
 
     def claim(self) -> Record | None:
         with self.connection() as conn:
             row = conn.execute("""
-                UPDATE jobs SET state = 'running', progress = 0, error = NULL
+                UPDATE jobs SET state = 'running', progress = 0, error = NULL, worker_pid = ?
                 WHERE id = (
                     SELECT id FROM jobs WHERE state = 'queued' ORDER BY started LIMIT 1
                 ) RETURNING *
-            """).fetchone()
+            """, (os.getpid(),)).fetchone()
         return self.job_data(row) if row else None
 
     def claim_diarization(self) -> Record | None:
         with self.connection() as conn:
             row = conn.execute("""
                 UPDATE jobs SET diarization_state = 'running', diarization_progress = 0,
-                    diarization_error = NULL
+                    diarization_error = NULL, worker_pid = ?
                 WHERE id = (
                     SELECT id FROM jobs WHERE diarization_state = 'queued'
                     ORDER BY started LIMIT 1
                 ) RETURNING *
-            """).fetchone()
+            """, (os.getpid(),)).fetchone()
         return self.job_data(row) if row else None
 
     def patch_diarization(

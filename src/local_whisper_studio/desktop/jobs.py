@@ -637,7 +637,8 @@ class Jobs:
 
     def _work(self) -> None:
         while True:
-            job = self.store.claim()
+            foreign = self.store.has_foreign_work()
+            job = None if foreign else self.store.claim()
             if job is not None:
                 try:
                     self._process(job)
@@ -654,10 +655,11 @@ class Jobs:
                             "errorType": type(exc).__name__, "model": job["model"],
                         })
                 continue
-            diarization = self.store.claim_diarization()
+            diarization = None if foreign else self.store.claim_diarization()
             if diarization is not None:
                 self._diarize(diarization)
                 continue
+            self.store.recover()
             self.wake.wait(1)
             self.wake.clear()
 
