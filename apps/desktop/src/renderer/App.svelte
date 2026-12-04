@@ -11,6 +11,7 @@
   import Button from './shared/ui/Button.svelte'
   import Modal from './shared/ui/Modal.svelte'
   import { dateLabel, dayKey, shortDate, time, zoneOption } from './shared/dates'
+  import { applyTheme } from './shared/theme'
   import CalendarGrid from './features/calendar/CalendarGrid.svelte'
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
@@ -224,9 +225,7 @@
   }
 
   function theme() {
-    const choice = snapshot.settings.theme ?? 'system'
-    document.documentElement.dataset.theme = choice === 'system'
-      ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice
+    applyTheme(snapshot.settings.theme)
   }
   $effect(theme)
   $effect(() => { document.documentElement.lang = locale })
@@ -752,7 +751,7 @@
           <h1>{section === 'calendar' ? pageTitle || words.calendar : section === 'settings' ? words[settingsSection] : words[section]}</h1>
         </div>
         <div class="row top-actions">
-          <Button label={words.dictation} tone="icon" disabled={!api || recording}
+          <Button label={words.openDictation} tone="icon" disabled={!api || recording}
             onclick={() => { if (api) void act(() => api.dictation('open')) }}><Mic /></Button>
           <Button onclick={addMedia} disabled={!api}><FileAudio /><span>{words.importMedia}</span></Button>
           {@render recordButton()}

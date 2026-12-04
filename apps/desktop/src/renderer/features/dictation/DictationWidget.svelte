@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { ArrowRight, ChevronDown, ChevronUp, Copy, GripHorizontal, Mic, Square, X } from '@lucide/svelte'
-  import type { Desktop, DictationTarget, DictationUpdate } from '../../../shared/contracts'
+  import type { Desktop, DictationSize, DictationTarget, DictationUpdate } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { pcmFrame, pcmRate, streamPcm } from '../../shared/streamPcm'
   import Button from '../../shared/ui/Button.svelte'
@@ -13,7 +13,11 @@
   const liveText = $derived(confirmed + draft)
   const text = $derived(append(note, liveText))
   let target = $state<DictationTarget>()
-  let expanded = $state(false)
+  let size = $state<DictationSize>('button')
+  let hiding = $state(false)
+  let dragging = $state(false)
+  let dragOrigin: { id: number; x: number; y: number } | undefined
+  let dragged = false
   const targetStatus = $derived(target === 'ready' ? words.dictationFieldReady
     : target === 'noField' ? words.dictationNoField : target === 'paused' ? words.dictationPaused
       : target === 'blocked' ? words.dictationBlocked : '')
@@ -34,16 +38,17 @@
   let editor = $state<HTMLTextAreaElement>()
   let transcript = $state<HTMLDivElement>()
   let destroyed = false
+  const hint = $derived(active && !ending && (target === 'paused' || target === 'blocked') ? targetStatus
+    : editing ? words.dictationEditing
+      : capture.kind === 'listening' && target === 'noField' ? words.dictationDraftOnly : status || targetStatus)
+  let finishTimer: ReturnType<typeof setTimeout> | undefined
 
   function append(previous: string, fresh: string) {
     return previous && fresh && !/\s$/.test(previous) ? previous + ' ' + fresh : previous + fresh
   }
 
   $effect(() => {
-    if (text && transcript) {
-      if (expanded) transcript.scrollTop = transcript.scrollHeight
-      else transcript.scrollLeft = transcript.scrollWidth
-    }
+    if (size !== 'button' && text && transcript) transcript.scrollTop = transcript.scrollHeight
   })
 
   function update(value?: DictationUpdate) {
@@ -53,8 +58,23 @@
     target = value.target
   }
 
+  function keepDraft() {
+    clearTimeout(finishTimer)
+    note = append(note, liveText)
+    confirmed = draft = ''
+    capture = { kind: 'idle' }
+    if (target === 'paused' || target === 'blocked') target = undefined
+  }
+
+  function cancelCapture() {
+    if (capture.kind === 'idle') return
+    capture.controller.abort()
+    keepDraft()
+    void api.dictation('cancel').catch(() => {})
+  }
+
   async function start() {
-    if (capture.kind !== 'idle') return
+    if (hiding || capture.kind !== 'idle') return
     const controller = new AbortController()
     capture = { kind: 'loading', controller }
     editing = false
@@ -64,95 +84,157 @@
     level = 0
     problem = ''
     notice = ''
-    let ready = false
+    target = undefined
+    const current = () => !destroyed && capture.kind !== 'idle' && capture.controller === controller
+    const showLoading = setTimeout(() => {
+      if (current() && capture.kind === 'loading' && size === 'button') void resize('medium')
+    }, 400)
     const batch = new Float32Array(8 * pcmFrame)
     let used = 0
     let backlog = 0
-    let failed = false
     let pending = Promise.resolve()
 
+    function fail(error: Error) {
+      if (!current()) return
+      problem = error.message
+      cancelCapture()
+      if (size === 'button') void resize('medium')
+    }
+
     function flush() {
-      if (!used || failed) return
+      if (!used || !current()) return
       const packet = batch.slice(0, used)
       used = 0
       backlog += packet.length
       pending = pending.then(async () => {
-        if (failed || destroyed) return
-        update(await api.dictation('audio', packet))
-      }).catch((error: Error) => {
-        if (!destroyed) problem = error.message
-        failed = true
-        controller.abort()
-      }).finally(() => { backlog -= packet.length })
+        if (!current()) return
+        const value = await api.dictation('audio', packet)
+        if (current()) update(value)
+      }).catch(fail).finally(() => { backlog -= packet.length })
     }
 
     try {
       const started = await api.dictation('start')
-      model = started?.model ?? ''
+      if (!current()) return
+      if (!started?.model) throw new Error(words.pcmInterrupted)
+      model = started.model
       update(started)
-      if (!model || destroyed) return
-      ready = true
-      if (!controller.signal.aborted) {
-        capture = { kind: 'opening', controller }
-        const result = await streamPcm(controller.signal, (frame) => {
-          if (!controller.signal.aborted && capture.kind === 'opening') capture = { kind: 'listening', controller }
-          let peak = 0
-          for (const sample of frame) peak = Math.max(peak, Math.abs(sample))
-          level = peak
-          if (backlog > 4 * pcmRate) {
-            if (!problem) void api.dictation('problem', 'cpuBacklog').catch(() => {})
-            problem = words.dictationBusy
-            stop()
-          }
-          batch.set(frame, used)
-          used += frame.length
-          if (used === batch.length) flush()
-        }, 120)
-        if (result?.interrupted && !problem) {
-          void api.dictation('problem', 'captureInterrupted').catch(() => {})
-          problem = words.pcmInterrupted
+      capture = { kind: 'opening', controller }
+      const result = await streamPcm(controller.signal, (frame) => {
+        if (!current()) return
+        if (capture.kind === 'opening') capture = { kind: 'listening', controller }
+        if (backlog + used + frame.length > pcmRate) {
+          void api.dictation('problem', 'cpuBacklog').catch(() => {})
+          fail(new Error(words.dictationBusy))
+          return
         }
+        let peak = 0
+        for (const sample of frame) peak = Math.max(peak, Math.abs(sample))
+        level = peak
+        batch.set(frame, used)
+        used += frame.length
+        if (used === batch.length) flush()
+      }, 120)
+      if (!current()) return
+      if (result?.interrupted) {
+        void api.dictation('problem', 'captureInterrupted').catch(() => {})
+        problem = words.pcmInterrupted
       }
-      if (destroyed) return
-      if (!ending) capture = { kind: 'stopping', controller }
+      if (!ending) stop()
       flush()
       await pending
-      if (destroyed || failed) return
-      update(await api.dictation('finish'))
-      ready = false
+      if (!current()) return
+      const finished = await api.dictation('finish')
+      if (!current()) return
+      update(finished)
       notice = !liveText ? words.dictationEmpty
         : target === 'paused' || target === 'noField' ? words.dictationDraftSaved : ''
+      const switching = capture.kind === 'switching'
+      keepDraft()
+      if (switching) void start()
     } catch (error) {
-      if (ready && !controller.signal.aborted && !destroyed && !ending) {
+      if (current() && capture.kind === 'opening') {
         void api.dictation('problem', 'microphone').catch(() => {})
       }
-      if (!destroyed) problem = (error as Error).message
+      fail(error as Error)
     } finally {
-      if (ready && !destroyed) await api.dictation('cancel').catch(() => {})
-      if (!destroyed) {
-        const switching = capture.kind === 'switching'
-        note = append(note, liveText)
-        confirmed = draft = ''
-        capture = { kind: 'idle' }
-        if (target === 'paused' || target === 'blocked') target = undefined
-        if (switching) void start()
-      }
+      clearTimeout(showLoading)
     }
   }
 
   function stop(kind: 'stopping' | 'switching' = 'stopping') {
-    if (capture.kind === 'idle' || ending) return
+    if (capture.kind === 'idle') return
+    if (capture.kind !== 'listening') {
+      cancelCapture()
+      return
+    }
     const { controller } = capture
     capture = { kind, controller }
+    void api.dictation('stopDelivery').catch(() => {})
     controller.abort()
+    finishTimer = setTimeout(() => {
+      void api.dictation('problem', 'finishTimeout').catch(() => {})
+      problem = words.dictationBusy
+      cancelCapture()
+      if (kind === 'switching') void start()
+    }, 650)
   }
 
-  function toggle() { if (capture.kind === 'idle') void start(); else stop() }
+  function toggle() {
+    if (hiding) return
+    if (capture.kind === 'idle') void start()
+    else stop()
+  }
 
-  function resize() {
-    if (editing) void edit(false)
-    expanded = !expanded
-    void api.dictation('resize', expanded).catch((error: Error) => { problem = error.message })
+  function endDrag(event?: PointerEvent) {
+    if (!dragOrigin || (event && event.pointerId !== dragOrigin.id)) return
+    dragOrigin = undefined
+    dragging = false
+    void api.dictation('drag', 'stop').catch(() => {})
+  }
+
+  const dragHandlers = {
+    onpointerdown(event: PointerEvent) {
+      if (event.button !== 0 || !event.isPrimary || dragOrigin) return
+      const handle = event.currentTarget as HTMLElement
+      handle.setPointerCapture(event.pointerId)
+      dragOrigin = { id: event.pointerId, x: event.screenX, y: event.screenY }
+      dragged = false
+      void api.dictation('drag', 'start').catch(() => endDrag())
+    },
+    onpointermove(event: PointerEvent) {
+      if (!dragOrigin || event.pointerId !== dragOrigin.id || dragging) return
+      if (Math.hypot(event.screenX - dragOrigin.x, event.screenY - dragOrigin.y) < 4) return
+      dragging = dragged = true
+    },
+    onpointerup: endDrag,
+    onpointercancel: endDrag,
+    onlostpointercapture: endDrag,
+  }
+
+  async function resize(next: DictationSize) {
+    endDrag()
+    if (editing) await edit(false)
+    try {
+      await api.dictation('resize', next)
+      size = next
+    } catch (error) { problem = (error as Error).message }
+  }
+
+  async function hideWidget() {
+    try {
+      await api.dictation('close')
+      editing = false
+      await resize('button')
+    } catch (error) { problem = (error as Error).message }
+    finally { hiding = false }
+  }
+
+  function close() {
+    if (hiding) return
+    hiding = true
+    cancelCapture()
+    void hideWidget()
   }
 
   async function copy() {
@@ -197,48 +279,64 @@
     const timer = setInterval(() => void probe(), 850)
     return () => {
       destroyed = true
+      endDrag()
       if (capture.kind !== 'idle') capture.controller.abort()
+      clearTimeout(finishTimer)
       clearInterval(timer)
       unsubscribe()
     }
   })
 </script>
 
-<main class="widget" class:expanded>
-  <header class="row spread">
-    <div class="row grip" title={words.dictationDrag}>
-      <GripHorizontal size={16} /><strong>{words.dictation}</strong>
+{#snippet microphone()}
+  <button class="microphone" class:active class:problem={Boolean(problem)}
+    type="button" aria-label={active ? words.stopRecording : words.dictation}
+    aria-pressed={active} title={problem || hint || words.dictation}
+    disabled={hiding} {...(size === 'button' ? dragHandlers : {})}
+    onclick={(event) => { if (size !== 'button' || !event.detail || !dragged) toggle() }}>
+    {#if active}<Square />{:else}<Mic />{/if}
+  </button>
+{/snippet}
+
+<main class="widget" data-size={size} class:dragging class:compact={size === 'button'} class:expanded={size === 'large'}>
+  {#if size === 'button'}
+    <div class="row compact-tools">
+      <div class="grip" title={words.dictationDrag} {...dragHandlers}><GripHorizontal size={14} /></div>
+      <Button tone="icon" label={words.dictationExpand} onclick={() => void resize('medium')}><ChevronUp /></Button>
+      <Button tone="icon" label={words.close} onclick={close}><X /></Button>
     </div>
-    <div class="row controls">
-      {#if active}
-        {#if target === 'paused' && !ending}
-          <Button tone="icon" label={words.dictationContinueHere} onclick={() => stop('switching')}><ArrowRight size={14} /></Button>
-        {/if}
-        <Button tone="icon" label={words.stopRecording} disabled={ending} onclick={toggle}><Square size={14} /></Button>
-      {:else}
-        <Button tone="icon" label={words.dictation} onclick={toggle}><Mic size={14} /></Button>
-        {#if text}<Button label={words.dictationCopy} tone="icon" onclick={() => void copy()}><Copy size={16} /></Button>{/if}
-      {/if}
-      <Button tone="icon" label={expanded ? words.dictationCollapse : words.dictationExpand} onclick={resize}>
-        {#if expanded}<ChevronDown size={16} />{:else}<ChevronUp size={16} />{/if}
-      </Button>
-      <Button tone="icon" label={words.close} onclick={() => void api.dictation('close')}><X size={16} /></Button>
-    </div>
-  </header>
-  {#if editing}
-    <textarea bind:this={editor} bind:value={note} aria-label={words.dictationEdit} spellcheck="false"></textarea>
+    {@render microphone()}
   {:else}
-    <div class="transcript" bind:this={transcript} role="log" aria-label={words.dictation}>
-      {text.slice(0, text.length - draft.length)}<span class="draft">{draft}</span>
-    </div>
+    <header class="row spread">
+      <div class="row grip" title={words.dictationDrag} {...dragHandlers}><GripHorizontal /><strong>{words.dictation}</strong></div>
+      <div class="row controls">
+        {#if active && target === 'paused' && !ending}
+          <Button tone="icon" label={words.dictationContinueHere} onclick={() => stop('switching')}><ArrowRight /></Button>
+        {/if}
+        {@render microphone()}
+        {#if size === 'large' && text}
+          <Button tone="icon" label={words.dictationCopy} onclick={() => void copy()}><Copy /></Button>
+        {/if}
+        <Button tone="icon" label={words.dictationCollapse}
+          onclick={() => void resize(size === 'large' ? 'medium' : 'button')}><ChevronDown /></Button>
+        {#if size === 'medium'}
+          <Button tone="icon" label={words.dictationExpand} onclick={() => void resize('large')}><ChevronUp /></Button>
+        {/if}
+        <Button tone="icon" label={words.close} onclick={close}><X /></Button>
+      </div>
+    </header>
+    {#if editing}
+      <textarea bind:this={editor} bind:value={note} aria-label={words.dictationEdit} spellcheck="false"></textarea>
+    {:else}
+      <div class="transcript" bind:this={transcript} role="log" aria-label={words.dictation}>
+        {text.slice(0, text.length - draft.length)}<span class="draft">{draft}</span>
+      </div>
+    {/if}
   {/if}
-  <div class="hint" role="status" title={targetStatus || status}>
-    {#if problem}<span role="alert" title={problem}>{problem}</span>
-    {:else}{active && !ending && (target === 'paused' || target === 'blocked') ? targetStatus
-      : editing ? words.dictationEditing
-        : capture.kind === 'listening' && target === 'noField' ? words.dictationDraftOnly : status || targetStatus}{/if}
+  <div class="hint" class:screen-reader={size === 'button'} role="status" title={problem || hint}>
+    {#if problem}<span role="alert">{problem}</span>{:else}{hint}{/if}
   </div>
-  {#if expanded}
+  {#if size === 'large'}
     <footer class="row spread small muted">
       {#if active}
         <span>{model}</span>
@@ -253,16 +351,30 @@
 </main>
 
 <style>
-  .widget { box-sizing: border-box; height: 100vh; padding: 2px 6px; display: grid; grid-template-rows: 25px minmax(0, 1fr) 13px; gap: 1px; }
-  .grip { -webkit-app-region: drag; flex: 1; align-self: stretch; cursor: move; user-select: none; white-space: nowrap; }
-  .controls { -webkit-app-region: no-drag; gap: 1px; }
-  .controls :global(button) { width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 2px; }
-  .transcript { min-height: 0; min-width: 0; overflow: hidden; white-space: pre; font-size: 12px; }
+  .widget { height: 100vh; padding: 6px 9px; display: grid; grid-template-rows: 28px minmax(0, 1fr) 15px; gap: 4px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; }
+  .grip { flex: 1; align-self: stretch; cursor: grab; touch-action: none; user-select: none; white-space: nowrap; min-width: 16px; }
+  .dragging .grip, .compact.dragging .microphone { cursor: grabbing; }
+  .controls { gap: 1px; }
+  .controls :global(button) { width: 27px; height: 27px; min-width: 27px; min-height: 27px; padding: 3px; }
+  .microphone { display: grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; }
+  .microphone:hover { background: var(--hover); }
+  .microphone.active { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, var(--surface)); }
+  .microphone.problem { color: var(--danger); }
+  .transcript { min-height: 0; min-width: 0; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; }
   .hint { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .draft { color: var(--muted); }
-  .expanded { padding: 10px 12px; grid-template-rows: 30px minmax(0, 1fr) auto auto; gap: 6px; }
+  .expanded { padding: 10px 12px; grid-template-rows: 30px minmax(0, 1fr) minmax(15px, auto) auto; gap: 6px; }
   .expanded .transcript { overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 16px; }
   .expanded .hint { white-space: normal; }
   textarea { min-height: 0; resize: none; padding: 6px; font: inherit; color: inherit; }
   meter { width: 86px; }
+  .compact { position: relative; padding: 0 0 4px; border: 0; background: transparent; place-items: end center; grid-template-rows: 1fr; }
+  .compact .microphone { width: 44px; height: 44px; border-radius: 50%; border-color: var(--line-strong); background: var(--surface); touch-action: none; }
+  .compact .microphone:hover { background: var(--hover); }
+  .compact .microphone.active { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, var(--surface)); }
+  .compact-tools { position: absolute; top: 1px; left: 6px; right: 6px; height: 25px; gap: 1px; padding: 0 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; visibility: hidden; }
+  .compact:hover .compact-tools, .compact:has(:focus-visible) .compact-tools, .compact.dragging .compact-tools { visibility: visible; }
+  .compact-tools .grip { display: grid; place-items: center; }
+  .compact-tools :global(button) { width: 23px; min-width: 23px; height: 23px; min-height: 23px; }
+  .screen-reader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

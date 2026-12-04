@@ -3,11 +3,14 @@ from __future__ import annotations
 import base64
 import json
 import sys
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
+from queue import Queue
+from threading import Event, Thread
 from typing import TYPE_CHECKING
 
-from .dictation_input import DictationInput, windows_input
+from .dictation_input import DictationInput, StreamingDelivery, windows_input
 from .dictation_models import DICTATION_MODELS, DictationModel
 
 if TYPE_CHECKING:
@@ -191,20 +194,79 @@ class Utterances:
         return self.confirmed
 
 
+def dictation_requests() -> Iterator[tuple[dict, Event]]:
+    queued: Queue[tuple[dict, Event] | None] = Queue()
+
+    def read() -> None:
+        cancelled = Event()
+        for line in sys.stdin:
+            try:
+                request = json.loads(line)
+            except ValueError:
+                request = {}
+            if not isinstance(request, dict):
+                request = {}
+            method = request.get("method")
+            # Signal cancellation while the main thread is still decoding or checking focus.
+            if method == "pin":
+                cancelled.set()
+                cancelled = Event()
+            elif method in {"stopDelivery", "cancel"}:
+                cancelled.set()
+            queued.put((request, cancelled))
+        cancelled.set()
+        queued.put(None)
+
+    Thread(target=read, daemon=True).start()
+    while (item := queued.get()) is not None:
+        yield item
+
+
 def serve(models_dir: Path) -> None:
     import numpy as np
 
     backend = windows_input()
+    initialize_input = None
+    if backend is not None:
+        from uiautomation import InitializeUIAutomationInCurrentThread
+
+        initialize_input = InitializeUIAutomationInCurrentThread
+    input_executor = ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="dictation-input", initializer=initialize_input
+    )
     model_id = ""
     loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictation-model")
     loading: Future[CpuModel] | None = None
     stream: Utterances | None = None
-    insertion: DictationInput | None = None
+    delivery: StreamingDelivery | None = None
     previous_target = None
-    for line in sys.stdin:
-        request: dict = {}
+
+    def pin(
+        cancelled: Event, draft_only: bool = False, timeout: float = 1.25
+    ) -> StreamingDelivery:
+        native = backend.native_focus() if backend is not None and not draft_only else None
+        fallback = DictationInput(backend, pin=False, cancelled=cancelled.is_set)
+        if native is None or backend is None:
+            return StreamingDelivery(fallback, input_executor)
+
+        def capture() -> DictationInput:
+            if cancelled.is_set() or backend.native_focus() != native:
+                return fallback
+            insertion = DictationInput(
+                backend, previous_target=previous_target, cancelled=cancelled.is_set
+            )
+            return insertion if backend.native_focus() == native else fallback
+
+        future = input_executor.submit(capture)
         try:
-            request = json.loads(line)
+            insertion = future.result(timeout=timeout)
+        except TimeoutError:
+            future.cancel()
+            insertion = fallback
+        return StreamingDelivery(insertion, input_executor)
+
+    for request, cancelled in dictation_requests():
+        try:
             method, args = request["method"], request.get("args", {})
             result = None
             if method in {"start", "warm"}:
@@ -212,7 +274,7 @@ def serve(models_dir: Path) -> None:
                 if name not in DICTATION_MODELS:
                     raise ValueError("Choose a dictation model from the catalog.")
                 if method == "start":
-                    insertion = insertion or DictationInput(backend)
+                    delivery = delivery or pin(cancelled)
                 if loading is None or name != model_id or (loading.done() and loading.exception()):
                     if loading is not None:
                         loading.cancel()
@@ -220,27 +282,27 @@ def serve(models_dir: Path) -> None:
                     model_id = name
                 if method == "start":
                     stream = Utterances(loading.result())
-                    result = insertion.update("")
+                    result = {"confirmed": "", "draft": "", "target": delivery.status}
             elif method == "pin":
-                insertion = DictationInput(
-                    backend, pin=args.get("draftOnly") is not True, previous_target=previous_target
-                )
+                delivery = pin(cancelled, args.get("draftOnly") is True)
             elif method == "target":
-                result = DictationInput(backend).update("")
-            elif method == "audio" and stream is not None and insertion is not None:
+                result = {"confirmed": "", "draft": "", "target": pin(Event(), timeout=0.25).status}
+            elif method == "audio" and stream is not None and delivery is not None:
                 pcm = np.frombuffer(base64.b64decode(args["pcm"], validate=True), dtype="<f4")
                 if not 0 < len(pcm) <= 8192 or not np.isfinite(pcm).all():
                     raise ValueError("Invalid dictation audio packet.")
                 text, stable = stream.feed(pcm)
-                result = insertion.update(text, stable=stable)
-            elif method == "finish" and stream is not None and insertion is not None:
-                result = insertion.update(stream.finish(), final=True)
+                result = delivery.update(text, stable=stable)
+            elif method == "finish" and stream is not None and delivery is not None:
+                result = delivery.update(stream.finish(), final=True)
                 stream = None
+            elif method == "stopDelivery":
+                pass  # Already signalled by the reader, independently of the decoder.
             elif method == "cancel":
-                if insertion is not None and insertion.written:
-                    previous_target = insertion.target
+                if delivery is not None and delivery.insertion.written:
+                    previous_target = delivery.insertion.target
                 stream = None
-                insertion = None
+                delivery = None
             elif method == "unload" and stream is None:
                 if loading is not None:
                     loading.cancel()
@@ -251,8 +313,9 @@ def serve(models_dir: Path) -> None:
                 method in {"start", "audio", "finish"}
                 and args.get("trace") is True
                 and result is not None
-                and insertion is not None
+                and delivery is not None
             ):
+                insertion = delivery.insertion
                 foreground = backend.user32.GetForegroundWindow() if backend else None
                 original = insertion.target.window if insertion.target else None
                 foreground_app = backend.window_app(foreground) if backend else None
@@ -265,11 +328,12 @@ def serve(models_dir: Path) -> None:
                     ),
                 }
             if method == "finish":
-                if insertion is not None and insertion.written:
-                    previous_target = insertion.target
-                insertion = None
+                if delivery is not None and delivery.insertion.written:
+                    previous_target = delivery.insertion.target
+                delivery = None
             reply = {"id": request["id"], "result": result}
         except Exception as exc:
             reply = {"id": request.get("id"), "error": str(exc)}
         print(json.dumps(reply, ensure_ascii=False), flush=True)
     loader.shutdown(wait=False, cancel_futures=True)
+    input_executor.shutdown(wait=False, cancel_futures=True)

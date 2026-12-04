@@ -4,7 +4,7 @@ import {
   app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, screen,
   safeStorage, session, shell, Tray,
 } from 'electron'
-import type { DictationCommand, FileKind, MeetingSummary, Snapshot, StudioEvent } from '../shared/contracts'
+import type { DictationCommand, DictationSize, FileKind, MeetingSummary, Snapshot, StudioEvent } from '../shared/contracts'
 import { args, command, data, Engine } from './engine'
 import { Diagnostics, persistentEvent, safeError } from './diagnostics'
 import { DictationTrace, type TracedDictationUpdate } from './dictationTrace'
@@ -17,24 +17,25 @@ import { launchMedia, mediaExtensions } from './mediaLaunch'
 import { SummaryCommands } from './summaries'
 
 let main: BrowserWindow | undefined
-let panel: BrowserWindow | undefined
 let dictation: BrowserWindow | undefined
 let dictationPosition: { x: number; y: number } | undefined
+let dictationSize: DictationSize = 'button'
+let finishDictationDrag: ((apply: boolean) => void) | undefined
 let dictationSession: symbol | undefined
+let dictationStart: ReturnType<typeof startDictation> | undefined
 let warmedDictationModel: string | undefined
-let dictationIdle: ReturnType<typeof setTimeout> | undefined
 let tray: Tray | undefined
 let quitting = false
+let closing = false
 let snapshot: Snapshot | undefined
 let trayState = ''
 let refreshing = false
-let recordingCommand = false
-let quitAfterRecording = false
+let recordingCommand: ReturnType<typeof recordingStatus> | undefined
 let pcmProbe: 'permission' | 'active' | undefined
 let closeMcp: (() => void) | undefined
 const capture = new NativeCapture()
 const deferred: StudioEvent[] = []
-const dictationEngine = new Engine(() => {}, () => {}, '--dictation-worker')
+const dictationEngine = new Engine(() => {}, () => { warmedDictationModel = undefined }, '--dictation-worker')
 
 const methods = new Set([
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
@@ -43,13 +44,17 @@ const methods = new Set([
   'meetingFile', 'attachMeetingFile', 'suggestMeetingFiles', 'setOAuthClient', 'setEventTags', 'setRecordingTags', 'renameRecordingTag',
   'recordMetadata', 'recordingStatus', 'inspectMediaBatch', 'submitTranscriptionBatch', 'batchStatus', 'tasks', 'locateSource', 'linkMeeting', 'rediarize', 'summarySettings', 'saveSummaryPrompt', 'saveSummaryAgent', 'summaryDefault', 'removeSummaryItem',
   'summarize', 'openSummary', 'summaryMarkdown', 'promptHistory', 'openPromptDirectory', 'downloadPrompt',
+  'dictationTrace',
 ])
 const icon = join(app.getAppPath(), 'resources', 'icon.png')
 const liveIcon = join(app.getAppPath(), 'resources', 'icon-recording.png')
 const diagnostics = new Diagnostics(join(data, 'logs'))
 const dictationTrace = new DictationTrace(join(data, 'logs'))
-const dictationCompact = { width: 212, height: 61 }
-const dictationExpanded = { width: 420, height: 236 }
+const dictationSizes = {
+  button: { width: 86, height: 76 },
+  medium: { width: 280, height: 101 },
+  large: { width: 420, height: 236 },
+} satisfies Record<DictationSize, { width: number; height: number }>
 const jobId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
   ? value : undefined
 const engine = new Engine((event) => {
@@ -66,12 +71,12 @@ const engine = new Engine((event) => {
   if (event.event === 'transcribed' && event.data.summarize === true && typeof event.data.id === 'string') {
     void summaries.auto(event.data.id).catch(() => {})
   }
-  if (!dictationSession && ['recorded', 'transcribed', 'jobFailed'].includes(event.event)) {
+  if (!closing && !dictationSession && main?.isVisible()
+    && ['recorded', 'transcribed', 'jobFailed'].includes(event.event)) {
     showMain()
   }
   if (main?.webContents.isLoading()) deferred.push(event)
   else main?.webContents.send('studio:event', event)
-  panel?.webContents.send('studio:event', event)
 }, (reason) => {
   if (!quitting) diagnostics.write('system', 'engine.disconnected', { errorType: reason.name }, 'error')
 })
@@ -99,6 +104,23 @@ async function runCommand(method: string, fields: Record<string, unknown> = {}) 
   switch (method) {
     case 'snapshot': return currentSnapshot()
     case 'liveSnapshot': return currentSnapshot(true)
+    case 'preferences': {
+      const result = await engine.call(method, fields)
+      const values = fields.values as Partial<Snapshot['settings']> | undefined
+      if (snapshot && values) {
+        if (values.theme) snapshot.settings.theme = values.theme
+        if (typeof values.dictation_widget === 'boolean') snapshot.settings.dictation_widget = values.dictation_widget
+      }
+      if (values?.theme) {
+        dictation?.webContents.send('studio:event', { event: 'themeChanged', data: { theme: values.theme } })
+      }
+      if (values?.dictation_widget) showDictation(false)
+      return result
+    }
+    case 'dictationTrace':
+      if (typeof fields.enabled !== 'boolean') throw new Error('Invalid dictation diagnostics setting.')
+      dictationTrace.setEnabled(fields.enabled)
+      return dictationTrace.enabled
     case 'recordStart': return record(true, fields)
     case 'recordStop': return record(false)
     case 'recordMetadata': return updateRecordingMetadata(fields)
@@ -153,6 +175,7 @@ async function userCommand(method: string, parameters?: Record<string, unknown>)
 
 async function currentSnapshot(light = false) {
   const result = await engine.call<Snapshot>(light ? 'liveSnapshot' : 'snapshot')
+  result.dictation_trace = dictationTrace.enabled
   const own = capture.active?.started
   const obsMeta = (result.obs as { capture_id?: string; metadata?: Record<string, unknown> })
   result.recording = {
@@ -193,66 +216,70 @@ async function recordingStatus(id = '') {
 }
 
 async function record(start: boolean, fields: Record<string, unknown> = {}) {
+  if (start && closing) throw new Error('Studio Meeting is closing.')
   if (start && (pcmProbe || dictationSession)) throw new Error('Stop dictation or the microphone test before recording.')
   if (recordingCommand) return recordingStatus()
-  recordingCommand = true
+  recordingCommand = changeRecording(start, fields)
   try {
-    if (!start && capture.active) {
-      const outcome = await capture.stop()
-      if (outcome?.id) await engine.call('nativeFinished', { id: outcome.id })
-      if (outcome?.problem) throw outcome.problem
-      return recordingStatus(outcome?.id ?? '')
-    }
-    const fresh = await currentSnapshot()
-    const metadata = cleanMetadata(fields)
-    if (start && fresh.recording?.active) {
-      if (Object.keys(metadata).length) await updateRecordingMetadata(metadata)
-      return recordingStatus()
-    }
-    if (start && fresh.recording?.backend === 'native') {
-      showMain()
-      if (!main) throw new Error('Open the main window to start recording.')
-      const mode = fresh.settings.capture_mode ?? 'screen'
-      await capture.start(main.webContents, fresh.paths.recordings, mode,
-                          mode === 'screen' && process.platform === 'win32', metadata)
-    } else if (!start && fresh.obs.recording) {
-      await engine.call('obsStop')
-    } else if (start) {
-      await engine.call('obsStart', { metadata })
-    }
-    const status = await recordingStatus()
-    if (start && status.active) {
-      const event = { event: 'recordingStarted', data: { id: status.id } }
-      if (main?.webContents.isLoading()) deferred.push(event)
-      else main?.webContents.send('studio:event', event)
-      panel?.webContents.send('studio:event', event)
-    }
-    return status
+    return await recordingCommand
   } finally {
-    recordingCommand = false
+    recordingCommand = undefined
     void refreshTray()
   }
+}
+
+async function changeRecording(start: boolean, fields: Record<string, unknown>) {
+  if (!start && capture.active) {
+    const outcome = await capture.stop()
+    if (outcome?.id) await engine.call('nativeFinished', { id: outcome.id })
+    if (outcome?.problem) throw outcome.problem
+    return recordingStatus(outcome?.id ?? '')
+  }
+  const fresh = await currentSnapshot()
+  const metadata = cleanMetadata(fields)
+  if (start && fresh.recording?.active) {
+    if (Object.keys(metadata).length) await updateRecordingMetadata(metadata)
+    return recordingStatus()
+  }
+  if (start && fresh.recording?.backend === 'native') {
+    if (!main) showMain()
+    if (!main) throw new Error('Open the main window to start recording.')
+    const mode = fresh.settings.capture_mode ?? 'screen'
+    await capture.start(main.webContents, fresh.paths.recordings, mode,
+                        mode === 'screen' && process.platform === 'win32', metadata)
+  } else if (!start && fresh.obs.recording) {
+    await engine.call('obsStop')
+  } else if (start) {
+    await engine.call('obsStart', { metadata })
+  }
+  const status = await recordingStatus()
+  if (start && status.active) {
+    const event = { event: 'recordingStarted', data: { id: status.id } }
+    if (main?.webContents.isLoading()) deferred.push(event)
+    else main?.webContents.send('studio:event', event)
+  }
+  return status
 }
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'studio-media', privileges: { standard: true, secure: true, stream: true } },
 ])
 
-function createWindow(view = 'workspace', start = false) {
+function createWindow(view: 'workspace' | 'dictation' = 'workspace', start = false) {
   const voice = view === 'dictation'
-  const compact = view !== 'workspace'
   const window = new BrowserWindow({
-    width: voice ? dictationCompact.width : compact ? 312 : 1380,
-    height: voice ? dictationCompact.height : compact ? 193 : 875,
-    minWidth: voice ? dictationCompact.width : compact ? 312 : 820,
-    minHeight: voice ? dictationCompact.height : compact ? 193 : 565,
-    frame: !compact,
-    alwaysOnTop: compact,
+    width: voice ? dictationSizes.button.width : 1380,
+    height: voice ? dictationSizes.button.height : 875,
+    minWidth: voice ? dictationSizes.button.width : 820,
+    minHeight: voice ? dictationSizes.button.height : 565,
+    frame: !voice,
+    alwaysOnTop: voice,
     focusable: !voice,
-    resizable: !compact,
-    skipTaskbar: compact,
+    resizable: !voice,
+    skipTaskbar: voice,
     autoHideMenuBar: true,
-    backgroundColor: '#eff1f4',
+    transparent: voice,
+    backgroundColor: voice ? '#00000000' : '#eff1f4',
     show: false,
     icon,
     webPreferences: {
@@ -260,7 +287,7 @@ function createWindow(view = 'workspace', start = false) {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      backgroundThrottling: compact,
+      backgroundThrottling: false,
     },
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -269,7 +296,7 @@ function createWindow(view = 'workspace', start = false) {
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   const locale = snapshot?.settings.locale ?? 'en'
-  const query = { view, locale, start: start ? 'yes' : 'no' }
+  const query = { view, locale, theme: snapshot?.settings.theme ?? 'system', start: start ? 'yes' : 'no' }
   if (process.env.ELECTRON_RENDERER_URL) {
     const url = new URL(process.env.ELECTRON_RENDERER_URL)
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
@@ -280,21 +307,13 @@ function createWindow(view = 'workspace', start = false) {
   return window
 }
 
-function reclaimDictationModel() {
-  clearTimeout(dictationIdle)
-  dictationIdle = setTimeout(() => {
-    if (!dictationSession && !quitting) void dictationEngine.call('unload').catch(() => {})
-  }, 5 * 60_000)
-  dictationIdle.unref()
-}
-
 function settleDictationSession(token: symbol, event: 'session.finish' | 'session.cancel') {
   if (dictationSession !== token) return
   dictationTrace.end(token, event)
   dictationSession = undefined
+  dictationStart = undefined
   if (quitting) return
   if (event === 'session.cancel') void dictationEngine.call('cancel').catch(() => {})
-  reclaimDictationModel()
 }
 
 function closeDictationSession() {
@@ -307,8 +326,19 @@ function selectedDictationModel(state: Snapshot) {
   return chosen ? models.find((item) => item.id === chosen) : models.find((item) => item.ready)
 }
 
+function warmDictationModel(state: Snapshot) {
+  const model = selectedDictationModel(state)
+  if (dictationSession || !model?.ready || model.downloading || model.id === warmedDictationModel) return
+  warmedDictationModel = model.id
+  void dictationEngine.call('warm', { model: model.id }).catch(() => {
+    if (warmedDictationModel === model.id) warmedDictationModel = undefined
+  })
+}
+
 function toggleDictation() {
+  if (closing) return
   if (dictation) {
+    showDictation(false)
     if (!dictation.webContents.isLoading()) {
       dictation.webContents.send('studio:event', { event: 'dictationToggle', data: {} })
     }
@@ -317,55 +347,106 @@ function toggleDictation() {
   showDictation(true)
 }
 
+function stopDictationDrag(apply = false) {
+  finishDictationDrag?.(apply)
+  finishDictationDrag = undefined
+}
+
+function startDictationDrag() {
+  const widget = dictation
+  if (!widget?.isVisible() || finishDictationDrag) return
+  const origin = screen.getCursorScreenPoint()
+  const [x, y] = widget.getPosition()
+  const { width, height } = dictationSizes[dictationSize]
+  let previous = origin
+  let moving = false
+  const move = () => {
+    const point = screen.getCursorScreenPoint()
+    if (point.x === previous.x && point.y === previous.y) return
+    const dx = point.x - origin.x
+    const dy = point.y - origin.y
+    if (!moving && Math.hypot(dx, dy) < 4) return
+    moving = true
+    // Keep the original size so Windows' fractional DPI rounding cannot accumulate.
+    widget.setBounds({ x: x + dx, y: y + dy, width, height })
+    previous = point
+  }
+  const timer = setInterval(move, 16).unref()
+  finishDictationDrag = (apply) => {
+    clearInterval(timer)
+    if (apply) move()
+  }
+}
+
 function showDictation(start: boolean) {
-  if (dictation) return
+  if (closing) return
+  if (dictation) {
+    if (!dictation.isVisible() && !dictation.webContents.isLoading()) dictation.showInactive()
+    return
+  }
   const widget = createWindow('dictation', start)
   dictation = widget
+  dictationSize = 'button'
   const { workArea } = screen.getDisplayNearestPoint(dictationPosition ?? screen.getCursorScreenPoint())
-  const [width, height] = widget.getSize()
+  const { width, height } = dictationSizes[dictationSize]
   const x = dictationPosition?.x ?? workArea.x + Math.round((workArea.width - width) / 2)
   const y = dictationPosition?.y ?? workArea.y + workArea.height - height - 30
-  widget.setPosition(Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
-                     Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)))
+  widget.setBounds({ width, height,
+    x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
+    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)),
+  })
   widget.once('ready-to-show', () => widget.showInactive())
+  widget.webContents.once('did-finish-load', () => {
+    widget.webContents.send('studio:event', {
+      event: 'themeChanged', data: { theme: snapshot?.settings.theme ?? 'system' },
+    })
+  })
   widget.on('close', () => {
+    stopDictationDrag()
     const [x, y] = widget.getPosition()
     dictationPosition = { x, y }
   })
+  widget.on('hide', () => stopDictationDrag())
   widget.on('closed', () => { dictation = undefined; closeDictationSession() })
   widget.webContents.on('render-process-gone', () => widget.close())
 }
 
-async function setDictationButton(show: boolean) {
-  await engine.call('preferences', { values: { dictation_widget: show } })
-  if (snapshot) snapshot.settings.dictation_widget = show
-  if (show) showDictation(false)
-  else dictation?.close()
-  void refreshTray()
-}
-
-async function startDictation() {
-  if (pcmProbe || capture.active || recordingCommand || dictationSession) {
+function armDictation() {
+  if (closing || pcmProbe || capture.active || recordingCommand || dictationSession) {
+    diagnostics.write('system', 'dictation.start.blocked', { reason: 'captureBusy' })
     throw new Error('Stop the current recording or microphone test first.')
   }
   const token = Symbol('dictation')
-  clearTimeout(dictationIdle)
   dictationSession = token
   dictationTrace.start(token)
+  diagnostics.write('system', 'dictation.armed')
+  return token
+}
+
+async function startDictation(token: symbol) {
+  let phase = 'target'
   try {
-    const draftOnly = dictation?.isFocused() ?? false
+    const draftOnly = !!(dictation?.isFocusable() && dictation.isFocused())
     dictation?.setFocusable(false)
     if (draftOnly) dictation?.blur()
+    dictationTrace.event(token, 'field.pin', { draftOnly })
     await dictationEngine.call('pin', { draftOnly })
+    if (dictationSession !== token) return
+    phase = 'catalog'
     const fresh = await currentSnapshot(true)
     const model = selectedDictationModel(fresh)
     if (!model?.ready || model.downloading) throw new Error('Download and select a dictation model in Models.')
     if (dictationSession !== token) return
     warmedDictationModel = model.id
+    phase = 'model'
     dictationTrace.event(token, 'model.start', { model: model.id })
     const update = await tracedDictationCall(token, 'start', { model: model.id })
-    return dictationSession === token ? { ...update, model: model.label ?? model.id } : undefined
+    if (dictationSession !== token) return
+    diagnostics.write('system', 'dictation.ready', { model: model.id, target: update.target })
+    return { ...update, model: model.label ?? model.id }
   } catch (error) {
+    if (dictationSession !== token) return
+    diagnostics.write('system', 'dictation.start.failed', { phase }, 'error')
     dictationTrace.event(token, 'start.error', { message: safeError(String(error)) })
     settleDictationSession(token, 'session.cancel')
     throw error
@@ -387,7 +468,14 @@ async function tracedDictationCall(token: symbol, phase: 'start' | 'audio' | 'fi
 
 async function dictationCommand(action: DictationCommand, value: unknown) {
   switch (action) {
-    case 'start': return startDictation()
+    case 'drag':
+      if (value === 'start') startDictationDrag()
+      else if (value === 'stop') stopDictationDrag(true)
+      return
+    case 'start': return dictationStart ??= startDictation(armDictation())
+    case 'stopDelivery':
+      if (dictationSession) await dictationEngine.call('stopDelivery')
+      return
     case 'audio': {
       if (!dictationSession || !ArrayBuffer.isView(value) || Object.prototype.toString.call(value) !== '[object Float32Array]'
           || !value.byteLength || value.byteLength > 8192 * 4) throw new Error('Invalid dictation audio packet.')
@@ -410,15 +498,18 @@ async function dictationCommand(action: DictationCommand, value: unknown) {
     }
     case 'target': return dictationEngine.call<TracedDictationUpdate>('target')
     case 'problem':
-      if (dictationSession && (value === 'microphone' || value === 'captureInterrupted' || value === 'cpuBacklog')) {
+      if (dictationSession && (value === 'microphone' || value === 'captureInterrupted'
+        || value === 'cpuBacklog' || value === 'finishTimeout')) {
+        diagnostics.write('system', 'dictation.capture.problem', { reason: value }, 'error')
         dictationTrace.event(dictationSession, 'capture.problem', { reason: value })
       }
       return
     case 'resize': {
-      if (!dictation || typeof value !== 'boolean') return
+      if (!dictation || (value !== 'button' && value !== 'medium' && value !== 'large')) return
+      dictationSize = value
       const [x, y] = dictation.getPosition()
       const { workArea } = screen.getDisplayNearestPoint({ x, y })
-      const { width, height } = value ? dictationExpanded : dictationCompact
+      const { width, height } = dictationSizes[value]
       dictation.setBounds({ width, height,
         x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - width)),
         y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - height)),
@@ -447,15 +538,15 @@ async function dictationCommand(action: DictationCommand, value: unknown) {
       return
     }
     case 'close':
-      if (snapshot?.settings.dictation_widget) await setDictationButton(false)
-      else dictation?.close()
+      closeDictationSession()
+      dictation?.setFocusable(false)
+      dictation?.hide()
       return
     default: throw new Error('Unknown dictation command.')
   }
 }
 
 function showMain() {
-  panel?.hide()
   if (!main) {
     main = createWindow()
     main.once('ready-to-show', () => main?.show())
@@ -473,40 +564,15 @@ function showMain() {
   }
 }
 
-function togglePanel() {
-  diagnostics.write('ui', 'tray.toggle')
-  if (panel?.isVisible()) { panel.hide(); return }
-  if (!panel) {
-    panel = createWindow('tray')
-    panel.on('blur', () => panel?.hide())
-  }
-  if (!panel) return
-  const anchor = tray?.getBounds()
-  const display = anchor?.width ? screen.getDisplayMatching(anchor) : screen.getPrimaryDisplay()
-  const work = display.workArea
-  const x = Math.max(work.x, Math.min((anchor?.x ?? work.x + work.width) - 156,
-                                     work.x + work.width - 320))
-  const y = anchor?.y && anchor.y < work.y + work.height / 2
-    ? Math.max(work.y + 6, anchor.y + 24) : work.y + work.height - 201
-  panel.setPosition(Math.round(x), Math.round(y))
-  panel.show()
-}
-
 async function refreshTray() {
   if (refreshing || quitting) return
   refreshing = true
   try {
     snapshot = await currentSnapshot(true)
+    warmDictationModel(snapshot)
     if (snapshot.settings.dictation_widget && !dictation) showDictation(false)
-    const model = selectedDictationModel(snapshot)
-    if (snapshot.settings.dictation_widget && model?.ready && !model.downloading
-      && !dictationSession && model.id !== warmedDictationModel) {
-      warmedDictationModel = model.id
-      void dictationEngine.call('warm', { model: model.id }).catch(() => {})
-      reclaimDictationModel()
-    }
     const recording = Boolean(snapshot.recording?.active)
-    const next = `${snapshot.obs.connected}/${recording}/${snapshot.settings.locale}/${snapshot.recording?.backend}/${snapshot.settings.dictation_widget}/${dictationTrace.enabled}`
+    const next = `${snapshot.obs.connected}/${recording}/${snapshot.settings.locale}/${snapshot.recording?.backend}`
     if (next === trayState) return
     trayState = next
     diagnostics.write('system', 'obs.state', { connected: snapshot.obs.connected, recording })
@@ -523,18 +589,30 @@ async function refreshTray() {
             main?.webContents.send('studio:event', { event: 'failure', data: { message: error.message } })
           })
       } },
-      { label: words.dictation, click: toggleDictation },
-      { label: words.dictationButton, type: 'checkbox', checked: snapshot.settings.dictation_widget ?? false,
-        click: (item) => { void setDictationButton(item.checked).catch(() => { trayState = ''; void refreshTray() }) } },
-      { label: words.dictationTrace, type: 'checkbox', checked: dictationTrace.enabled,
-        click: (item) => { dictationTrace.setEnabled(item.checked); trayState = ''; void refreshTray() } },
-      { label: words.openStudio, click: () => { diagnostics.write('ui', 'tray.open'); showMain() } },
-      { type: 'separator' },
+      { label: words.openDictation, click: () => showDictation(false) },
       { label: words.quit, click: () => { diagnostics.write('ui', 'tray.quit'); app.quit() } },
     ]))
   } catch {
     // The workspace reports launch errors and retries on its next refresh.
   } finally { refreshing = false }
+}
+
+async function finishBeforeQuit() {
+  if (closing) return
+  closing = true
+  try {
+    const openRecording = await recordingCommand?.catch(() => undefined) ?? snapshot?.recording
+    if (capture.active || (openRecording?.active && openRecording.id)) {
+      await record(false)
+    }
+    quitting = true
+    app.quit()
+  } catch (error) {
+    closing = false
+    showMain()
+    const message = error instanceof Error ? error.message : String(error)
+    main?.webContents.send('studio:event', { event: 'failure', data: { message } })
+  }
 }
 
 function stopCapture() {
@@ -544,7 +622,7 @@ function stopCapture() {
 }
 
 function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
-  if (event.sender !== main?.webContents && event.sender !== panel?.webContents) {
+  if (event.sender !== main?.webContents) {
     throw new Error('Unknown studio-mtng window')
   }
 }
@@ -578,21 +656,11 @@ else {
   })
   app.on('activate', showMain)
   app.on('before-quit', (event) => {
-    if (capture.active || recordingCommand) {
+    if (!quitting) {
       event.preventDefault()
-      if (!quitAfterRecording) {
-        quitAfterRecording = true
-        const finish = setInterval(() => {
-          if (recordingCommand) return
-          clearInterval(finish)
-          if (capture.active) void record(false).catch(() => undefined).finally(() => app.quit())
-          else app.quit()
-        }, 100)
-      }
+      void finishBeforeQuit()
       return
     }
-    quitting = true
-    clearTimeout(dictationIdle)
     dictationTrace.setEnabled(false)
     closeMcp?.()
     globalShortcut.unregisterAll()
@@ -610,7 +678,7 @@ else {
       const voice = microphone && dictationSession && contents === dictation?.webContents
       if (probe) pcmProbe = 'active'
       const clipboardWrite = permission === 'clipboard-sanitized-write'
-        && (contents === main?.webContents || contents === panel?.webContents)
+        && contents === main?.webContents
       callback(Boolean(voice || probe || clipboardWrite || (recording && (permission === 'display-capture'
         || (permission === 'media' && 'mediaTypes' in details
           && details.mediaTypes?.every((type) => type === 'audio'))))))
@@ -648,14 +716,14 @@ else {
       if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid dictation window.')
       if (action === 'open') {
         trusted(event)
-        toggleDictation()
+        showDictation(false)
         return
       }
       if (event.sender !== dictation?.webContents) throw new Error('Invalid dictation window.')
       return dictationCommand(action, value)
     })
     ipcMain.on('studio:ui-log', (event, action: unknown, control: unknown) => {
-      if (event.sender !== main?.webContents && event.sender !== panel?.webContents) return
+      if (event.sender !== main?.webContents) return
       if (typeof action === 'string' && ['click', 'change', 'submit', 'cancel'].includes(action)
         && typeof control === 'string' && /^[a-zA-Z0-9_.:-]{1,140}$/.test(control)) {
         diagnostics.write('ui', action, { control })
@@ -752,7 +820,7 @@ else {
       return new Response(null, { status: 404 })
     })
     tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 18, height: 18 }))
-    tray.on('click', togglePanel)
+    tray.on('click', showMain)
     tray.setToolTip('studio-mtng')
     showMain()
     if (initialMedia) queueFromLaunch(initialMedia)

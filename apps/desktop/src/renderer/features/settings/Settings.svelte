@@ -126,6 +126,10 @@
           <option value="dark">{words.dark}</option>
         </select>
       </label>
+      <label class="check"><input type="checkbox" checked={snapshot.settings.dictation_widget ?? false}
+        onchange={(event) => preferences({ dictation_widget: event.currentTarget.checked })} />
+        {words.dictationButton}
+      </label>
     </div>
   </section>
   {/if}
@@ -414,6 +418,12 @@
     }, words.copied)}><Copy />{words.copyConfig}</Button></div>
   </section>
   <section><Diagnostics {api} {words} {notice} /></section>
+  <section>
+    <label class="check"><input type="checkbox" checked={snapshot.dictation_trace ?? false} disabled={busy}
+      onchange={(event) => void action(() => api.call('dictationTrace', { enabled: event.currentTarget.checked }))} />
+      {words.dictationTrace}
+    </label>
+  </section>
   {/if}
 </div>
 

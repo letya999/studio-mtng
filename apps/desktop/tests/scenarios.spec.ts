@@ -23,9 +23,58 @@ test('leaving Recording settings stops the PCM microphone test', async ({ page }
   await expect(page.getByRole('button', { name: words.listen, exact: true })).toBeHidden()
 })
 
+test('stop cancels dictation during cold startup without opening the microphone later', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => {
+    window.testHarness.holdDictationModel()
+    return window.testHarness.render('DictationWidget')
+  })
+  await expect(page.getByRole('status')).toHaveText(words.dictationLoading)
+  const stop = page.getByRole('button', { name: words.stopRecording, exact: true })
+  await stop.click()
+  await expect(page.getByRole('button', { name: words.dictation, exact: true })).toBeEnabled()
+  await page.evaluate(() => window.testHarness.releaseDictationModel())
+  expect(await page.evaluate(() => window.testHarness.calls.map(({ name }) => name)
+    .filter((name) => ['dictation.start', 'dictation.cancel', 'dictation.finish', 'pcmMicrophoneOpened'].includes(name))))
+    .toEqual(['dictation.start', 'dictation.cancel'])
+})
+
+test('dragging the floating microphone leaves dictation running and the controls visible', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => window.testHarness.render('DictationWidget'))
+  const widget = page.getByRole('main')
+  const stop = page.getByRole('button', { name: words.stopRecording, exact: true })
+  const expand = page.getByRole('button', { name: words.dictationExpand })
+  await stop.hover()
+  const bounds = (await stop.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width / 2 + 10, bounds.y + bounds.height / 2)
+  await expect(widget).toHaveClass(/dragging/)
+  await expect(expand).toBeVisible()
+  await page.mouse.up()
+  await expect(widget).not.toHaveClass(/dragging/)
+  await expect(stop).toHaveAttribute('aria-pressed', 'true')
+
+  await expand.click()
+  const grip = page.getByTitle(words.dictationDrag)
+  await grip.hover()
+  const header = (await grip.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(header.x + header.width / 2 + 10, header.y + header.height / 2)
+  await expect(widget).toHaveClass(/dragging/)
+  await page.mouse.up()
+  await stop.click()
+  await expect(page.getByRole('button', { name: words.dictation, exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.flatMap(({ name, fields }) =>
+    name === 'dictation.drag' ? [fields?.value] : name === 'dictation.stopDelivery' ? [name] : [],
+  ))).toEqual(['start', 'stop', 'start', 'stop', 'dictation.stopDelivery'])
+})
+
 test('continue here closes the old dictation and appends the new session to the draft', async ({ page }) => {
   await page.goto('/tests/harness.html')
   await page.evaluate(() => window.testHarness.render('DictationWidget'))
+  await page.getByRole('button', { name: words.stopRecording, exact: true }).hover()
+  await page.getByRole('button', { name: words.dictationExpand }).click()
   const draft = page.getByRole('log', { name: words.dictation })
   const move = page.getByRole('button', { name: words.dictationContinueHere })
   await move.click()
@@ -33,6 +82,44 @@ test('continue here closes the old dictation and appends the new session to the 
   expect(await page.evaluate(() => window.testHarness.calls.map(({ name }) => name)
     .filter((name) => name === 'dictation.start' || name === 'dictation.finish')))
     .toEqual(['dictation.start', 'dictation.finish', 'dictation.start'])
+})
+
+test('closing the dictation widget cancels in-flight audio before hiding', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => window.testHarness.render('DictationWidget'))
+  await page.getByRole('button', { name: words.stopRecording, exact: true }).hover()
+  await page.getByRole('button', { name: words.dictationExpand }).click()
+  const draft = page.getByRole('log', { name: words.dictation })
+  await expect(draft).toHaveText('Live partial text')
+  await page.evaluate(() => window.testHarness.holdDictationAudio())
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(
+    ({ name, fields }) => name === 'dictation.audio' && fields?.held === true,
+  ))).toBe(true)
+  await page.getByRole('button', { name: words.close, exact: true }).click()
+  await expect(page.getByRole('main')).toHaveAttribute('data-size', 'button')
+  await page.evaluate(() => window.testHarness.releaseDictationAudio())
+  expect(await page.evaluate(() => window.testHarness.calls.map(({ name }) => name)
+    .filter((name) => ['dictation.cancel', 'dictation.finish', 'dictation.close'].includes(name))))
+    .toEqual(['dictation.cancel', 'dictation.close'])
+})
+
+test('stop returns to idle while a decoder packet is still blocked', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => window.testHarness.render('DictationWidget'))
+  await page.getByRole('button', { name: words.stopRecording, exact: true }).hover()
+  await page.getByRole('button', { name: words.dictationExpand }).click()
+  await expect(page.getByRole('log', { name: words.dictation })).toHaveText('Live partial text')
+  await page.evaluate(() => window.testHarness.holdDictationAudio())
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(
+    ({ name, fields }) => name === 'dictation.audio' && fields?.held === true,
+  ))).toBe(true)
+  await page.getByRole('button', { name: words.stopRecording, exact: true }).click()
+  await expect(page.getByRole('button', { name: words.dictation, exact: true })).toBeEnabled({ timeout: 1300 })
+  await expect(page.getByRole('log', { name: words.dictation })).toHaveText('Live partial text')
+  expect(await page.evaluate(() => window.testHarness.calls.some(
+    ({ name, fields }) => name === 'dictation.problem' && fields?.value === 'finishTimeout',
+  ))).toBe(true)
+  await page.evaluate(() => window.testHarness.releaseDictationAudio())
 })
 
 test('choose and download dictation models from the catalog without changing the meeting model', async ({ page }) => {

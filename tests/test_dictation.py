@@ -62,7 +62,9 @@ def test_live_dictation_inserts_only_confirmed_words_and_resumes_only_in_the_ori
         def focused_field(self):
             return self.active
 
-        def insert(self, text, target):
+        def insert(self, text, target, cancelled):
+            if self.active != target or cancelled():
+                return "paused"
             self.writes.append((text, target))
             return "ready"
 
@@ -89,6 +91,116 @@ def test_live_dictation_inserts_only_confirmed_words_and_resumes_only_in_the_ori
     switched = DictationInput(backend, previous_target=original)
     assert switched.update("Здесь другая фраза.", final=True)["target"] == "ready"
     assert backend.writes[-1] == ("Здесь другая фраза.", backend.active)
+
+
+def test_cancel_interrupts_insertion_while_the_worker_is_busy(monkeypatch):
+    from threading import Event
+
+    from local_whisper_studio.desktop.dictation_stream import dictation_requests
+
+    release = Event()
+    field = FocusedField(20, 40, (12, 100))
+
+    def commands():
+        yield '{"id":1,"method":"pin"}'
+        assert release.wait(3)
+        yield '{"id":2,"method":"cancel"}'
+
+    monkeypatch.setattr("sys.stdin", commands())
+    requests = dictation_requests()
+    _, cancelled = next(requests)
+    backend = WindowsInput.__new__(WindowsInput)
+
+    class User32:
+        def GetAsyncKeyState(self, key):
+            return 0
+
+        def GetClassNameW(self, window, name, length):
+            name.value = "RichEditD2DPT"
+
+        def SendMessageTimeoutW(self, *args):
+            raise AssertionError("A cancelled session must not type into the original field")
+
+    backend.user32 = User32()
+    monkeypatch.setattr(backend, "native_focus", lambda: (field.window, field.focus))
+    monkeypatch.setattr(backend, "focused_field", lambda: field)
+    turn = DictationInput(backend, cancelled=cancelled.is_set)
+
+    def slow_focus():
+        release.set()
+        assert cancelled.wait(3)
+        return field
+
+    monkeypatch.setattr(backend, "focused_field", slow_focus)
+    assert turn.update("Последние слова.", final=True)["target"] == "paused"
+    assert turn.sent == ""
+    assert [command["method"] for command, _ in requests] == ["cancel"]
+
+
+def test_slow_field_delivery_never_blocks_recognition_or_types_after_stop():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from local_whisper_studio.desktop.dictation_input import StreamingDelivery
+
+    entered = Event()
+    release = Event()
+    cancelled = Event()
+    field = FocusedField(20, 40, (12, 100))
+    writes = []
+
+    class Input:
+        def focused_field(self):
+            return field
+
+        def insert(self, text, target, should_cancel):
+            entered.set()
+            assert release.wait(3)
+            if should_cancel():
+                return "paused"
+            writes.append(text)
+            return "ready"
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        delivery = StreamingDelivery(DictationInput(Input(), cancelled=cancelled.is_set), executor)
+        try:
+            delivery.update("Проверка диктовки")
+            assert entered.wait(3)
+            pending = delivery.pending
+            assert delivery.update("Проверка диктовки в Блокноте")["confirmed"] == (
+                "Проверка диктовки в"
+            )
+            assert delivery.pending is pending
+            cancelled.set()
+            assert delivery.update("Проверка диктовки в Блокноте.", final=True)["draft"] == ""
+        finally:
+            release.set()
+    assert writes == []
+
+
+def test_notepad_native_edit_requires_an_enabled_writable_field(monkeypatch):
+    class User32:
+        style = 0x50000000
+        enabled = True
+
+        def GetWindowLongW(self, window, index):
+            assert (window, index) == (40, -16)
+            return self.style
+
+        def IsWindowEnabled(self, window):
+            return self.enabled
+
+    backend = WindowsInput.__new__(WindowsInput)
+    backend.user32 = User32()
+    monkeypatch.setattr(backend, "window_class", lambda window: "RichEditD2DPT")
+    monkeypatch.setattr(backend, "native_focus", lambda: (20, 40))
+    assert backend.focused_field() == FocusedField(20, 40, (40,))
+    for rejected_style in (0, 0x50000800, 0x50000020):
+        backend.user32.style = rejected_style
+        assert backend.focused_field() is None
+    backend.user32.style = 0x50000000
+    backend.user32.enabled = False
+    assert backend.focused_field() is None
 
 
 def test_notepad_rich_edit_inserts_directly_and_never_retries_an_uncertain_write(monkeypatch):

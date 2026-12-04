@@ -44,6 +44,8 @@ export const finished = {
 export const markdown = '# Launch decisions\n\n| Decision | Owner |\n| --- | --- |\n| Ship on Tuesday | Alex |'
 
 export const calls: { name: string; fields?: Record<string, unknown> }[] = []
+export const dictationModel = { ready: Promise.resolve(), release: () => {} }
+export const dictationAudio = { ready: Promise.resolve(), release: () => {}, held: false }
 export const mediaSelection: { paths: string[] } = { paths: [] }
 const revisions: PromptVersion[] = [{
   name: 'Release notes', body: '## First revision', version: 1, created_at: meeting.start,
@@ -199,9 +201,16 @@ export const api: Desktop = {
   captureEnded: () => {},
   pcmProbe: async (start) => { calls.push({ name: 'pcmProbe', fields: { start } }) },
   async dictation(command, value) {
-    calls.push({ name: `dictation.${command}`, fields: typeof value === 'string' ? { value } : undefined })
-    if (command === 'start') return { confirmed: '', draft: '', target: 'ready', model: 'Test streaming model' }
-    if (command === 'audio' && value instanceof Float32Array && value.some((sample) => Math.abs(sample) > 0.03)) {
+    const audio = value instanceof Float32Array ? value : undefined
+    const audible = audio?.some((sample) => Math.abs(sample) > 0.03)
+    calls.push({ name: `dictation.${command}`, fields: audio ? { audible, held: dictationAudio.held }
+      : typeof value === 'string' ? { value } : undefined })
+    if (command === 'start') {
+      await dictationModel.ready
+      return { confirmed: '', draft: '', target: 'ready', model: 'Test streaming model' }
+    }
+    if (command === 'audio' && audible) {
+      await dictationAudio.ready
       return { confirmed: 'Live partial', draft: ' text', target: 'paused' }
     }
     if (command === 'finish') return { confirmed: 'Live partial text, including the last word.', draft: '', target: 'ready' }

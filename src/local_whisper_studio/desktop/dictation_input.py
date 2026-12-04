@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import ctypes
 import sys
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
 from ntpath import basename
+from time import monotonic
 from typing import Protocol
 
 
@@ -17,7 +20,7 @@ class FocusedField:
 
 class InputBackend(Protocol):
     def focused_field(self) -> FocusedField | None: ...
-    def insert(self, text: str, target: FocusedField) -> str: ...
+    def insert(self, text: str, target: FocusedField, cancelled: Callable[[], bool]) -> str: ...
 
 
 class DictationInput:
@@ -26,21 +29,23 @@ class DictationInput:
         backend: InputBackend | None,
         pin: bool = True,
         previous_target: FocusedField | None = None,
+        cancelled: Callable[[], bool] = lambda: False,
     ):
         self.backend = backend
         self.target = backend.focused_field() if backend and pin else None
         self.separator = " " if self.target is not None and self.target == previous_target else ""
         self.written = ""
         self.blocked = False
+        self.cancelled = cancelled
+        self.checked_at = 0.0
+        self.last_status = "ready"
 
     @property
     def sent(self) -> str:
         return self.separator + self.written if self.written else ""
 
     def update(self, text: str, *, final: bool = False, stable: int = 0) -> dict:
-        # Keep the last word in the widget while the model can still extend it.
-        boundary = len(text) if final else max(stable, text.rfind(" "))
-        confirmed, draft = text[:boundary], text[boundary:]
+        confirmed, draft = partition_text(text, final, stable)
         return {"confirmed": confirmed, "draft": draft, "target": self.deliver(confirmed)}
 
     def deliver(self, confirmed: str) -> str:
@@ -48,21 +53,61 @@ class DictationInput:
             return "unsupported"
         if self.target is None:
             return "noField"
+        if self.cancelled():
+            return "paused"
         if self.blocked or not confirmed.startswith(self.written):
             self.blocked = True
             return "blocked"
-        if self.backend.focused_field() != self.target:
-            return "paused"
         delta = confirmed[len(self.written) :]
         if not delta:
-            return "ready"
+            if monotonic() - self.checked_at >= 0.35:
+                focused = self.backend.focused_field() == self.target
+                self.last_status = "ready" if focused else "paused"
+                self.checked_at = monotonic()
+            return self.last_status
         chunk = delta if self.written else self.separator + delta
-        status = self.backend.insert(chunk, self.target)
+        status = self.backend.insert(chunk, self.target, self.cancelled)
+        self.last_status = status
+        self.checked_at = monotonic()
         if status == "ready":
             self.written = confirmed
         if status == "blocked":
             self.blocked = True  # Partial SendInput success may have entered text. Never retry it.
         return status
+
+
+def partition_text(text: str, final: bool, stable: int) -> tuple[str, str]:
+    # Keep the last word in the widget while the model can still extend it.
+    boundary = len(text) if final else max(stable, text.rfind(" "))
+    return text[:boundary], text[boundary:]
+
+
+class StreamingDelivery:
+    def __init__(self, insertion: DictationInput, executor: ThreadPoolExecutor):
+        self.insertion = insertion
+        self.executor = executor
+        self.pending: Future[str] | None = None
+        self.status = (
+            "ready" if insertion.target else "noField" if insertion.backend else "unsupported"
+        )
+
+    def update(self, text: str, *, final: bool = False, stable: int = 0) -> dict:
+        confirmed, draft = partition_text(text, final, stable)
+        insertion = self.insertion
+        if self.pending is not None and self.pending.done():
+            try:
+                self.status = self.pending.result()
+            except Exception:
+                self.status = "blocked"
+                insertion.blocked = True
+            self.pending = None
+        if insertion.target and not insertion.cancelled() and not final and self.pending is None:
+            # One Windows operation in flight. The next PCM update supplies the newest text.
+            self.pending = self.executor.submit(insertion.deliver, confirmed)
+        target = self.status
+        if insertion.target and insertion.cancelled() and confirmed != insertion.written:
+            target = "paused"
+        return {"confirmed": confirmed, "draft": draft, "target": target}
 
 
 class GuiThreadInfo(ctypes.Structure):
@@ -120,6 +165,10 @@ class WindowsInput:
         self.user32.SendInput.restype = wintypes.UINT
         self.user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         self.user32.GetClassNameW.restype = ctypes.c_int
+        self.user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+        self.user32.GetWindowLongW.restype = wintypes.LONG
+        self.user32.IsWindowEnabled.argtypes = (wintypes.HWND,)
+        self.user32.IsWindowEnabled.restype = wintypes.BOOL
         self.user32.SendMessageTimeoutW.argtypes = (
             wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
             wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
@@ -162,13 +211,28 @@ class WindowsInput:
             return None
         return window, info.focus
 
-    def focused_field(self) -> FocusedField | None:
-        import uiautomation as ui
-        from comtypes import COMError
+    def window_class(self, window: int) -> str:
+        name = ctypes.create_unicode_buffer(64)
+        self.user32.GetClassNameW(window, name, len(name))
+        return name.value
 
+    def focused_field(self) -> FocusedField | None:
         native = self.native_focus()
         if native is None:
             return None
+        window, focus = native
+        if self.window_class(focus) == "RichEditD2DPT":
+            # This is a native edit window, so its HWND identifies the control.
+            style = self.user32.GetWindowLongW(focus, -16)  # GWL_STYLE
+            if not style or style & 0x0820:  # Read-only/password.
+                return None
+            if self.user32.IsWindowEnabled(focus) and self.native_focus() == native:
+                return FocusedField(window, focus, (focus,))
+            return None
+
+        import uiautomation as ui
+        from comtypes import COMError
+
         try:
             control = ui.GetFocusedControl()
             if (
@@ -199,7 +263,7 @@ class WindowsInput:
             pass
         return None
 
-    def insert(self, text: str, target: FocusedField) -> str:
+    def insert(self, text: str, target: FocusedField, cancelled: Callable[[], bool]) -> str:
         if "\0" in text:
             return "blocked"
         if self.native_focus() != (target.window, target.focus):
@@ -208,13 +272,11 @@ class WindowsInput:
             self.user32.GetAsyncKeyState(key) & 0x8000 for key in (0x10, 0x11, 0x12, 0x5B, 0x5C)
         ):
             return "paused"
-        class_name = ctypes.create_unicode_buffer(64)
-        self.user32.GetClassNameW(target.focus, class_name, len(class_name))
-        if class_name.value == "RichEditD2DPT":
+        if self.window_class(target.focus) == "RichEditD2DPT":
             # Notepad can drop VK_PACKET keystrokes after its Find bar closes.
             buffer = ctypes.create_unicode_buffer(text)
             result = ctypes.c_size_t()
-            if self.focused_field() != target:
+            if self.focused_field() != target or cancelled():
                 return "paused"
             sent = self.user32.SendMessageTimeoutW(
                 target.focus, 0x00C2, 1, ctypes.addressof(buffer), 0x22, 200, ctypes.byref(result)
@@ -226,7 +288,7 @@ class WindowsInput:
             unit = int.from_bytes(units[i : i + 2], "little")
             inputs[i] = Input(1, InputValue(keyboard=KeyboardInput(0, unit, 4, 0, 0)))
             inputs[i + 1] = Input(1, InputValue(keyboard=KeyboardInput(0, unit, 6, 0, 0)))
-        if self.focused_field() != target:
+        if self.focused_field() != target or cancelled():
             return "paused"
         sent = self.user32.SendInput(len(inputs), inputs, ctypes.sizeof(Input))
         return "ready" if sent == len(inputs) else "blocked"

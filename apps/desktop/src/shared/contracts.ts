@@ -1,6 +1,7 @@
 export type Locale = 'en' | 'ru'
 export type CaptureMode = 'screen' | 'microphone'
 export type Theme = 'system' | 'light' | 'dark'
+export type DictationSize = 'button' | 'medium' | 'large'
 export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
 export type MediaKind = 'video' | 'transcript' | 'summary'
 export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'agent' | 'directory'
@@ -97,7 +98,7 @@ export type Model = {
   downloading: boolean; quantization: string | null
 }
 export type DictationCommand = 'open' | 'models' | 'start' | 'audio' | 'finish' | 'cancel' | 'copy' | 'close'
-  | 'target' | 'resize' | 'edit' | 'problem'
+  | 'target' | 'resize' | 'edit' | 'problem' | 'stopDelivery' | 'drag'
 export type DictationTarget = 'ready' | 'noField' | 'paused' | 'blocked' | 'unsupported'
 export type DictationUpdate = { confirmed: string; draft: string; target: DictationTarget; model?: string }
 export type Preferences = {
@@ -145,6 +146,7 @@ export type Snapshot = {
     binary: string; problem: string
   }
   settings: Preferences
+  dictation_trace?: boolean
   recording?: {
     active: boolean; started: string; backend: 'native' | 'obs'; id?: string
     metadata?: Record<string, unknown>
@@ -174,7 +176,7 @@ export type StudioEvent = {
   event: string
   data: { id?: string; message?: string; review?: boolean
   summarize?: boolean; url?: string; path?: string
-    stage?: string; model?: string; errorType?: string }
+    stage?: string; model?: string; errorType?: string; theme?: Theme }
 }
 
 export type DiagnosticEntry = {

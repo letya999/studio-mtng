@@ -187,12 +187,18 @@ component('PcmProbe', async (page) => {
 })
 
 component('DictationWidget', async (page) => {
+  const widget = page.getByRole('main')
   const text = page.getByRole('log', { name: words.dictation })
-  await text.click()
+  await expect(widget).toHaveAttribute('data-size', 'button')
+  await expect(button(page, words.close)).toBeHidden()
+  await button(page, words.stopRecording).hover()
+  await expect(button(page, words.close)).toBeVisible()
+  await button(page, words.dictationExpand).click()
+  await expect(widget).toHaveAttribute('data-size', 'medium')
   await expect(text).toHaveText('Live partial text')
   await expect(page.getByRole('status')).toHaveText(words.dictationPaused)
   await button(page, words.dictationExpand).click()
-  await expect(button(page, words.dictationCollapse)).toBeVisible()
+  await expect(widget).toHaveAttribute('data-size', 'large')
   await expect(button(page, words.stopRecording)).toBeEnabled()
   expect(await call(page, 'dictation.finish')).toBeUndefined()
   await button(page, words.stopRecording).click()
@@ -211,6 +217,10 @@ component('DictationWidget', async (page) => {
   await expect(text).toHaveText('Corrected note. Live partial text, including the last word.')
   await button(page, words.dictationClear).click()
   await expect(text).toBeEmpty()
+  await button(page, words.dictationCollapse).click()
+  await expect(widget).toHaveAttribute('data-size', 'medium')
+  await button(page, words.dictationCollapse).click()
+  await expect(widget).toHaveAttribute('data-size', 'button')
 })
 
 component('Diagnostics', async (page) => {

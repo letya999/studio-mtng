@@ -1,6 +1,6 @@
 import { createRawSnippet, mount, type Component } from 'svelte'
 import { messages } from '../src/shared/i18n'
-import { api, calls, finished, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
+import { api, calls, dictationAudio, dictationModel, finished, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
 import '../src/renderer/theme.css'
 
 const modules = import.meta.glob<{ default: Component<Record<string, unknown>> }>('../src/renderer/**/*.svelte')
@@ -63,11 +63,21 @@ const props: Record<string, Record<string, unknown>> = {
 
 const harness = {
   calls,
+  holdDictationModel() {
+    dictationModel.ready = new Promise((resolve) => { dictationModel.release = resolve })
+  },
+  releaseDictationModel() { dictationModel.release() },
+  holdDictationAudio() {
+    dictationAudio.held = true
+    dictationAudio.ready = new Promise((resolve) => { dictationAudio.release = resolve })
+  },
+  releaseDictationAudio() { dictationAudio.release() },
   snapshot,
   mediaSelection,
   files: Object.keys(modules).map(componentName).sort(),
   mockPcmMicrophone() {
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      calls.push({ name: 'pcmMicrophoneOpened' })
       const context = new AudioContext({ sampleRate: 16_000 })
       const oscillator = context.createOscillator()
       const gain = context.createGain()
