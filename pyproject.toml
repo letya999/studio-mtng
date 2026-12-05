@@ -38,6 +38,9 @@ studio-mtng-worker = "local_whisper_studio.desktop.worker:main"
 [tool.uv]
 package = true
 
+[tool.setuptools.package-data]
+"local_whisper_studio.desktop" = ["model-catalog.json"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

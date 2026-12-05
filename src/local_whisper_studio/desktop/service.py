@@ -16,9 +16,9 @@ from ..audio import preview_filename
 from ..settings import DEFAULT_MODEL, AppPaths
 from .calendar import TRANSCRIPT_EXTENSIONS, candidates, meeting_files
 from .detection import Detection
-from .dictation_models import DICTATION_MODELS
+from .dictation_models import catalog as dictation_catalog
 from .google import Google, save_secret, secret
-from .jobs import Jobs, copy_safe, md5_file, media_stem
+from .jobs import Jobs, copy_safe, material_name, md5_file, media_stem, rename_material
 from .obs import OBS, local_obs, obs_host
 from .store import Record, Store
 from .summaries import Summaries
@@ -192,6 +192,13 @@ class Studio:
 
     def start(self) -> None:
         self.paths.ensure()
+        for job in self.store.jobs():
+            try:
+                self._name_materials(job)
+            except (OSError, ValueError) as error:
+                self.emit("materialNamingFailed", {
+                    "id": job["id"], "errorType": type(error).__name__,
+                })
         self.jobs.start()
         self.obs.start()
         self.detection.start()
@@ -207,13 +214,22 @@ class Studio:
         events = [] if light else self.store.records("events")
         summaries = self.summaries.snapshot(jobs)
         attach_materials(jobs, events, summaries, self.store.records("uploads"))
+        event_tags = self.store.event_tags()
+        recording_tags = self.store.recording_tags()
+        colors = self.store.tag_colors()
         return {
             "version": 1,
             "jobs": jobs,
             "people": self.jobs.people_options(jobs),
             "events": events,
-            "event_tags": {} if light else self.store.event_tags(),
-            "recording_tags": self.store.recording_tags(),
+            "event_tags": {} if light else event_tags,
+            "recording_tags": recording_tags,
+            "tag_colors": {
+                tag: colors[tag.casefold()]
+                for groups in (recording_tags, event_tags)
+                for tags in groups.values() for tag in tags
+                if tag.casefold() in colors
+            },
             "summaries": summaries,
             "tasks": task_rows(jobs, summaries),
             "calendars": self.store.records("calendars"),
@@ -226,6 +242,8 @@ class Studio:
                 and not k.startswith("summary_default_")
             },
             "models": self.jobs.catalog(),
+            "model_importing": self.jobs.model_importing,
+            "model_catalog_refreshing": self.jobs.model_catalog_refreshing,
             "default_model": DEFAULT_MODEL,
             "syncing": self.google.synchronizing,
             "google_authorizing": self.google.authorizing,
@@ -253,6 +271,8 @@ class Studio:
             "model",
             "dictation_model",
             "dictation_widget",
+            "audio_input", "audio_output", "dictation_signal", "dictation_delivery",
+            "dictation_hotkey", "dictation_hold", "dictation_language", "dictation_languages",
             "detectors",
             "locale",
             "calendar_zone",
@@ -267,13 +287,28 @@ class Studio:
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown application preference")
-        if "dictation_widget" in values and not isinstance(values["dictation_widget"], bool):
-            raise ValueError("Choose whether to show the dictation button.")
-        if "dictation_model" in values and (
-            not isinstance(values["dictation_model"], str)
-            or values["dictation_model"] not in DICTATION_MODELS
+        for key in ("dictation_widget", "dictation_signal", "dictation_hold"):
+            if key in values and not isinstance(values[key], bool):
+                raise ValueError("Choose whether to enable this dictation option.")
+        for key in ("audio_input", "audio_output", "dictation_hotkey"):
+            if key in values and (not isinstance(values[key], str) or len(values[key]) > 160):
+                raise ValueError("Choose a valid device or shortcut.")
+        methods = ("direct", "ctrl-v", "ctrl-shift-v", "shift-insert", "draft")
+        if values.get("dictation_delivery", "direct") not in methods:
+            raise ValueError("Choose a valid dictation delivery method.")
+        if "dictation_model" in values:
+            key = values["dictation_model"]
+            models = dictation_catalog(self.paths.models_dir)
+            if not isinstance(key, str) or key not in models or models[key].role != "dictation":
+                raise ValueError("Choose a dictation model from the catalog.")
+        language = values.get("dictation_language", "")
+        if not isinstance(language, str) or not re.fullmatch(r"(?:[a-z]{2,3}|auto)?", language):
+            raise ValueError("Choose a valid dictation language.")
+        languages = values.get("dictation_languages", [])
+        if not isinstance(languages, list) or len(languages) > 12 or any(
+            not isinstance(lang, str) or not re.fullmatch(r"[a-z]{2,3}", lang) for lang in languages
         ):
-            raise ValueError("Choose a dictation model from the catalog.")
+            raise ValueError("Use up to 12 two- or three-letter language codes.")
         port = values.get("obs_port", 4455)
         if not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError("OBS WebSocket port must be between 1 and 65535.")
@@ -439,19 +474,91 @@ class Studio:
         if event_key == "local":
             event_key = f"local:{id}"
             fields["event_key"] = event_key
-        if event_key and not str(event_key).startswith("local:"):
-            event = self.store.record("events", event_key)
+        event = self.store.record("events", event_key) if (
+            event_key and not str(event_key).startswith("local:")
+        ) else {}
+        if event:
             for key in ("title", "description", "attendees", "meeting_url"):
                 fields.setdefault(key, event.get(key) or ([] if key == "attendees" else ""))
         allowed = {"title", "description", "attendees", "meeting_url", "event_key"}
         patch = {key: value for key, value in fields.items() if key in allowed}
+        if "event_key" in patch:
+            patch["attendee_contacts"] = event.get("attendee_contacts", [])
         if "event_key" in patch and not patch["event_key"]:
             patch["event_key"] = None
         if not self.store.patch(id, expected=job["state"], **patch):
             raise ValueError("The recording changed. Refresh and try again.")
+        current = self.store.job(id)
+        if current["title"] != job["title"]:
+            try:
+                self._name_materials(current, refresh=True)
+            except (OSError, ValueError):
+                self.store.patch(id, **{key: job[key] for key in patch})
+                raise
         if event_key and not str(event_key).startswith("local:"):
             self.store.copy_event_tags_to_recording(id, str(event_key))
         return self.store.job(id)
+
+    def _name_materials(self, job: Record, *, refresh: bool = False) -> None:
+        id = job["id"]
+        if (
+            not re.fullmatch(r"[a-f0-9]{32}", id) or job["state"] == "running"
+            or job["diarization_state"] == "running"
+            or any(upload["id"] == id for upload in self.export_progress.copy().values())
+        ):
+            if refresh:
+                raise ValueError("Wait for processing or exporting to finish before renaming.")
+            return
+        recordings = self.paths.recordings_dir.resolve() / id
+        outputs = self.paths.outputs_dir.resolve() / id
+        stem = media_stem(job)
+        changes: Record = {}
+        moves: list[tuple[Path, Path]] = []
+
+        def move(path: Path, name: str, root: Path) -> Path:
+            target = rename_material(path, name, root)
+            if target.name != path.name:
+                moves.append((path, target))
+            return target
+
+        try:
+            source = Path(job["source"])
+            if job["origin"] == "native" and job["capture_state"] == "complete":
+                source = move(source, material_name(job, source.suffix, "video"), recordings)
+                if str(source) != job["source"]:
+                    changes["source"] = str(source)
+            result = Path(job["result"]) if job["result"] else None
+            legacy = job["stem"]
+            if (result and result.parent == outputs and result.is_file()
+                    and (result.name != stem + ".md" or legacy != stem)):
+                result = move(result, material_name(job, ".md", "transcript"), outputs)
+                for ext in (".txt", ".json"):
+                    old = outputs / ((legacy or Path(job["result"]).stem) + ext)
+                    if old.name not in {"speech.json", "diarized.json"}:
+                        move(old, stem + ext, outputs)
+                changes.update(result=str(result), stem=stem)
+            summary = self.summaries._optional("meeting_summaries", id)
+            changed_summary = None
+            if summary.get("path") and summary.get("status") == "ready":
+                previous = Path(summary["path"])
+                if previous.parent == outputs and previous.is_file():
+                    target = move(previous, material_name(job, ".md", "summary"), outputs)
+                    if target.name != previous.name:
+                        changed_summary = {**summary, "path": str(target)}
+                        if summary.get("output_path") == str(previous):
+                            changed_summary["output_path"] = str(target)
+            if refresh and result and result.parent == outputs and result.is_file():
+                speech = outputs / "speech.json"
+                if speech.is_file():
+                    raw = json.loads(speech.read_text(encoding="utf-8"))
+                    self.jobs._publish({**job, **changes}, raw)
+            if changes or changed_summary:
+                self.store.update_material_paths(id, changes, changed_summary)
+        except Exception:
+            for previous, target in reversed(moves):
+                if not previous.exists():
+                    target.rename(previous)
+            raise
 
     def update_event_tags(self, id: str, tags: list[str]) -> list[str]:
         self.meeting(id)
@@ -464,6 +571,22 @@ class Studio:
         result = clean_tags(tags)
         self.store.set_recording_tags(id, result)
         return result
+
+    def set_tag_color(self, tag: str, color: str) -> None:
+        tags = clean_tags([tag])
+        if not tags or color not in ("gray", "pink", "lilac", "blue", "sage", "sand"):
+            raise ValueError("Choose a tag and a palette color.")
+        self.store.set_tag_color(tags[0], color)
+
+    def edit_transcript_line(self, id: str, **fields) -> None:
+        if any(upload["id"] == id for upload in self.export_progress.copy().values()):
+            raise ValueError("Wait for the export to finish before editing the transcript.")
+        self.jobs.edit_transcript_line(id, **fields)
+
+    def edit_transcript_lines(self, id: str, **fields) -> None:
+        if any(upload["id"] == id for upload in self.export_progress.copy().values()):
+            raise ValueError("Wait for the export to finish before editing the transcript.")
+        self.jobs.edit_transcript_lines(id, **fields)
 
     def rename_recording_tag(self, old: str, new: str) -> Record:
         old_tag = clean_tags([old])
@@ -632,7 +755,7 @@ class Studio:
         def run() -> None:
             remote = {}
             try:
-                name = (job["stem"] or media_stem(job)) + path.suffix
+                name = material_name(job, path.suffix, kind)
                 if dest["type"] == "drive":
                     remote = self.google.upload(path, dest, key, progress, name=name)
                     result = {
@@ -676,6 +799,7 @@ class Studio:
                         "job": id,
                         "destination": destination,
                         "kind": kind,
+                        "name": name,
                         "complete": True,
                         "updated_at": utcnow(),
                     },
@@ -719,7 +843,7 @@ class Studio:
             [job], [], self.summaries.snapshot([job]), self.store.records("uploads")
         )
         content["exports"] = [
-            {k: row[k] for k in ("kind", "path", "url", "destination") if k in row}
+            {k: row[k] for k in ("kind", "path", "url", "destination", "name") if k in row}
             for row in self.store.records("uploads")
             if row.get("job") == id and row.get("complete")
         ]
@@ -746,8 +870,15 @@ class Studio:
         audio = self.paths.recordings_dir / id / name
         return str(audio) if audio.is_file() else None
 
-    def location(self, id: str, kind: str) -> str:
+    def location(self, id: str, kind: str, destination: str = "") -> str:
         job = self.store.job(id)
+        if destination:
+            key = uuid5(NAMESPACE_URL, f"{id}/{destination}").hex
+            item = self._upload_record(key)
+            path = item.get("path") if item.get("complete") else None
+            if not path or not Path(path).is_file():
+                raise ValueError("The local file is missing.")
+            return path
         if kind == "summary":
             summary = self.summaries.get(id)
             if not summary or not summary.get("path") or not Path(summary["path"]).exists():
@@ -779,6 +910,7 @@ class Studio:
             "recordingMetadata": self.recording_metadata,
             "setEventTags": self.update_event_tags,
             "setRecordingTags": self.update_recording_tags,
+            "setTagColor": self.set_tag_color,
             "renameRecordingTag": self.rename_recording_tag,
             "removeTranscript": self.remove_transcript,
             "deleteTask": self.delete_task,
@@ -793,6 +925,8 @@ class Studio:
             "importHistory": self.jobs.import_history,
             "match": self.match,
             "transcript": self.transcript,
+            "editTranscriptLine": self.edit_transcript_line,
+            "editTranscriptLines": self.edit_transcript_lines,
             "summarySettings": self.summaries.settings,
             "saveSummaryPrompt": self.summaries.prompts.save,
             "getSummaryPrompt": self.summaries.prompts.usable,
@@ -810,9 +944,13 @@ class Studio:
             "names": self.jobs.name_speakers,
             "people": self.jobs.people,
             "addPerson": self.jobs.add_person,
+            "updatePerson": self.jobs.update_person,
+            "linkParticipant": self.jobs.link_participant,
             "media": self.media,
             "location": self.location,
             "preload": self.jobs.preload,
+            "importModel": self.jobs.import_model,
+            "refreshModelCatalog": self.jobs.refresh_model_catalog,
             "authorize": self.google.authorize,
             "setOAuthClient": self.google.set_oauth_client,
             "cancelAuthorize": self.google.cancel_authorize,

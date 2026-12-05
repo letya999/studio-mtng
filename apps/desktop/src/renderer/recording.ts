@@ -18,7 +18,7 @@ export function setupRecorder() {
   }
 
   Object.assign(window, { studioRecorder: {
-    async start(mode: CaptureMode, loopback: boolean) {
+    async start(mode: CaptureMode, loopback: boolean, input = '') {
       if (recorder) throw new Error('A recording is already active.')
       if (!navigator.mediaDevices) throw new Error('Recording devices are unavailable.')
       writes = Promise.resolve()
@@ -29,7 +29,7 @@ export function setupRecorder() {
         }) : undefined
         if (display) streams.push(display)
         const microphone = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: mode === 'screen' },
+          audio: { echoCancellation: mode === 'screen', ...(input ? { deviceId: { exact: input } } : {}) },
         })
         streams.push(microphone)
         if (loopback && !display?.getAudioTracks().length) {

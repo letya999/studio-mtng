@@ -4,6 +4,7 @@ export type Theme = 'system' | 'light' | 'dark'
 export type DictationSize = 'button' | 'medium' | 'large'
 export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
 export type MediaKind = 'video' | 'transcript' | 'summary'
+export type TagColor = 'gray' | 'pink' | 'lilac' | 'blue' | 'sage' | 'sand'
 export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'agent' | 'directory'
 export type SummaryPrompt = { id: string; name: string; body: string; filename?: string; version?: number; builtin?: boolean; problem?: string }
 export type PromptVersion = { version: number; name: string; body: string; created_at: string }
@@ -25,6 +26,7 @@ export type Job = {
   title: string
   description: string
   attendees: string[]
+  attendee_contacts?: AttendeeContact[]
   source: string
   started: string
   ended: string | null
@@ -66,6 +68,8 @@ export type Meeting = {
   title: string
   description: string
   attendees: string[]
+  attendee_contacts?: AttendeeContact[]
+  organizer?: string
   start: string
   end: string
   all_day: boolean
@@ -95,16 +99,29 @@ export type Destination = {
 export type Model = {
   id: string; role: string; path: string; bytes: number; ready: boolean
   label?: string
+  languages?: string[]
+  adapter?: string
+  version?: string
+  quality?: { language: string; wer: number; source: string; url?: string }[]
   downloading: boolean; quantization: string | null
 }
-export type DictationCommand = 'open' | 'models' | 'start' | 'audio' | 'finish' | 'cancel' | 'copy' | 'close'
-  | 'target' | 'resize' | 'edit' | 'problem' | 'stopDelivery' | 'drag'
+export type DictationCommand = 'open' | 'models' | 'settings' | 'arm' | 'start' | 'audio' | 'finish' | 'cancel' | 'copy' | 'close'
+  | 'target' | 'resize' | 'edit' | 'problem' | 'stopDelivery' | 'drag' | 'firstPacket'
 export type DictationTarget = 'ready' | 'noField' | 'paused' | 'blocked' | 'unsupported'
-export type DictationUpdate = { confirmed: string; draft: string; target: DictationTarget; model?: string }
+export type DictationDelivery = 'direct' | 'ctrl-v' | 'ctrl-shift-v' | 'shift-insert' | 'draft'
+export type DictationUpdate = {
+  confirmed: string; draft: string; target: DictationTarget; model?: string; language?: string
+  languageDetected?: boolean; inserted?: boolean
+  capture?: { input: string; output: string; signal: boolean }
+}
 export type Preferences = {
   theme?: Theme; obs_path?: string; obs_port?: number; model?: string
   dictation_model?: string
   dictation_widget?: boolean
+  audio_input?: string; audio_output?: string
+  dictation_signal?: boolean; dictation_delivery?: DictationDelivery
+  dictation_hotkey?: string; dictation_hold?: boolean
+  dictation_language?: string; dictation_languages?: string[]
   obs_host?: string; obs_recordings?: string
   locale?: Locale; calendar_zone?: string; calendar_zones?: Record<string, string>; calendar_poll?: boolean
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
@@ -135,11 +152,14 @@ export type Snapshot = {
   events: Meeting[]
   event_tags?: Record<string, string[]>
   recording_tags?: Record<string, string[]>
+  tag_colors?: Record<string, TagColor>
   summaries?: Record<string, MeetingSummary>
   calendars: WorkCalendar[]
   accounts: Account[]
   destinations: Destination[]
   models: Model[]
+  model_importing?: boolean
+  model_catalog_refreshing?: boolean
   people?: Person[]
   obs: {
     connected: boolean; recording: boolean; started: string; origin: string
@@ -159,8 +179,11 @@ export type Snapshot = {
 }
 export type Segment = {
   start: number; end: number; text: string; speaker: string; speaker_id?: string; timecode: string
+  assigned_speaker_id?: string
+  person_id?: string
 }
-export type Person = { id: string; name: string }
+export type AttendeeContact = { name: string; email: string }
+export type Person = { id: string; name: string; emails?: string[] }
 export type PersonRecording = {
   id: string; title: string; started: string; meeting?: string | null
   examples: { start: number; end: number }[]
@@ -170,7 +193,8 @@ export type Transcript = {
   job: Job; audio: boolean; source_available: boolean; removable_video: boolean
   duration: number | null; segments: Segment[]
   speaker_suggestions?: Record<string, string>
-  exports: { kind: MediaKind; path?: string; url?: string; destination: string }[]
+  attendee_contacts?: AttendeeContact[]
+  exports: { kind: MediaKind; path?: string; url?: string; destination: string; name?: string }[]
 }
 export type StudioEvent = {
   event: string

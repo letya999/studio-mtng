@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { Ellipsis } from '@lucide/svelte'
+  import { ChevronDown, Ellipsis } from '@lucide/svelte'
   import type { Snippet } from 'svelte'
 
-  let { id, label, children }: { id: string; label: string; children: Snippet } = $props()
+  let { id, label, children, log = 'recording.actions', text = false }: {
+    id: string; label: string; children: Snippet; log?: string; text?: boolean
+  } = $props()
   let trigger: HTMLButtonElement
   let menu: HTMLDivElement
 
@@ -25,11 +27,11 @@
   }
 </script>
 
-<button bind:this={trigger} type="button" class="button icon trigger"
-  title={label} aria-label={label} data-log="recording.actions" aria-haspopup="menu" popovertarget={id}
+<button bind:this={trigger} type="button" class="button trigger" class:icon={!text}
+  title={label} aria-label={label} data-log={log} aria-haspopup="menu" popovertarget={id}
   onkeydown={(event) => {
     if (event.key === 'ArrowDown') { event.preventDefault(); trigger.click() }
-  }}><Ellipsis /></button>
+  }}>{#if text}{label}<ChevronDown />{:else}<Ellipsis />{/if}</button>
 <div bind:this={menu} {id} popover="auto" role="menu" tabindex="-1" aria-label={label}
   ontoggle={(event) => {
     if (event.newState === 'open') menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()

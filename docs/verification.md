@@ -23,3 +23,15 @@ Ubuntu under WSL passed the 20 Python tests and loaded the CPU worker and diariz
 ## First check with real work accounts
 
 Follow [the Windows first-run checklist](first-check.md) to verify your OBS scene and audio tracks, OAuth and Drive for each Workspace, and client-specific detection in observation mode. Test Drive cleanup with a disposable recording. The account and meeting setup steps depend on the permissions and client versions in your environment.
+
+## Dictation on Windows
+
+Settings → Dictation selects the Windows defaults or individual input and output devices. The microphone test shows the actual track name and the measured signal level. The optional start sound plays when the first audio packet has arrived. The global shortcut toggles dictation by default. Hold-to-dictate on Windows uses a single function key from F6 through F24 so held modifiers cannot interfere with delivery.
+
+During a cold start, capture and model loading overlap. Dictation keeps up to 45 seconds of queued audio in memory. If the queue fills, capture stops and the retained audio is decoded. A phrase has up to 400 ms of leading context and 500 ms of trailing silence. Stop disarms insertion immediately and the remaining recognized text appears in the draft. The diagnostics events `dictation.firstDraft` and `dictation.firstInsertion` record milliseconds since the first microphone packet. The events do not contain audio or transcript text.
+
+Models can import a folder with `studio-model.json` and the graph, tokenizer, and configuration files declared in it. The built-in examples are in `src/local_whisper_studio/desktop/model-catalog.json`. An HTTPS manifest can reference a public Hugging Face repository at a full commit SHA. The package must match the configured artifact sizes and SHA-256 digests and pass a CPU smoke test. Imported versions are installed under `models/imported` alongside previous versions. Refresh catalog checks saved public manifest links for new versions, which can then be downloaded individually.
+
+For automatic language selection, install Whisper Tiny in Models and choose Auto under Settings → Dictation. Select the preferred language codes in order. The detector compares two windows of the initial speech. For a short phrase, disagreement, or an unavailable detector, the first supported preferred language is used. The available streaming packages determine which languages can be selected. An imported GigaAM package uses the shared streaming adapter.
+
+To compare installed packages, give `scripts/benchmark-dictation.py` a JSONL corpus. Each row specifies `wav`, `text`, `language`, and optionally `group`, such as `names`, `terms`, or `mixed`. Audio must be mono PCM16 WAV at 16 kHz. The script reports word error rate, CPU processing time and estimated time to the first draft for each language and group. Use the same clips for all models. The optional `quality` in a package lists a language, measured `wer` in percent, and a source for each result.

@@ -3,19 +3,38 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from local_whisper_studio.desktop import dictation_stream
+from local_whisper_studio.desktop import dictation_models, dictation_stream
 from local_whisper_studio.desktop.dictation_input import DictationInput, FocusedField, WindowsInput
-from local_whisper_studio.desktop.dictation_models import Artifact, DictationModel
-from local_whisper_studio.desktop.dictation_stream import transcript
+from local_whisper_studio.desktop.dictation_models import (
+    MANIFEST,
+    DictationModel,
+    catalog,
+    import_package,
+    refresh_packages,
+)
+from local_whisper_studio.desktop.dictation_stream import Recognition, transcript
+from local_whisper_studio.desktop.windows_clipboard import WindowsClipboard
+
+
+def model_fixture(version: str = "1") -> DictationModel:
+    names = {"frontend": "frontend.onnx", "encoder": "encoder.onnx", "decoder": "decoder.onnx",
+             "joint": "joint.onnx", "config": "config.json", "tokens": "tokens.txt"}
+    return DictationModel.model_validate({
+        "id": "streaming-test", "version": version, "label": "Streaming test",
+        "adapter": "gigaam-rnnt-streaming", "languages": ["ru", "en"], "quantization": "int8",
+        "repo": "owner/model", "revision": "1" * 40, "subfolder": "export",
+        "artifacts": {
+            key: {"name": name, "bytes": len(name), "sha256": sha256(name.encode()).hexdigest()}
+            for key, name in names.items()
+        },
+    })
 
 
 def test_dictation_model_download_verifies_pinned_artifacts(tmp_path, monkeypatch):
-    data = b"model"
-    artifact = Artifact("encoder.onnx", len(data), sha256(data).hexdigest())
-    model = DictationModel(
-        "Streaming", "int8", "owner/model", "pinned", "export", {"encoder": artifact}
-    )
+    model = model_fixture()
+    artifact = model.artifacts["encoder"]
     requests = []
 
     def download(
@@ -25,25 +44,70 @@ def test_dictation_model_download_verifies_pinned_artifacts(tmp_path, monkeypatc
         subfolder: str,
         revision: str,
         local_dir: Path,
-        force_download: bool,
+        token: bool,
     ):
-        requests.append((repo, name, subfolder, revision, force_download))
+        requests.append((repo, name, subfolder, revision, token))
         target = local_dir / subfolder / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        target.write_bytes(name.encode())
         return target
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", download)
+    monkeypatch.setattr(dictation_models, "validate_cpu", lambda *_: None)
     path = tmp_path / "models"
     assert not model.ready(path)
     model.install(path)
     model.install(path)
     assert model.ready(path)
-    assert requests == [("owner/model", "encoder.onnx", "export", "pinned", False)]
+    assert requests == [
+        ("owner/model", file.name, "export", "1" * 40, False) for file in model.artifacts.values()
+    ]
     (path / artifact.name).write_bytes(b"wrong")
     model.install(path)
-    assert requests[-1] == ("owner/model", "encoder.onnx", "export", "pinned", True)
     assert artifact.verified(path / artifact.name)
+
+
+def test_catalog_keeps_verified_version_if_next_package_cannot_load(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    models = tmp_path / "models"
+
+    def prepare(version):
+        model = model_fixture(version)
+        (source / MANIFEST).write_text(model.model_dump_json(), encoding="utf-8")
+        for file in model.artifacts.values():
+            (source / file.name).write_bytes(file.name.encode())
+
+    def validate(model, stage):
+        assert model.ready(stage)
+        if model.version == "2":
+            raise ValueError("Not compatible with the CPU")
+
+    monkeypatch.setattr("local_whisper_studio.desktop.dictation_models.validate_cpu", validate)
+    prepare("1")
+    key = import_package(models, folder=str(source))
+    prepare("2")
+    with pytest.raises(ValueError, match="compatible with the CPU"):
+        import_package(models, folder=str(source))
+    assert catalog(models)[key].version == "1"
+    assert "streaming-test--2" not in catalog(models)
+    (source / "encoder.onnx").write_bytes(b"encoder.xxx")
+    with pytest.raises(ValueError, match="Missing or invalid package file"):
+        import_package(models, folder=str(source))
+
+
+def test_catalog_refresh_lists_new_version_without_installing(tmp_path, monkeypatch):
+    url = "https://public.example.test/studio-model.json"
+    installed = tmp_path / "imported" / "streaming-test--1"
+    installed.mkdir(parents=True)
+    (installed / MANIFEST).write_text(model_fixture().model_dump_json(), encoding="utf-8")
+    (installed / dictation_models.ORIGIN).write_text(url, encoding="utf-8")
+    monkeypatch.setattr(dictation_models, "fetch_manifest", lambda _: model_fixture("2"))
+    refresh_packages(tmp_path)
+    rows = catalog(tmp_path)
+    assert rows["streaming-test--1"].version == "1"
+    assert rows["streaming-test--2"].version == "2"
+    assert not (tmp_path / "imported" / "streaming-test--2").exists()
 
 
 def test_stream_text_keeps_the_partially_decoded_utf8_character_until_its_next_token():
@@ -254,10 +318,91 @@ def test_pause_confirms_last_word_and_next_phrase_gets_a_fresh_decoder(monkeypat
     for _ in range(4):
         assert phrases.feed(quiet) == ("", 0)
     assert phrases.feed(speech) == ("Первая", 0)
-    assert frames_by_phrase[0] == [3200]
+    assert frames_by_phrase[0] == [9600]
     assert phrases.feed(quiet) == ("Первая", 0)
     assert phrases.feed(quiet) == ("Первая", 0)
     assert phrases.feed(quiet) == ("Первая.", len("Первая."))
     assert phrases.feed(speech) == ("Первая. Вторая", len("Первая."))
-    assert frames_by_phrase[1] == [3200]
+    assert frames_by_phrase[1] == [4800]
     assert phrases.finish() == "Первая. Вторая."
+
+
+def test_auto_language_selects_only_when_both_passes_agree(monkeypatch):
+    class Decoder:
+        def __init__(self, model):
+            self.model = model
+
+        def feed(self, samples):
+            return self.model, len(samples)
+
+    monkeypatch.setattr(dictation_stream, "Utterances", Decoder)
+    samples = np.full(56_000, 0.05, dtype=np.float32)
+    for results, expected in [(["en", "ru"], "ru"), (["en", "en"], "en")]:
+        codes = iter(results)
+        recognition = Recognition(
+            "ru", "ru", ["ru", "en"], lambda _, codes=codes: next(codes), lambda x: x,
+        )
+        assert recognition.feed(samples[:24_000]) == ("", 0)
+        assert recognition.feed(samples[24_000:]) == (expected, len(samples))
+        assert recognition.language == expected
+
+
+@pytest.mark.parametrize("user_copies", [False, True])
+def test_paste_restores_all_formats_only_if_user_did_not_copy_again(monkeypatch, user_copies):
+    original = {13: b"original", 0xC001: b"formatted text"}
+    current = original.copy()
+    sequence = 1
+    owner = 0
+    changed = False
+
+    class User32:
+        def CreateWindowExW(self, *_):
+            return 1
+
+        def DestroyWindow(self, *_):
+            return True
+
+        def OpenClipboard(self, *_):
+            return True
+
+        def CloseClipboard(self):
+            nonlocal sequence, changed
+            if changed:
+                sequence += 1
+                changed = False
+            return True
+
+        def GetClipboardSequenceNumber(self):
+            return sequence
+
+        def GetClipboardOwner(self):
+            return owner
+
+    board = WindowsClipboard.__new__(WindowsClipboard)
+    board.user32 = User32()
+    board.snapshot = lambda: list(current.items())
+    board.allocate = dict
+    board.free = lambda _: None
+
+    def replace(contents):
+        nonlocal owner, current, changed
+        owner = 1
+        changed = True
+        current = contents.copy()
+        contents.clear()
+
+    board.replace = replace
+    monkeypatch.setattr("local_whisper_studio.desktop.windows_clipboard.sleep", lambda _: None)
+
+    def deliver(unchanged):
+        nonlocal owner, sequence
+        assert unchanged()
+        assert current == {13: "spoken\0".encode("utf-16-le")}
+        if user_copies:
+            replace({13: b"new clipboard"})
+            owner = 2
+            sequence += 1
+        return "ready"
+
+    assert board.paste("spoken", deliver) == "ready"
+    assert current == ({13: b"new clipboard"} if user_copies else original)

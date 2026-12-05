@@ -1,5 +1,5 @@
-import { join } from 'node:path'
-import { writeFile } from 'node:fs/promises'
+import { basename, join, resolve } from 'node:path'
+import { copyFile, writeFile } from 'node:fs/promises'
 import {
   app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, screen,
   safeStorage, session, shell, Tray,
@@ -8,6 +8,7 @@ import type { DictationCommand, DictationSize, FileKind, MeetingSummary, Snapsho
 import { args, command, data, Engine } from './engine'
 import { Diagnostics, persistentEvent, safeError } from './diagnostics'
 import { DictationTrace, type TracedDictationUpdate } from './dictationTrace'
+import { dictationAccelerator } from './dictationShortcut'
 import { wavResponse } from './media'
 import { wordsFor } from '../shared/i18n'
 import { NativeCapture } from './nativeCapture'
@@ -23,6 +24,16 @@ let dictationSize: DictationSize = 'button'
 let finishDictationDrag: ((apply: boolean) => void) | undefined
 let dictationSession: symbol | undefined
 let dictationStart: ReturnType<typeof startDictation> | undefined
+let dictationPrefs: Snapshot['settings'] = {}
+let firstDictationPacket: number | undefined
+let firstDraft = false
+let firstInsertion = false
+const defaultDictationHotkey = 'Alt+CommandOrControl+Space'
+let dictationHotkey = defaultDictationHotkey
+let dictationHold = false
+let changingHotkey = false
+let holdPending = false
+let holdDown = false
 let warmedDictationModel: string | undefined
 let tray: Tray | undefined
 let quitting = false
@@ -36,6 +47,7 @@ let closeMcp: (() => void) | undefined
 const capture = new NativeCapture()
 const deferred: StudioEvent[] = []
 const dictationEngine = new Engine(() => {}, () => { warmedDictationModel = undefined }, '--dictation-worker')
+const shortcutEngine = new Engine(() => {}, () => {}, '--shortcut-worker')
 
 const methods = new Set([
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
@@ -44,7 +56,9 @@ const methods = new Set([
   'meetingFile', 'attachMeetingFile', 'suggestMeetingFiles', 'setOAuthClient', 'setEventTags', 'setRecordingTags', 'renameRecordingTag',
   'recordMetadata', 'recordingStatus', 'inspectMediaBatch', 'submitTranscriptionBatch', 'batchStatus', 'tasks', 'locateSource', 'linkMeeting', 'rediarize', 'summarySettings', 'saveSummaryPrompt', 'saveSummaryAgent', 'summaryDefault', 'removeSummaryItem',
   'summarize', 'openSummary', 'summaryMarkdown', 'promptHistory', 'openPromptDirectory', 'downloadPrompt',
-  'dictationTrace',
+  'dictationTrace', 'importModel', 'refreshModelCatalog',
+  'editTranscriptLine', 'editTranscriptLines', 'updatePerson', 'linkParticipant',
+  'setTagColor', 'downloadRecordingDocument', 'showLocalExport',
 ])
 const icon = join(app.getAppPath(), 'resources', 'icon.png')
 const liveIcon = join(app.getAppPath(), 'resources', 'icon-recording.png')
@@ -105,11 +119,37 @@ async function runCommand(method: string, fields: Record<string, unknown> = {}) 
     case 'snapshot': return currentSnapshot()
     case 'liveSnapshot': return currentSnapshot(true)
     case 'preferences': {
-      const result = await engine.call(method, fields)
-      const values = fields.values as Partial<Snapshot['settings']> | undefined
+      let values = fields.values as Partial<Snapshot['settings']> | undefined
+      const changesShortcut = values?.dictation_hotkey !== undefined || values?.dictation_hold !== undefined
+      if (changesShortcut && changingHotkey) throw new Error('Wait for the shortcut change to finish.')
+      let next = values?.dictation_hotkey ?? dictationHotkey
+      const hold = values?.dictation_hold ?? dictationHold
+      if (changesShortcut) {
+        next = checkDictationHotkey(next, hold)
+        values = { ...values, dictation_hotkey: next }
+        fields = { ...fields, values }
+        if (next !== dictationHotkey && !registerDictationHotkey(next)) {
+          throw new Error(wordsFor(snapshot?.settings.locale).dictationShortcutConflict)
+        }
+        changingHotkey = true
+      }
+      let result: unknown
+      try {
+        result = await engine.call(method, fields)
+        if (changesShortcut) {
+          if (next !== dictationHotkey) globalShortcut.unregister(dictationHotkey)
+          dictationHotkey = next
+          dictationHold = hold
+          if (hold) void shortcutEngine.call('ready').catch(() => {})
+        }
+      } catch (error) {
+        if (changesShortcut && next !== dictationHotkey) globalShortcut.unregister(next)
+        throw error
+      } finally {
+        if (changesShortcut) changingHotkey = false
+      }
       if (snapshot && values) {
-        if (values.theme) snapshot.settings.theme = values.theme
-        if (typeof values.dictation_widget === 'boolean') snapshot.settings.dictation_widget = values.dictation_widget
+        Object.assign(snapshot.settings, values)
       }
       if (values?.theme) {
         dictation?.webContents.send('studio:event', { event: 'themeChanged', data: { theme: values.theme } })
@@ -147,6 +187,21 @@ async function runCommand(method: string, fields: Record<string, unknown> = {}) 
       if (!item?.available || !item.path) throw new Error('The Markdown summary is missing.')
       const error = await shell.openPath(item.path)
       if (error) shell.showItemInFolder(item.path)
+      return
+    }
+    case 'downloadRecordingDocument': {
+      if (fields.kind !== 'result' && fields.kind !== 'summary') throw new Error('Choose a transcript or summary.')
+      const source = await engine.call<string>('location', { id: fields.id, kind: fields.kind })
+      const options = { defaultPath: basename(source), filters: [{ name: 'Markdown', extensions: ['md'] }] }
+      const target = main ? await dialog.showSaveDialog(main, options) : await dialog.showSaveDialog(options)
+      if (!target.canceled && target.filePath && resolve(target.filePath) !== resolve(source)) {
+        await copyFile(source, target.filePath)
+      }
+      return
+    }
+    case 'showLocalExport': {
+      const path = await engine.call<string>('location', { id: fields.id, kind: 'source', destination: fields.destination })
+      shell.showItemInFolder(path)
       return
     }
     default: return engine.call(method, fields)
@@ -246,7 +301,7 @@ async function changeRecording(start: boolean, fields: Record<string, unknown>) 
     if (!main) throw new Error('Open the main window to start recording.')
     const mode = fresh.settings.capture_mode ?? 'screen'
     await capture.start(main.webContents, fresh.paths.recordings, mode,
-                        mode === 'screen' && process.platform === 'win32', metadata)
+                        mode === 'screen' && process.platform === 'win32', metadata, fresh.settings.audio_input)
   } else if (!start && fresh.obs.recording) {
     await engine.call('obsStop')
   } else if (start) {
@@ -347,6 +402,35 @@ function toggleDictation() {
   showDictation(true)
 }
 
+function checkDictationHotkey(key: string, hold: boolean) {
+  const words = wordsFor(snapshot?.settings.locale)
+  const accelerator = dictationAccelerator(key, hold, process.platform)
+  if (!accelerator) throw new Error(hold ? words.dictationHoldFunctionKey : words.dictationShortcutInvalid)
+  return accelerator
+}
+
+function registerDictationHotkey(key: string) {
+  try {
+    return globalShortcut.register(key, () => {
+      if (closing || key !== dictationHotkey) return
+      if (!dictationHold) { toggleDictation(); return }
+      if (holdPending || dictationSession) return
+      holdPending = holdDown = true
+      showDictation(false)
+      if (!dictation?.webContents.isLoading()) {
+        dictation?.webContents.send('studio:event', { event: 'dictationHoldStart', data: {} })
+      }
+      void shortcutEngine.call('watchRelease', { key: 0x6F + Number(key.slice(1)) }).finally(() => {
+        holdPending = holdDown = false
+        if (dictationSession) void dictationEngine.call('stopDelivery').catch(() => {})
+        if (!dictation?.webContents.isLoading()) {
+          dictation?.webContents.send('studio:event', { event: 'dictationHoldStop', data: {} })
+        }
+      }).catch(() => {})
+    })
+  } catch { return false }
+}
+
 function stopDictationDrag(apply = false) {
   finishDictationDrag?.(apply)
   finishDictationDrag = undefined
@@ -400,6 +484,7 @@ function showDictation(start: boolean) {
     widget.webContents.send('studio:event', {
       event: 'themeChanged', data: { theme: snapshot?.settings.theme ?? 'system' },
     })
+    if (holdDown) widget.webContents.send('studio:event', { event: 'dictationHoldStart', data: {} })
   })
   widget.on('close', () => {
     stopDictationDrag()
@@ -412,12 +497,14 @@ function showDictation(start: boolean) {
 }
 
 function armDictation() {
-  if (closing || pcmProbe || capture.active || recordingCommand || dictationSession) {
+  if (closing || pcmProbe || capture.active || recordingCommand || dictationSession || snapshot?.recording?.active) {
     diagnostics.write('system', 'dictation.start.blocked', { reason: 'captureBusy' })
     throw new Error('Stop the current recording or microphone test first.')
   }
   const token = Symbol('dictation')
   dictationSession = token
+  firstDictationPacket = undefined
+  firstDraft = firstInsertion = false
   dictationTrace.start(token)
   diagnostics.write('system', 'dictation.armed')
   return token
@@ -430,7 +517,7 @@ async function startDictation(token: symbol) {
     dictation?.setFocusable(false)
     if (draftOnly) dictation?.blur()
     dictationTrace.event(token, 'field.pin', { draftOnly })
-    await dictationEngine.call('pin', { draftOnly })
+    await dictationEngine.call('pin', { draftOnly, method: dictationPrefs.dictation_delivery ?? 'direct' })
     if (dictationSession !== token) return
     phase = 'catalog'
     const fresh = await currentSnapshot(true)
@@ -440,10 +527,13 @@ async function startDictation(token: symbol) {
     warmedDictationModel = model.id
     phase = 'model'
     dictationTrace.event(token, 'model.start', { model: model.id })
-    const update = await tracedDictationCall(token, 'start', { model: model.id })
+    const update = await tracedDictationCall(token, 'start', {
+      model: model.id, language: dictationPrefs.dictation_language,
+      languages: dictationPrefs.dictation_languages,
+    })
     if (dictationSession !== token) return
     diagnostics.write('system', 'dictation.ready', { model: model.id, target: update.target })
-    return { ...update, model: model.label ?? model.id }
+    return { ...update, model: update.model ?? model.label ?? model.id }
   } catch (error) {
     if (dictationSession !== token) return
     diagnostics.write('system', 'dictation.start.failed', { phase }, 'error')
@@ -459,6 +549,17 @@ async function tracedDictationCall(token: symbol, phase: 'start' | 'audio' | 'fi
       ...args, trace: dictationTrace.accepts(token),
     })
     dictationTrace.update(token, phase, { ...update, trace })
+    if (dictationSession === token && firstDictationPacket !== undefined) {
+      const latencyMs = Math.round(performance.now() - firstDictationPacket)
+      if (!firstDraft && (update.draft || update.confirmed)) {
+        firstDraft = true
+        diagnostics.write('system', 'dictation.firstDraft', { latencyMs })
+      }
+      if (!firstInsertion && update.inserted) {
+        firstInsertion = true
+        diagnostics.write('system', 'dictation.firstInsertion', { latencyMs })
+      }
+    }
     return update
   } catch (error) {
     if (phase !== 'start') dictationTrace.event(token, phase + '.error', { message: safeError(String(error)) })
@@ -472,7 +573,31 @@ async function dictationCommand(action: DictationCommand, value: unknown) {
       if (value === 'start') startDictationDrag()
       else if (value === 'stop') stopDictationDrag(true)
       return
-    case 'start': return dictationStart ??= startDictation(armDictation())
+    case 'arm': {
+      const token = armDictation()
+      let preferences
+      try { preferences = { ...(snapshot ?? await currentSnapshot(true)).settings } }
+      catch (error) { settleDictationSession(token, 'session.cancel'); throw error }
+      if (dictationSession !== token) return
+      dictationPrefs = preferences
+      return { confirmed: '', draft: '', target: 'noField', capture: {
+        input: dictationPrefs.audio_input ?? '', output: dictationPrefs.audio_output ?? '',
+        signal: dictationPrefs.dictation_signal ?? true,
+      } }
+    }
+    case 'start':
+      if (dictationSession) return dictationStart ??= startDictation(dictationSession)
+      return
+    case 'firstPacket':
+      if (dictationSession) firstDictationPacket ??= performance.now()
+      return
+    case 'settings': {
+      showMain()
+      const event = { event: 'dictationSettings', data: {} }
+      if (main?.webContents.isLoading()) deferred.push(event)
+      else main?.webContents.send('studio:event', event)
+      return
+    }
     case 'stopDelivery':
       if (dictationSession) await dictationEngine.call('stopDelivery')
       return
@@ -665,11 +790,22 @@ else {
     closeMcp?.()
     globalShortcut.unregisterAll()
     dictationEngine.close()
+    shortcutEngine.close()
     engine.close()
   })
   void app.whenReady().then(() => {
     diagnostics.write('system', 'app.started', { version: app.getVersion() })
-    globalShortcut.register('CommandOrControl+Alt+Space', toggleDictation)
+    registerDictationHotkey(dictationHotkey)
+    void currentSnapshot(true).then(({ settings }) => {
+      const hold = settings.dictation_hold ?? false
+      const key = checkDictationHotkey(settings.dictation_hotkey ?? defaultDictationHotkey, hold)
+      if (key === dictationHotkey || registerDictationHotkey(key)) {
+        if (key !== dictationHotkey) globalShortcut.unregister(dictationHotkey)
+        dictationHotkey = key
+        dictationHold = hold
+        if (hold) void shortcutEngine.call('ready').catch(() => {})
+      }
+    }).catch(() => {})
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
       const recording = capture.active?.owner === contents
       const microphone = details.isMainFrame && permission === 'media' && 'mediaTypes' in details

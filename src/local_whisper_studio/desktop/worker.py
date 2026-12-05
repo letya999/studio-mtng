@@ -14,6 +14,7 @@ def main() -> None:
     parser.add_argument("--health", action="store_true")
     parser.add_argument("--diarize-worker", action="store_true")
     parser.add_argument("--dictation-worker", action="store_true")
+    parser.add_argument("--shortcut-worker", action="store_true")
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--speech", type=Path)
     parser.add_argument("--output", type=Path)
@@ -66,6 +67,11 @@ def main() -> None:
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if args.shortcut_worker:
+        from local_whisper_studio.desktop.dictation_input import serve_shortcut
+
+        serve_shortcut()
+        return
     if args.dictation_worker:
         from local_whisper_studio.desktop.dictation_stream import serve as serve_dictation
 

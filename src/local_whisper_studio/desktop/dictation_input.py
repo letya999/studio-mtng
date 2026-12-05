@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
 from ntpath import basename
-from time import monotonic
+from time import monotonic, sleep
 from typing import Protocol
 
 
@@ -21,6 +22,9 @@ class FocusedField:
 class InputBackend(Protocol):
     def focused_field(self) -> FocusedField | None: ...
     def insert(self, text: str, target: FocusedField, cancelled: Callable[[], bool]) -> str: ...
+    def paste(
+        self, text: str, target: FocusedField, cancelled: Callable[[], bool], method: str,
+    ) -> str: ...
 
 
 class DictationInput:
@@ -30,6 +34,7 @@ class DictationInput:
         pin: bool = True,
         previous_target: FocusedField | None = None,
         cancelled: Callable[[], bool] = lambda: False,
+        method: str = "direct",
     ):
         self.backend = backend
         self.target = backend.focused_field() if backend and pin else None
@@ -37,6 +42,7 @@ class DictationInput:
         self.written = ""
         self.blocked = False
         self.cancelled = cancelled
+        self.method = method
         self.checked_at = 0.0
         self.last_status = "ready"
 
@@ -66,7 +72,10 @@ class DictationInput:
                 self.checked_at = monotonic()
             return self.last_status
         chunk = delta if self.written else self.separator + delta
-        status = self.backend.insert(chunk, self.target, self.cancelled)
+        status = (
+            self.backend.insert(chunk, self.target, self.cancelled) if self.method == "direct"
+            else self.backend.paste(chunk, self.target, self.cancelled, self.method)
+        )
         self.last_status = status
         self.checked_at = monotonic()
         if status == "ready":
@@ -107,7 +116,8 @@ class StreamingDelivery:
         target = self.status
         if insertion.target and insertion.cancelled() and confirmed != insertion.written:
             target = "paused"
-        return {"confirmed": confirmed, "draft": draft, "target": target}
+        return {"confirmed": confirmed, "draft": draft, "target": target,
+                "inserted": bool(insertion.written)}
 
 
 class GuiThreadInfo(ctypes.Structure):
@@ -185,6 +195,7 @@ class WindowsInput:
         self.kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
         self.kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         self.kernel32.CloseHandle.restype = wintypes.BOOL
+        self.clipboard = None
 
     def window_app(self, window: int | None) -> str | None:
         pid = wintypes.DWORD()
@@ -293,6 +304,66 @@ class WindowsInput:
         sent = self.user32.SendInput(len(inputs), inputs, ctypes.sizeof(Input))
         return "ready" if sent == len(inputs) else "blocked"
 
+    def paste(
+        self, text: str, target: FocusedField, cancelled: Callable[[], bool], method: str,
+    ) -> str:
+        from .windows_clipboard import WindowsClipboard
+
+        keys = {"ctrl-v": (0x11, 0x56), "ctrl-shift-v": (0x11, 0x10, 0x56),
+                "shift-insert": (0x10, 0x2D)}[method]
+
+        def focused() -> bool:
+            return (
+                not cancelled() and self.focused_field() == target and not cancelled()
+                and not any(self.user32.GetAsyncKeyState(key) & 0x8000
+                            for key in (0x10, 0x11, 0x12, 0x5B, 0x5C))
+            )
+
+        def deliver(clipboard_unchanged: Callable[[], bool]) -> str:
+            events = [*(KeyboardInput(key, 0, int(key == 0x2D), 0, 0) for key in keys),
+                      *(KeyboardInput(key, 0, 2 | int(key == 0x2D), 0, 0)
+                        for key in reversed(keys))]
+            inputs = (Input * len(events))(*(Input(1, InputValue(keyboard=key)) for key in events))
+            if not focused() or not clipboard_unchanged() or cancelled():
+                return "paused"
+            sent = self.user32.SendInput(len(inputs), inputs, ctypes.sizeof(Input))
+            if released := min(sent, len(inputs) - sent):
+                releases = (Input * released)(*inputs[-released:])
+                self.user32.SendInput(len(releases), releases, ctypes.sizeof(Input))
+            return "ready" if sent == len(inputs) else "blocked"
+
+        if "\0" in text or not focused():
+            return "paused"
+        if self.clipboard is None:
+            self.clipboard = WindowsClipboard(self.user32)
+        return self.clipboard.paste(text, deliver)
+
 
 def windows_input() -> WindowsInput | None:
     return WindowsInput() if sys.platform == "win32" else None
+
+
+def serve_shortcut() -> None:
+    # Keep key release independent of model initialization and inference.
+    backend = windows_input()
+    for line in sys.stdin:
+        request = {}
+        try:
+            message = json.loads(line)
+            if not isinstance(message, dict):
+                raise ValueError("Invalid shortcut command.")
+            request = message
+            method = request["method"]
+            if method == "watchRelease":
+                key = request.get("args", {}).get("key")
+                if backend is None or type(key) is not int or not 0x75 <= key <= 0x87:
+                    raise ValueError("Choose a function key from F6 to F24.")
+                expires = monotonic() + 120
+                while backend.user32.GetAsyncKeyState(key) & 0x8000 and monotonic() < expires:
+                    sleep(0.02)
+            elif method != "ready":
+                raise ValueError("Unknown shortcut command.")
+            reply = {"id": request["id"], "result": None}
+        except (KeyError, TypeError, ValueError) as error:
+            reply = {"id": request.get("id"), "error": str(error)}
+        print(json.dumps(reply), flush=True)

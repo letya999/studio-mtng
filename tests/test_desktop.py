@@ -79,6 +79,33 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
     assert [item["id"] for item in picked] == [event["id"], other["id"]]
 
 
+@pytest.mark.parametrize("fields, expected", [
+    ({"location": "https://telemost.yandex.ru/j/123456789"}, "https://telemost.yandex.ru/j/123456789"),
+    ({
+        "conferenceData": {"entryPoints": [
+            {"entryPointType": "phone", "uri": "tel:+10000000000"},
+            {"entryPointType": "video", "uri": "https://meet.google.com/abc-defg-hij"},
+        ]},
+        "location": "https://telemost.yandex.ru/j/123456789",
+    }, "https://meet.google.com/abc-defg-hij"),
+    ({"description": '<a href="https://meet.google.com/abc-defg-hij?a=1&amp;b=2">Join</a>'},
+     "https://meet.google.com/abc-defg-hij?a=1&b=2"),
+    ({"location": "https://meet.google.com.example.test/abc-defg-hij"}, ""),
+])
+def test_google_event_uses_a_real_conference_address(fields, expected):
+    calendar = {"id": "a", "name": "Work", "color": "#54667d"}
+    event = google_event("account", calendar, {
+        "id": "event",
+        "start": {"dateTime": "2026-12-02T11:00:00+03:00"},
+        "end": {"dateTime": "2026-12-02T12:00:00+03:00"},
+        "htmlLink": "https://calendar.google.com/calendar/event?eid=example",
+        **fields,
+    })
+    assert event["meeting_url"] == expected
+    assert event["url"] == "https://calendar.google.com/calendar/event?eid=example"
+    assert event["links"][:1] == ([expected] if expected else [])
+
+
 def test_obs_duplicate_stop_inserts_one_inbox_item(archive, tmp_path):
     store, jobs, emitted = archive
     fixture = tmp_path / "capture.mkv"
@@ -178,7 +205,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     result = store.job(job_id)
     assert result["state"] == "ready"
     assert Path(result["source"]) == media
-    assert Path(result["result"]).name.endswith(" — Команда Б.md")
+    assert Path(result["result"]).name == "Команда Б.md"
     assert media.read_bytes() == b"test audio"
     assert [entry["stage"] for name, entry in emitted if name == "jobStage"] == [
         "extract",
@@ -212,6 +239,19 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     assert store.job(job_id)["overrides"] == {"2": "Олег"}
     assert find_transcripts(store.path, "Команда")[0]["path"] == str(moved)
     assert find_transcripts(store.path, "другая") == []
+
+    jobs.edit_transcript_line(job_id, 1, 4, 6, text="Исправленная фраза", speaker_id="SPEAKER_01")
+    jobs.name_speakers(job_id, {"SPEAKER_01": "Мария"}, {"2": "Олег"})
+    segments = jobs.transcript(job_id)["segments"]
+    assert [line["speaker"] for line in segments] == ["Мария", "Мария", "Олег"]
+    assert [line["text"] for line in segments] == [
+        "Первая фраза", "Исправленная фраза", "Третья фраза",
+    ]
+    assert segments[1]["speaker_id"] == "SPEAKER_00"
+    assert "Исправленная фраза" in moved.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="changed"):
+        jobs.edit_transcript_line(job_id, 1, 8, 11, text="Wrong segment")
+    assert "Wrong segment" not in moved.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("silent", [True, False])
@@ -387,7 +427,9 @@ def test_native_capture_publishes_one_managed_job(archive):
     audio = folder / "source.webm"
     audio.write_bytes(b"captured audio")
     job = jobs.native_finished(id)
-    assert job["origin"] == "native" and job["source"] == str(audio)
+    assert job["origin"] == "native" and Path(job["source"]).name == "Microphone recording.webm"
+    assert Path(job["source"]).read_bytes() == b"captured audio"
+    assert not audio.exists()
     assert job["state"] == "queued"
     assert jobs.native_finished(id) == job
     assert len(emitted) == 1 and emitted[0][0] == "recorded"
@@ -957,24 +999,62 @@ def test_local_export_moves_materials_and_materials_reports_full_paths(tmp_path)
         import time
         time.sleep(0.02)
     assert not video.exists() and not transcript.exists() and not summary.exists()
-    assert (tmp_path / "video" / "meeting.mp4").is_file()
-    assert (tmp_path / "transcript" / "meeting.md").is_file()
-    assert (tmp_path / "summary" / "meeting.md").is_file()
-    assert Path(studio.store.job(job_id)["source"]) == tmp_path / "video" / "meeting.mp4"
+    assert (tmp_path / "video" / "Meeting.mp4").is_file()
+    assert (tmp_path / "transcript" / "Meeting.md").is_file()
+    assert (tmp_path / "summary" / "Meeting — Summary.md").is_file()
+    assert Path(studio.store.job(job_id)["source"]) == tmp_path / "video" / "Meeting.mp4"
     assert Path(studio.store.job(job_id)["result"]) == (
-        tmp_path / "transcript" / "meeting.md"
+        tmp_path / "transcript" / "Meeting.md"
     )
     assert Path(studio.store.record("meeting_summaries", job_id)["path"]) == (
-        tmp_path / "summary" / "meeting.md"
+        tmp_path / "summary" / "Meeting — Summary.md"
     )
     materials = studio.materials(job_id)
-    assert materials["video_path"] == str((tmp_path / "video" / "meeting.mp4").resolve())
-    assert materials["transcript_path"] == str((tmp_path / "transcript" / "meeting.md").resolve())
-    assert materials["summary_path"] == str((tmp_path / "summary" / "meeting.md").resolve())
+    assert materials["video_path"] == str((tmp_path / "video" / "Meeting.mp4").resolve())
+    assert materials["transcript_path"] == str((tmp_path / "transcript" / "Meeting.md").resolve())
+    assert materials["summary_path"] == str(
+        (tmp_path / "summary" / "Meeting — Summary.md").resolve()
+    )
     opened = studio.transcript(job_id)["job"]
     assert opened["video_path"] == materials["video_path"]
     assert opened["transcript_path"] == materials["transcript_path"]
     assert opened["summary_path"] == materials["summary_path"]
+
+
+def test_rename_old_meeting_updates_managed_file_paths(tmp_path):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    id = "6" * 32
+    started = "2025-01-01T10:00:00+00:00"
+    recording = studio.paths.recordings_dir / id / "source.webm"
+    transcript = studio.paths.outputs_dir / id / "old.md"
+    summary = transcript.with_name("meeting-summary.md")
+    recording.parent.mkdir(parents=True)
+    transcript.parent.mkdir(parents=True)
+    recording.write_bytes(b"recording")
+    transcript.write_text("# Old transcript", encoding="utf-8")
+    summary.write_text("# Old summary", encoding="utf-8")
+    studio.store.add_job(id=id, source=str(recording), title="Old", started=started, ended=started,
+                         origin="native", state="ready", result=str(transcript), stem="old")
+    studio.store.put("meeting_summaries", {
+        "id": id, "status": "ready", "path": str(summary), "updated_at": started,
+    })
+    collision = summary.with_name("Review QA — Summary.md")
+    collision.write_text("Existing", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        studio.link_meeting(id, {"title": "Review: QA"})
+    assert studio.store.job(id)["title"] == "Old"
+    assert recording.exists() and transcript.exists() and summary.exists()
+    assert collision.read_text(encoding="utf-8") == "Existing"
+
+    collision.unlink()
+    renamed = studio.link_meeting(id, {"title": "Review: QA"})
+    assert Path(renamed["source"]).name == "Review QA.webm"
+    assert Path(renamed["source"]).read_bytes() == b"recording"
+    assert Path(renamed["result"]).name == "Review QA.md"
+    assert Path(renamed["result"]).read_text(encoding="utf-8") == "# Old transcript"
+    assert collision.read_text(encoding="utf-8") == "# Old summary"
+    assert studio.store.record("meeting_summaries", id)["path"] == str(collision)
+    assert not any(path.exists() for path in (recording, transcript, summary))
 
 
 
@@ -1079,12 +1159,16 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
         "release", "Offline"
     ]
     studio.update_recording_tags(second, ["Release"])
+    studio.set_tag_color("Release", "lilac")
+    assert studio.snapshot()["tag_colors"] == {"Release": "lilac", "release": "lilac"}
     result = studio.rename_recording_tag("release", "Launch")
     assert result == {"tag": "Launch", "count": 2}
     tags = studio.store.recording_tags()
     assert tags[first] == ["Launch", "Offline"]
     assert tags[second] == ["Launch"]
     assert studio.store.event_tags()["event"] == ["Launch"]
+    reopened = Studio(studio.paths.data_dir, lambda *_: None)
+    assert reopened.snapshot()["tag_colors"] == {"Launch": "lilac"}
     assert studio.update_recording_tags(first, []) == []
     assert first not in studio.store.recording_tags()
 

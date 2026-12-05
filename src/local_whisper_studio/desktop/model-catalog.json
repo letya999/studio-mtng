@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "label": "GigaAM v4 RNN-T Streaming",
+      "quantization": "int8",
+      "repo": "ai-babai/gigaam-v4-onnx",
+      "revision": "b383b237364db47ff2e0682cde51be5396c97b7b",
+      "subfolder": "rnnt-streaming-640ms",
+      "artifacts": {
+        "frontend": {
+          "name": "v4_rnnt_640ms_stream_frontend.onnx",
+          "bytes": 3228803,
+          "sha256": "ace0f495c4f57cf8c09e1c961e7b811693b26066627bd7e2dddb46548fe2a570"
+        },
+        "encoder": {
+          "name": "v4_rnnt_640ms_stream_step.int8.onnx",
+          "bytes": 241144602,
+          "sha256": "c0eb2185b884ceaef5f0ab79d01f6032591577f1aabbf04b85e7e157436ed69c"
+        },
+        "decoder": {
+          "name": "v4_rnnt_640ms_e2e_decoder.onnx",
+          "bytes": 4599971,
+          "sha256": "9d670e5d65660991c9b4bc634ebbbb1833b7ae2e591bcdf02b64087742fc9012"
+        },
+        "joint": {
+          "name": "v4_rnnt_640ms_e2e_joint.onnx",
+          "bytes": 2712939,
+          "sha256": "2562c6928dddd340910e8fec75094417d7cbadea7dcea7d4df99892397a19cff"
+        },
+        "tokens": {
+          "name": "tokens.e2e.txt",
+          "bytes": 9982,
+          "sha256": "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923"
+        },
+        "config": {
+          "name": "v4_rnnt_640ms.streaming.json",
+          "bytes": 6203,
+          "sha256": "f2f4f3013a96a30064a6d784ef9dff72769c578f6818565c090c3f712ba96204"
+        }
+      },
+      "id": "gigaam-v4-rnnt-streaming-640ms",
+      "version": "1",
+      "adapter": "gigaam-rnnt-streaming",
+      "languages": [
+        "ru",
+        "en"
+      ],
+      "quality": [
+        {
+          "language": "ru",
+          "wer": 2.89,
+          "source": "ai-babai · FLEURS, 16 clips per language",
+          "url": "https://huggingface.co/ai-babai/gigaam-v4-onnx#accuracy-and-cpu-speed"
+        },
+        {
+          "language": "en",
+          "wer": 6.56,
+          "source": "ai-babai · FLEURS, 16 clips per language",
+          "url": "https://huggingface.co/ai-babai/gigaam-v4-onnx#accuracy-and-cpu-speed"
+        }
+      ]
+    },
+    {
+      "id": "whisper-tiny-language-id",
+      "version": "1",
+      "adapter": "whisper-language-id",
+      "label": "Whisper Tiny · Language ID",
+      "quantization": "int8",
+      "repo": "csukuangfj/sherpa-onnx-whisper-tiny",
+      "revision": "65176e2deb88badc814a94058666cadccc29b61c",
+      "languages": [],
+      "artifacts": {
+        "encoder": {
+          "name": "tiny-encoder.int8.onnx",
+          "bytes": 12937772,
+          "sha256": "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434"
+        },
+        "decoder": {
+          "name": "tiny-decoder.int8.onnx",
+          "bytes": 89855401,
+          "sha256": "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925"
+        }
+      }
+    }
+  ],
+  "recordings": {
+    "gigaam-v3-e2e-rnnt": {
+      "role": "russian",
+      "quantization": "int8",
+      "languages": [
+        "ru"
+      ]
+    },
+    "gigaam-v3-e2e-ctc": {
+      "role": "fast_russian",
+      "quantization": "int8",
+      "languages": [
+        "ru"
+      ]
+    },
+    "nemo-parakeet-tdt-0.6b-v3": {
+      "role": "multilingual",
+      "quantization": "int8",
+      "languages": [
+        "bg",
+        "hr",
+        "cs",
+        "da",
+        "nl",
+        "en",
+        "et",
+        "fi",
+        "fr",
+        "de",
+        "el",
+        "hu",
+        "it",
+        "lv",
+        "lt",
+        "mt",
+        "pl",
+        "pt",
+        "ro",
+        "sk",
+        "sl",
+        "es",
+        "sv",
+        "ru",
+        "uk"
+      ]
+    }
+  }
+}

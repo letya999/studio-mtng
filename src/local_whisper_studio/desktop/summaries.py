@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from .jobs import media_stem
+from .jobs import material_name, media_stem
 from .prompts import DEFAULT_PROMPT, Prompts
 from .store import Record, Store
 
@@ -98,9 +98,7 @@ class Summaries:
         reserved = {(job.get("stem") or media_stem(job)).casefold() + ".md"}
         if job.get("result"):
             reserved.add(Path(job["result"]).name.casefold())
-        name = "meeting-summary.md"
-        if name in reserved:
-            name = "meeting-notes.md"
+        name = material_name(job, ".md", "summary")
         target = Path(path or previous.get("path") or folder / name)
         trusted_previous = bool(
             previous.get("path") and target.resolve() == Path(previous["path"]).resolve()

@@ -3,15 +3,18 @@ from __future__ import annotations
 import base64
 import json
 import sys
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
+from math import prod
 from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
 from typing import TYPE_CHECKING
 
 from .dictation_input import DictationInput, StreamingDelivery, windows_input
-from .dictation_models import DICTATION_MODELS, DictationModel
+from .dictation_models import DictationModel, catalog, model_path
 
 if TYPE_CHECKING:
     import numpy as np
@@ -19,18 +22,17 @@ if TYPE_CHECKING:
 
 
 class CpuModel:
-    def __init__(self, path: Path, model: DictationModel):
+    def __init__(self, path: Path, model: DictationModel, *, from_bytes: bool = False):
         import onnxruntime as ort
         from onnx_asr.preprocessors.numpy_preprocessor import GigaamPreprocessorNumpy
 
         if not model.ready(path):
             raise ValueError("Download the dictation model from Models first.")
-        if not all(file.verified(path / file.name) for file in model.artifacts.values()):
-            raise ValueError(
-                "The dictation model files failed verification. Reinstall it from Models."
-            )
+        model.verify(path)
         files = {key: path / file.name for key, file in model.artifacts.items()}
         self.manifest = json.loads(files["config"].read_text(encoding="utf-8"))
+        validate_stream_manifest(self.manifest)
+        self.label = model.label
         pieces = (
             line.rsplit(" ", 1) for line in files["tokens"].read_text(encoding="utf-8").splitlines()
         )
@@ -41,11 +43,53 @@ class CpuModel:
         options.inter_op_num_threads = 1
         self.sessions = {
             key: ort.InferenceSession(
-                str(files[key]), sess_options=options, providers=["CPUExecutionProvider"]
+                files[key].read_bytes() if from_bytes else str(files[key]),
+                sess_options=options, providers=["CPUExecutionProvider"],
             )
             for key in ("frontend", "encoder", "decoder", "joint")
         }
         self.extract_features = GigaamPreprocessorNumpy("gigaam_v3")
+
+
+def validate_stream_manifest(manifest: dict) -> None:
+    fields = ("subsampling_factor", "future_context_ms", "frame_shift_ms")
+    if any(type(manifest[field]) not in {int, float} or manifest[field] <= 0 for field in fields):
+        raise ValueError("The model declares an invalid audio frame size.")
+    factor, window, shift = (manifest[field] for field in fields)
+    if type(factor) is not int or not 1 <= factor * (window // shift) <= 1024:
+        raise ValueError("The model declares an unsupported streaming block size.")
+    cells = 0
+    for layer in (manifest["states"], manifest["frontend"]["states"]):
+        if len(layer) > 128:
+            raise ValueError("The model declares too many streaming states.")
+        for item in layer:
+            shape = item["shape"]
+            valid_shape = 1 <= len(shape) <= 6 and all(
+                type(dim) is int and 0 <= dim <= 32768 for dim in shape
+            )
+            if item["dtype"] not in {"float32", "int64", "int32"} or not valid_shape:
+                raise ValueError("The model declares an unsupported streaming state.")
+            cells += prod(shape)
+    if cells > 32 * 1024 * 1024:
+        raise ValueError("The model requires too much streaming state memory.")
+
+
+class LanguageDetector:
+    def __init__(self, path: Path, model: DictationModel):
+        import sherpa_onnx
+
+        model.verify(path)
+        files = {key: str(path / file.name) for key, file in model.artifacts.items()}
+        config = sherpa_onnx.SpokenLanguageIdentificationConfig(
+            whisper=sherpa_onnx.SpokenLanguageIdentificationWhisperConfig(**files),
+            num_threads=2, provider="cpu",
+        )
+        self.backend = sherpa_onnx.SpokenLanguageIdentification(config)
+
+    def detect(self, audio: np.ndarray) -> str:
+        stream = self.backend.create_stream()
+        stream.accept_waveform(sample_rate=16_000, waveform=audio)
+        return self.backend.compute(stream).lower().removeprefix("<|").removesuffix("|>")
 
 
 def infer(session: ort.InferenceSession, *inputs: np.ndarray) -> list[np.ndarray]:
@@ -166,22 +210,34 @@ class Utterances:
         self.stream: Stream | None = None
         self.quiet_samples = 0
         self.confirmed = ""
+        self.preceding: deque[np.ndarray] = deque(maxlen=20)
+        self.noise: deque[float] = deque(maxlen=50)
 
     def feed(self, pcm: np.ndarray) -> tuple[str, int]:
         import numpy as np
 
-        power = np.dot(pcm, pcm)
-        if self.stream is None:
-            if power == 0:
-                return self.confirmed, len(self.confirmed)
-            self.stream = Stream(self.model)
-            self.quiet_samples = 0
-
-        # shortcut: energy marks phrase ends in a quiet room, upgrade to a VAD for background noise.
-        self.quiet_samples = 0 if power > len(pcm) * 0.003**2 else self.quiet_samples + len(pcm)
-        fragment = self.stream.feed(pcm)
-        if fragment and self.quiet_samples >= 9600:
-            return self.finish(), len(self.confirmed)
+        frames = []
+        for start in range(0, len(pcm), 320):
+            frame = pcm[start:start + 320]
+            rms = float(np.sqrt(np.dot(frame, frame) / len(frame)))
+            floor = min(self.noise, default=0.0)
+            # shortcut: energy adapts to steady noise, use a speech VAD for competing voices.
+            audible = rms >= max(0.006, min(floor * 2.2, 0.025))
+            self.noise.append(min(rms, 0.025))
+            if self.stream is None:
+                if not audible:
+                    self.preceding.append(frame.copy())
+                    continue
+                self.stream = Stream(self.model)
+                frames.extend(self.preceding)
+                self.preceding.clear()
+            frames.append(frame)
+            self.quiet_samples = 0 if audible else self.quiet_samples + len(frame)
+            if self.quiet_samples >= 8000:
+                self.stream.feed(np.concatenate(frames))
+                frames.clear()
+                self.finish()
+        fragment = self.stream.feed(np.concatenate(frames)) if frames and self.stream else ""
         return self.join(fragment), len(self.confirmed)
 
     def join(self, fragment: str) -> str:
@@ -191,7 +247,62 @@ class Utterances:
         if self.stream is not None:
             self.confirmed = self.join(self.stream.finish())
             self.stream = None
+        self.quiet_samples = 0
         return self.confirmed
+
+
+class Recognition:
+    def __init__(
+        self, model: CpuModel, language: str, choices: list[str],
+        identify: Callable[[np.ndarray], str] | None,
+        select: Callable[[str], CpuModel],
+    ):
+        self.decoder = Utterances(model)
+        self.language = language
+        self.detected = False
+        self.choices = choices
+        self.identify = identify
+        self.select = select
+        self.initial: list[np.ndarray] = []
+        self.captured = self.speech = self.quiet = 0
+
+    def feed(self, pcm: np.ndarray) -> tuple[str, int]:
+        import numpy as np
+
+        if self.identify is None:
+            return self.decoder.feed(pcm)
+        self.initial.append(pcm.copy())
+        self.captured += len(pcm)
+        if np.dot(pcm, pcm) >= len(pcm) * 0.008**2:
+            self.speech += len(pcm)
+            self.quiet = 0
+        else:
+            self.quiet += len(pcm)
+        if self.captured < 56_000 and not (self.speech and self.quiet >= 9600):
+            return "", 0
+        return self.resolve_language()
+
+    def resolve_language(self) -> tuple[str, int]:
+        import numpy as np
+
+        audio = np.concatenate(self.initial)
+        self.initial.clear()
+        identify, self.identify = self.identify, None
+        if identify and self.speech >= 32_000:
+            try:
+                first = identify(audio[:audio.size * 3 // 4])
+                if first in self.choices and first == identify(audio):
+                    self.decoder = Utterances(self.select(first))
+                    self.language = first
+                    self.detected = True
+            except (RuntimeError, ValueError, OSError):
+                pass  # The default decoder still receives every buffered sample.
+        return self.decoder.feed(audio)
+
+    def finish(self) -> str:
+        if self.initial:
+            self.resolve_language()
+        return self.decoder.finish()
 
 
 def dictation_requests() -> Iterator[tuple[dict, Event]]:
@@ -237,13 +348,28 @@ def serve(models_dir: Path) -> None:
     model_id = ""
     loader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dictation-model")
     loading: Future[CpuModel] | None = None
-    stream: Utterances | None = None
+    stream: Recognition | None = None
     delivery: StreamingDelivery | None = None
     previous_target = None
+    detector: LanguageDetector | None = None
+
+    def load(key: str, available: dict[str, DictationModel]) -> Future[CpuModel]:
+        nonlocal model_id, loading
+        if loading is None or key != model_id or (loading.done() and loading.exception()):
+            if loading is not None:
+                loading.cancel()
+            model_id = key
+            loading = loader.submit(
+                CpuModel, model_path(models_dir, key), available[key], from_bytes="--" in key,
+            )
+        return loading
 
     def pin(
-        cancelled: Event, draft_only: bool = False, timeout: float = 1.25
+        cancelled: Event, draft_only: bool = False, timeout: float = 1.25, method: str = "direct",
     ) -> StreamingDelivery:
+        if method not in {"direct", "ctrl-v", "ctrl-shift-v", "shift-insert", "draft"}:
+            raise ValueError("Unknown dictation delivery method.")
+        draft_only = draft_only or method == "draft"
         native = backend.native_focus() if backend is not None and not draft_only else None
         fallback = DictationInput(backend, pin=False, cancelled=cancelled.is_set)
         if native is None or backend is None:
@@ -253,7 +379,7 @@ def serve(models_dir: Path) -> None:
             if cancelled.is_set() or backend.native_focus() != native:
                 return fallback
             insertion = DictationInput(
-                backend, previous_target=previous_target, cancelled=cancelled.is_set
+                backend, previous_target=previous_target, cancelled=cancelled.is_set, method=method,
             )
             return insertion if backend.native_focus() == native else fallback
 
@@ -271,20 +397,49 @@ def serve(models_dir: Path) -> None:
             result = None
             if method in {"start", "warm"}:
                 name = args["model"]
-                if name not in DICTATION_MODELS:
+                available = catalog(models_dir)
+                if name not in available or available[name].role != "dictation":
                     raise ValueError("Choose a dictation model from the catalog.")
-                if method == "start":
+                if method == "warm":
+                    load(name, available)
+                else:
                     delivery = delivery or pin(cancelled)
-                if loading is None or name != model_id or (loading.done() and loading.exception()):
-                    if loading is not None:
-                        loading.cancel()
-                    loading = loader.submit(CpuModel, models_dir / name, DICTATION_MODELS[name])
-                    model_id = name
-                if method == "start":
-                    stream = Utterances(loading.result())
-                    result = {"confirmed": "", "draft": "", "target": delivery.status}
+                    supported = {
+                        lang: key for key in [name, *available]
+                        if available[key].role == "dictation"
+                        and available[key].ready(model_path(models_dir, key))
+                        for lang in available[key].languages
+                    }
+                    supported.update({lang: name for lang in available[name].languages})
+                    preferences = args.get("languages") or ["ru", "en"]
+                    choices = [lang for lang in preferences if lang in supported]
+                    requested = args.get("language")
+                    default = choices[0] if choices else available[name].languages[0]
+                    language = default if requested == "auto" else (
+                        requested if requested in supported else available[name].languages[0]
+                    )
+
+                    def select(lang: str, pool=available, keys=supported) -> CpuModel:
+                        return load(keys[lang], pool).result()
+
+                    model = select(language)
+                    if requested == "auto" and detector is None:
+                        for key, spec in available.items():
+                            path = model_path(models_dir, key)
+                            if spec.role == "language-id" and spec.ready(path):
+                                with suppress(ImportError, OSError, RuntimeError, ValueError):
+                                    detector = LanguageDetector(path, spec)
+                                break
+                    identify = (
+                        detector.detect if detector is not None and requested == "auto" else None
+                    )
+                    stream = Recognition(model, language, choices, identify, select)
+                    result = {"confirmed": "", "draft": "", "target": delivery.status,
+                              "model": model.label, "language": stream.language}
             elif method == "pin":
-                delivery = pin(cancelled, args.get("draftOnly") is True)
+                delivery = pin(
+                    cancelled, args.get("draftOnly") is True, method=args.get("method", "direct"),
+                )
             elif method == "target":
                 result = {"confirmed": "", "draft": "", "target": pin(Event(), timeout=0.25).status}
             elif method == "audio" and stream is not None and delivery is not None:
@@ -293,8 +448,12 @@ def serve(models_dir: Path) -> None:
                     raise ValueError("Invalid dictation audio packet.")
                 text, stable = stream.feed(pcm)
                 result = delivery.update(text, stable=stable)
+                result["language"] = stream.language
+                result["languageDetected"] = stream.detected
             elif method == "finish" and stream is not None and delivery is not None:
                 result = delivery.update(stream.finish(), final=True)
+                result["language"] = stream.language
+                result["languageDetected"] = stream.detected
                 stream = None
             elif method == "stopDelivery":
                 pass  # Already signalled by the reader, independently of the decoder.

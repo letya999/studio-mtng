@@ -4,6 +4,7 @@
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import PcmProbe from './PcmProbe.svelte'
+  import DictationSettings from './DictationSettings.svelte'
   import Diagnostics from './Diagnostics.svelte'
   import type { SettingsSection } from './sections'
   let { snapshot, words, api, notice, refresh, signInAgain, section }: {
@@ -133,6 +134,9 @@
     </div>
   </section>
   {/if}
+  {#if section === 'dictationSetup'}
+    <section><div><h2>{words.dictationSetup}</h2></div><DictationSettings {api} {words} {snapshot} {refresh} /></section>
+  {/if}
   {#if section === 'recordingMode'}
   <section>
     <div><h2>{words.recordingMode}</h2><p>{words.captureHint}</p></div>
@@ -155,7 +159,8 @@
       {/if}
     </div>
   </section>
-  <PcmProbe {api} {words} disabled={snapshot.recording?.active} />
+  <PcmProbe {api} {words} disabled={snapshot.recording?.active} input={snapshot.settings.audio_input ?? ''}
+    output={snapshot.settings.audio_output ?? ''} />
   <section>
     <div><h2>{words.obsSetup}</h2><p>{words.obsHint}</p></div>
     <div class="form">

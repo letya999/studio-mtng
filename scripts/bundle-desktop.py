@@ -28,6 +28,7 @@ def main() -> None:
         check=True,
     )
     (tools / "ffmpeg-license.txt").write_bytes(license_info.stdout + license_info.stderr)
+    catalog = root / "src/local_whisper_studio/desktop/model-catalog.json"
 
     options = [
         "--noconfirm",
@@ -56,6 +57,8 @@ def main() -> None:
         "sherpa_onnx",
         "--collect-data",
         "tzdata",
+        "--add-data",
+        f"{catalog}:local_whisper_studio/desktop",
         "--exclude-module",
         "onnxruntime.quantization",
     ]

@@ -24,15 +24,19 @@ from ..storage import transcript_from_dict, transcript_to_dict, write_outputs
 from ..transcriber import load_asr_model, transcribe_audio
 from .calendar import infer_media_interval, utc
 from .diarization_runner import run_diarization_process
-from .dictation_models import DICTATION_MODELS
-from .speakers import carry_names, clean_name, person_key, voice_clips, voice_suggestions
+from .dictation_models import bundled_catalog, import_package, model_path, refresh_packages
+from .dictation_models import catalog as dictation_catalog
+from .speakers import (
+    carry_names,
+    clean_email,
+    clean_name,
+    person_key,
+    voice_clips,
+    voice_suggestions,
+)
 from .store import Record, Store
 
-SPEECH_MODELS = {
-    "gigaam-v3-e2e-rnnt": {"role": "russian", "quantization": "int8"},
-    "gigaam-v3-e2e-ctc": {"role": "fast_russian", "quantization": "int8"},
-    "nemo-parakeet-tdt-0.6b-v3": {"role": "multilingual", "quantization": "int8"},
-}
+SPEECH_MODELS = bundled_catalog()[1]
 AUX_MODELS = {
     "silero-vad": "vad",
     "sherpa-onnx-pyannote-segmentation-3-0": "segmentation",
@@ -46,9 +50,29 @@ class Cancelled(Exception):
 
 
 def media_stem(job: Record) -> str:
-    date = datetime.fromisoformat(job["started"]).astimezone().strftime("%Y-%m-%d %H-%M")
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", job["title"])
-    return f"{date} — {' '.join(title.split())[:96].rstrip(' .') or 'Recording'}"
+    stem = " ".join(title.split())[:96].rstrip(" .") or "Recording"
+    reserved = Path(stem).is_reserved() or stem.casefold() in {"speech", "diarized"}
+    return "_" + stem if reserved else stem
+
+
+def material_name(job: Record, suffix: str, kind: str) -> str:
+    label = " — Summary" if kind == "summary" else ""
+    return media_stem(job) + label + suffix
+
+
+def rename_material(source: Path, name: str, root: Path) -> Path:
+    target = source.with_name(name)
+    if source.name == name or source.parent.resolve() != root.resolve() or not source.is_file():
+        return source
+    if source.is_symlink() or source.is_junction() or root.is_symlink() or root.is_junction():
+        return source
+    if target.exists() and not target.samefile(source):
+        raise FileExistsError(f"A meeting file named {name} already exists.")
+    if not target.exists() and target.is_symlink():
+        raise FileExistsError(f"A meeting file named {name} already exists.")
+    source.rename(target)
+    return target
 
 
 def copy_safe(source: Path, target: Path) -> None:
@@ -100,6 +124,8 @@ class Jobs:
         self.diarization_processes = set()
         self.preview_tasks = {}
         self.downloading: set[str] = set()
+        self.model_importing = False
+        self.model_catalog_refreshing = False
         self.store.recover()
         self._restore_pending_transcripts()
         self._recover_interrupted_transcripts()
@@ -144,7 +170,7 @@ class Jobs:
                 event = self.store.record("events", event_key)
             except ValueError:
                 event = {}
-            for key in ("description", "attendees", "meeting_url"):
+            for key in ("description", "attendees", "attendee_contacts", "meeting_url"):
                 if event.get(key) not in (None, ""):
                     fields[key] = event[key]
             if event.get("title"):
@@ -185,9 +211,27 @@ class Jobs:
             title=title, origin="native", capture_id=id, capture_state="complete", **fields,
         )
         if added:
+            with contextlib.suppress(OSError):
+                self.name_native_source(self.store.job(id))
             self._auto_queue(id)
             self.emit("recorded", {"id": id})
         return self.store.job(id)
+
+    def name_native_source(self, job: Record) -> str:
+        source = Path(job["source"])
+        if job["origin"] != "native" or job["capture_state"] != "complete":
+            return str(source)
+        if not re.fullmatch(r"[a-f0-9]{32}", job["id"]):
+            return str(source)
+        folder = self.paths.recordings_dir.resolve() / job["id"]
+        target = rename_material(source, material_name(job, source.suffix, "video"), folder)
+        if target.name != source.name:
+            try:
+                self.store.patch(job["id"], source=str(target))
+            except Exception:
+                target.rename(source)
+                raise
+        return str(target)
 
     def native_interrupted(self, id: str) -> Record:
         if not re.fullmatch(r"[a-f0-9]{32}", id):
@@ -299,6 +343,7 @@ class Jobs:
         fields = {} if meeting is None else {
             "event_key": meeting["id"], "description": meeting["description"],
             "attendees": meeting["attendees"], "meeting_url": meeting.get("meeting_url", ""),
+            "attendee_contacts": meeting.get("attendee_contacts", []),
         }
         self.store.add_job(
             id=job_id,
@@ -791,10 +836,23 @@ class Jobs:
             fresh["names"], fresh["overrides"] = carry_names(
                 prior["segments"], raw["segments"], fresh["names"], fresh["overrides"]
             )
+            edits = prior.get("metadata", {}).get("line_edits", {})
+            if edits:
+                old_names = job["names"]
+                for edit in edits.values():
+                    if label := edit.pop("speaker_id", None):
+                        edit["person"] = old_names.get(label, label)
+                raw.setdefault("metadata", {})["line_edits"] = edits
             try:
-                raw.setdefault("metadata", {})["speaker_suggestions"] = voice_suggestions(
+                metadata = raw.setdefault("metadata", {})
+                metadata["speaker_suggestions"] = voice_suggestions(
                     self.store, self.paths, job_id, raw["segments"]
                 )
+                profiles = self._participant_profiles(fresh)
+                metadata["automatic_people"] = {
+                    label: profiles[name] for label, name in metadata["speaker_suggestions"].items()
+                    if name in profiles
+                }
             except Exception as exc:
                 self.emit("speakerSuggestionFailed", {
                     "id": job_id, "errorType": type(exc).__name__,
@@ -813,6 +871,7 @@ class Jobs:
                 names=fresh["names"],
                 overrides=fresh["overrides"],
             )
+            self._index_transcript_people(fresh, raw)
             self.emit("transcribed", {"id": job_id, "review": True})
         except Exception as exc:
             message = str(exc)
@@ -859,17 +918,32 @@ class Jobs:
 
     def _publish(self, job: Record, raw: Record) -> str:
         rendered = transcript_from_dict(raw)
+        edits = rendered.metadata.get("line_edits", {})
+        automatic = rendered.metadata.get("automatic_people", {})
+        people, aliases = self._speaker_directory()
         rendered.metadata = {
-            k: v for k, v in rendered.metadata.items() if k != "speaker_suggestions"
+            k: v for k, v in rendered.metadata.items()
+            if k not in {"speaker_suggestions", "line_edits", "automatic_people"}
         }
         rendered.source_path = Path(job["source"]).name
         for index, segment in enumerate(rendered.segments):
-            label = segment.speaker
-            segment.speaker = job["overrides"].get(str(index), job["names"].get(label, label))
+            edit = edits.get(str(index), {})
+            label = self._line_speaker(job, segment.speaker, index, edit)
+            person = self._speaker_person(label, segment.speaker, edit, automatic, people, aliases)
+            segment.speaker = person["name"] if person else label
+            if "text" in edit:
+                segment.text = edit["text"]
+                segment.words = []
         base = self.paths.outputs_dir / job["id"]
         base.mkdir(parents=True, exist_ok=True)
         stem = job.get("stem") or media_stem(job)
         managed = base / (stem + ".md")
+        registered = Path(job["result"]) if job.get("result") else managed
+        if registered.suffix.lower() != ".md":
+            raise ValueError("The registered transcript is not a Markdown file.")
+        external = registered.resolve() != managed.resolve()
+        if external and not registered.parent.is_dir():
+            raise ValueError("The transcript folder is missing.")
         with tempfile.TemporaryDirectory(dir=base) as draft:
             files = write_outputs(rendered, Path(draft))
             md = (
@@ -882,33 +956,189 @@ class Jobs:
                 )
             )
             files["md"].write_text(md, encoding="utf-8")
+            if external:
+                replace_text(registered, md)
             for key, file in files.items():
                 name = stem + file.suffix if key in {"md", "txt", "json"} else file.name
                 file.replace(base / name)
-        registered = Path(job["result"]) if job.get("result") else managed
-        if registered.suffix.lower() != ".md":
-            raise ValueError("The registered transcript is not a Markdown file.")
-        if registered.resolve() != managed.resolve():
-            if not registered.parent.is_dir():
-                raise ValueError("The transcript folder is missing.")
-            replace_text(registered, md)
-            return str(registered)
-        return str(managed)
+        return str(registered if external else managed)
+
+    @staticmethod
+    def _line_speaker(job: Record, label: str, index: int, edit: Record) -> str:
+        if "person" in edit:
+            return edit["person"]
+        if "speaker_id" in edit:
+            label = edit["speaker_id"]
+            return job["names"].get(label, label)
+        return job["overrides"].get(str(index), job["names"].get(label, label))
+
+    def _speaker_directory(self) -> tuple[dict, dict]:
+        people = {row["id"]: row for row in self.store.people()}
+        return people, self.store.person_aliases()
+
+    @staticmethod
+    def _speaker_person(
+        label: str, raw_label: str, edit: Record, automatic: Record, people: dict, aliases: dict,
+    ) -> Record | None:
+        key = person_key(label)
+        explicit = edit.get("person_id") or (aliases.get(key, key) if label != raw_label else None)
+        person = people.get(explicit)
+        if person or explicit or edit.get("speaker_id"):
+            return person
+        return people.get(automatic.get(raw_label))
+
+    def contacts(self, job: Record) -> list[Record]:
+        contacts = job.get("attendee_contacts", [])
+        if job.get("event_key"):
+            with contextlib.suppress(ValueError):
+                event = self.store.record("events", job["event_key"])
+                contacts = event.get("attendee_contacts") or contacts
+        found = {}
+        for row in contacts:
+            with contextlib.suppress(ValueError):
+                email = clean_email(row["email"])
+                found.setdefault(email, {**row, "email": email})
+        for name in job["attendees"]:
+            with contextlib.suppress(ValueError):
+                email = clean_email(name)
+                found.setdefault(email, {"email": email, "name": name})
+        return list(found.values())
+
+    def _participant_profiles(self, job: Record) -> dict[str, str]:
+        emails = {contact["email"] for contact in self.contacts(job)}
+        return {person["name"]: person["id"] for person in self.store.people()
+                if emails.intersection(person["emails"])}
+
+    def link_participant(
+        self, id: str, email: str, person_id: str | None = None, create_name: str | None = None,
+    ) -> Record:
+        email = clean_email(email)
+        if not any(contact["email"] == email for contact in self.contacts(self.store.job(id))):
+            raise ValueError("Choose an email from this meeting.")
+        if create_name is not None and person_id is None:
+            return self.store.remember_person(clean_name(create_name), email)
+        if not person_id or create_name is not None:
+            raise ValueError("Choose a person from People.")
+        self.store.link_person_email(person_id, email)
+        return next(person for person in self.store.people() if person["id"] == person_id)
+
+    def _index_transcript_people(self, job: Record, raw: Record) -> None:
+        people, aliases = self._speaker_directory()
+        edits = raw.get("metadata", {}).get("line_edits", {})
+        confirmed = {}
+        for index, segment in enumerate(raw["segments"]):
+            label = segment["speaker"]
+            edit = edits.get(str(index), {})
+            effective = self._line_speaker(job, label, index, edit)
+            person = self._speaker_person(effective, label, edit, {}, people, aliases)
+            if person:
+                confirmed[str(index)] = person["id"]
+        audio = self.paths.recordings_dir / job["id"] / "audio_16k_mono.wav"
+        clips = voice_clips(raw["segments"], {}, confirmed) if audio.is_file() else []
+        self.store.save_transcript_people(job["id"], set(confirmed.values()), clips)
 
     def transcript(self, id: str) -> Record:
         job = self.store.job(id)
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
         segments = []
+        edits = raw.get("metadata", {}).get("line_edits", {})
+        automatic = raw.get("metadata", {}).get("automatic_people", {})
+        people, aliases = self._speaker_directory()
         for index, segment in enumerate(raw["segments"]):
             row = {key: segment[key] for key in ("start", "end", "text", "speaker", "timecode")}
             label = row["speaker"]
+            edit = edits.get(str(index), {})
             row["speaker_id"] = label
-            row["speaker"] = job["overrides"].get(str(index), job["names"].get(label, label))
+            name = self._line_speaker(job, label, index, edit)
+            person = self._speaker_person(name, label, edit, automatic, people, aliases)
+            row["speaker"] = person["name"] if person else name
+            if person:
+                row["person_id"] = person["id"]
+            row["text"] = edit.get("text", row["text"])
+            if "speaker_id" in edit:
+                row["assigned_speaker_id"] = edit["speaker_id"]
             segments.append(row)
         return {
             "job": job, "segments": segments, "duration": raw["duration"],
+            "attendee_contacts": self.contacts(job),
             "speaker_suggestions": raw.get("metadata", {}).get("speaker_suggestions", {}),
         }
+
+    def edit_transcript_line(
+        self, id: str, index: int, start: float, end: float, *,
+        text: str | None = None, speaker_id: str | None = None, person: str | None = None,
+        person_id: str | None = None, create_name: str | None = None,
+        attendee_email: str | None = None,
+    ) -> None:
+        self.edit_transcript_lines(
+            id, [{"index": index, "start": start, "end": end}], text=text,
+            speaker_id=speaker_id, person=person, person_id=person_id,
+            create_name=create_name, attendee_email=attendee_email,
+        )
+
+    def edit_transcript_lines(
+        self, id: str, selection: list, *, text: str | None = None, speaker_id: str | None = None,
+        person: str | None = None, person_id: str | None = None,
+        create_name: str | None = None, attendee_email: str | None = None,
+    ) -> None:
+        job = self.store.job(id)
+        if job["state"] not in {"review", "ready"} or (
+            job["diarization_state"] in {"queued", "running"}
+        ):
+            raise ValueError("Transcript is still processing")
+        raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
+        segments = raw["segments"]
+        if not isinstance(selection, list) or not selection or len(selection) > len(segments):
+            raise ValueError("This transcript changed. Reopen it before editing the line.")
+        if any(
+            not isinstance(row, dict) or type(index := row.get("index")) is not int
+            or not 0 <= index < len(segments)
+            or (segments[index]["start"], segments[index]["end"])
+            != (row.get("start"), row.get("end"))
+            for row in selection
+        ):
+            raise ValueError("This transcript changed. Reopen it before editing the line.")
+        if text is not None and (
+            len(selection) != 1 or not isinstance(text, str)
+            or not text.strip() or len(text) > 16000 or "\0" in text
+        ):
+            raise ValueError("Enter between 1 and 16,000 characters of transcript text.")
+        choices = (speaker_id, person, person_id, create_name, attendee_email)
+        if sum(value is not None for value in choices) > 1:
+            raise ValueError("Choose one speaker.")
+        if speaker_id is not None and not any(line["speaker"] == speaker_id for line in segments):
+            raise ValueError("Choose a speaker from this recording.")
+        if person is not None:
+            name = clean_name(person)
+            people = self.store.people()
+            person_id = next((row["id"] for row in people if row["name"] == name), None)
+            if not person_id:
+                raise ValueError("Choose a person from People.")
+        if person_id is not None and not any(row["id"] == person_id for row in self.store.people()):
+            raise ValueError("Choose a person from People.")
+        if create_name is not None:
+            person_id = self.add_person(create_name)["id"]
+        if attendee_email is not None:
+            email = clean_email(attendee_email)
+            contact = next((row for row in self.contacts(job) if row["email"] == email), None)
+            if not contact:
+                raise ValueError("Choose an email from this meeting.")
+            linked = next((row for row in self.store.people() if email in row["emails"]), None)
+            profile = linked or self.link_participant(id, email, create_name=contact["name"])
+            person_id = profile["id"]
+        edits = raw.setdefault("metadata", {}).setdefault("line_edits", {})
+        for row in selection:
+            edit = edits.setdefault(str(row["index"]), {})
+            if text is not None:
+                edit["text"] = text.strip()
+            if person_id or speaker_id:
+                for key in ("speaker_id", "person", "person_id"):
+                    edit.pop(key, None)
+                edit.update({"person_id": person_id} if person_id else {"speaker_id": speaker_id})
+        self._publish(job, raw)
+        self._write_speech(id, raw)
+        if speaker_id or person_id:
+            self._index_transcript_people(job, raw)
 
     def name_speakers(self, id: str, names: Record, overrides: Record) -> None:
         content = self.transcript(id)
@@ -937,21 +1167,28 @@ class Jobs:
             voice_clips(raw["segments"], job["names"], job["overrides"]) if audio.is_file() else []
         )
         self.store.save_speaker_names(id, job["names"], job["overrides"], clips)
+        self._index_transcript_people(job, raw)
 
     def add_person(self, name: str) -> Record:
         return self.store.remember_person(clean_name(name))
 
     def people_options(self, jobs: list[Record]) -> list[Record]:
-        people = {person["id"]: person for person in self.store.people()}
+        people, aliases = self._speaker_directory()
         for job in jobs:
             for name in (*job["names"].values(), *job["overrides"].values()):
                 key = person_key(name)
-                people.setdefault(key, {"id": key, "name": name})
+                id = aliases.get(key, key)
+                people.setdefault(id, {"id": id, "name": name, "emails": []})
         return sorted(people.values(), key=lambda row: person_key(row["name"]))
 
     def people(self) -> list[Record]:
         jobs = self.store.jobs()
         people = {row["id"]: {**row, "recordings": []} for row in self.people_options(jobs)}
+        aliases = self.store.person_aliases()
+        assigned: dict[str, set[str]] = {}
+        for job_id, person_id in self.store.recording_people():
+            assigned.setdefault(job_id, set()).add(person_id)
+        emails = {email: person["id"] for person in people.values() for email in person["emails"]}
         events = {event["id"]: event["title"] for event in self.store.records("events")}
         examples = {}
         for row in self.store.voice_example_times():
@@ -962,7 +1199,10 @@ class Jobs:
             if not job["result"]:
                 continue
             labels = (*job["names"].values(), *job["overrides"].values())
-            for key in dict.fromkeys(map(person_key, labels)):
+            ids = {aliases.get(key, key) for key in map(person_key, labels)}
+            ids.update(assigned.get(job["id"], set()))
+            ids.update(emails[row["email"]] for row in self.contacts(job) if row["email"] in emails)
+            for key in ids & people.keys():
                 person = people[key]
                 person["recordings"].append({
                     "id": job["id"], "title": job["title"], "started": job["started"],
@@ -970,6 +1210,35 @@ class Jobs:
                     "examples": examples.get((key, job["id"]), []),
                 })
         return list(people.values())
+
+    def update_person(self, id: str, name: str, emails: list[str]) -> Record:
+        name = clean_name(name)
+        if not name or not isinstance(emails, list) or len(emails) > 20:
+            raise ValueError("Enter a name and up to 20 email addresses.")
+        before = next((person for person in self.store.people() if person["id"] == id), None)
+        if not before:
+            raise ValueError("Choose a person from People.")
+        addresses = sorted({clean_email(email) for email in emails})
+        self.store.update_person(id, name, addresses)
+        if name != before["name"]:
+            aliases = self.store.person_aliases()
+            for job in self.store.jobs():
+                speech = self.paths.outputs_dir / job["id"] / "speech.json"
+                if job["state"] not in {"ready", "review"} or not job["result"]:
+                    continue
+                if not speech.is_file():
+                    continue
+                raw = json.loads(speech.read_text(encoding="utf-8"))
+                metadata = raw.get("metadata", {})
+                names = [*job["names"].values(), *job["overrides"].values()]
+                edits = metadata.get("line_edits", {}).values()
+                names.extend(edit["person"] for edit in edits if "person" in edit)
+                explicit = {edit.get("person_id") for edit in edits}
+                explicit.update(metadata.get("automatic_people", {}).values())
+                legacy = {aliases.get(key, key) for key in map(person_key, names)}
+                if id in explicit or id in legacy:
+                    self._publish(job, raw)
+        return next(person for person in self.store.people() if person["id"] == id)
 
     def catalog(self) -> list[Record]:
         choices = {**SPEECH_MODELS, **{k: {"role": v} for k, v in AUX_MODELS.items()}}
@@ -994,23 +1263,59 @@ class Jobs:
                     "path": str(path),
                     "role": spec["role"],
                     "quantization": quantization,
+                    "languages": spec.get("languages", []),
+                    "adapter": "onnx-asr" if key in SPEECH_MODELS else None,
                     "ready": complete,
                     "downloading": key in self.downloading,
                     "bytes": sum(p.stat().st_size for p in files if p.exists()),
                 }
             )
-        for key, spec in DICTATION_MODELS.items():
-            path = self.paths.models_dir / key
+        for key, spec in dictation_catalog(self.paths.models_dir).items():
+            path = model_path(self.paths.models_dir, key)
             rows.append({
-                "id": key, "label": spec.label, "path": str(path), "role": "dictation",
+                "id": key, "label": spec.label, "path": str(path), "role": spec.role,
                 "quantization": spec.quantization, "ready": spec.ready(path),
                 "downloading": key in self.downloading,
                 "bytes": sum(file.bytes for file in spec.artifacts.values()),
+                "languages": spec.languages, "adapter": spec.adapter, "version": spec.version,
+                "quality": [item.model_dump() for item in spec.quality],
             })
         return rows
 
+    def import_model(self, folder: str = "", url: str = "") -> None:
+        if self.model_importing:
+            raise ValueError("A model package is already being checked.")
+        self.model_importing = True
+
+        def run() -> None:
+            try:
+                key = import_package(self.paths.models_dir, folder=folder, url=url)
+                self.emit("modelImported", {"model": key})
+            except Exception as exc:
+                self.emit("failure", {"message": str(exc)})
+            finally:
+                self.model_importing = False
+
+        Thread(target=run, daemon=True).start()
+
+    def refresh_model_catalog(self) -> None:
+        if self.model_catalog_refreshing:
+            return
+        self.model_catalog_refreshing = True
+
+        def run() -> None:
+            try:
+                refresh_packages(self.paths.models_dir)
+            except (OSError, ValueError) as exc:
+                self.emit("failure", {"message": str(exc)})
+            finally:
+                self.model_catalog_refreshing = False
+
+        Thread(target=run, daemon=True).start()
+
     def preload(self, id: str) -> None:
-        if id not in SPEECH_MODELS and id not in AUX_MODELS and id not in DICTATION_MODELS:
+        streaming = dictation_catalog(self.paths.models_dir)
+        if id not in SPEECH_MODELS and id not in AUX_MODELS and id not in streaming:
             raise ValueError("Unknown model")
         if id in self.downloading:
             return
@@ -1018,8 +1323,8 @@ class Jobs:
 
         def run() -> None:
             try:
-                if id in DICTATION_MODELS:
-                    DICTATION_MODELS[id].install(self.paths.models_dir / id)
+                if id in streaming:
+                    streaming[id].install(model_path(self.paths.models_dir, id))
                     return
                 with self.model_lock:
                     if id in SPEECH_MODELS or id == "silero-vad":

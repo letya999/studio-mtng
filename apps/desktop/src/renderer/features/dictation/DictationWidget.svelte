@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { ArrowRight, ChevronDown, ChevronUp, Copy, GripHorizontal, Mic, Square, X } from '@lucide/svelte'
+  import { ArrowRight, ChevronDown, ChevronUp, Copy, GripHorizontal, Languages, Mic, Square, X } from '@lucide/svelte'
   import type { Desktop, DictationSize, DictationTarget, DictationUpdate } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { pcmFrame, pcmRate, streamPcm } from '../../shared/streamPcm'
+  import { playAudioTest } from '../../shared/audioOutput'
   import Button from '../../shared/ui/Button.svelte'
 
   let { api, words, autostart = false }: { api: Desktop; words: Words; autostart?: boolean } = $props()
@@ -22,6 +23,12 @@
     : target === 'noField' ? words.dictationNoField : target === 'paused' ? words.dictationPaused
       : target === 'blocked' ? words.dictationBlocked : '')
   let model = $state('')
+  let language = $state('')
+  let detected = $state(false)
+  let firstPacket = $state(false)
+  let microphoneLost = $state(false)
+  let captured = 0
+  let engineReady = false
   let level = $state(0)
   let notice = $state('')
   let problem = $state('')
@@ -30,7 +37,7 @@
   let capture = $state<Capture>({ kind: 'idle' })
   const active = $derived(capture.kind !== 'idle')
   const ending = $derived(capture.kind === 'stopping' || capture.kind === 'switching')
-  const status = $derived(capture.kind === 'loading' ? words.dictationLoading
+  const status = $derived(capture.kind === 'loading' ? (firstPacket ? words.dictationMicWarming : words.dictationLoading)
     : capture.kind === 'opening' ? words.pcmOpening
       : capture.kind === 'listening' ? words.dictationListening
         : ending ? words.dictationFinishing : notice)
@@ -56,6 +63,8 @@
     confirmed = value.confirmed
     draft = value.draft
     target = value.target
+    if (value.language) language = value.language
+    if (value.languageDetected !== undefined) detected = value.languageDetected
   }
 
   function keepDraft() {
@@ -73,7 +82,7 @@
     void api.dictation('cancel').catch(() => {})
   }
 
-  async function start() {
+  async function start(systemMic = false) {
     if (hiding || capture.kind !== 'idle') return
     const controller = new AbortController()
     capture = { kind: 'loading', controller }
@@ -81,6 +90,11 @@
     confirmed = ''
     draft = ''
     model = ''
+    language = ''
+    detected = false
+    firstPacket = microphoneLost = false
+    engineReady = false
+    captured = 0
     level = 0
     problem = ''
     notice = ''
@@ -91,8 +105,8 @@
     }, 400)
     const batch = new Float32Array(8 * pcmFrame)
     let used = 0
-    let backlog = 0
     let pending = Promise.resolve()
+    const waiting: Float32Array[] = []
 
     function fail(error: Error) {
       if (!current()) return
@@ -101,31 +115,60 @@
       if (size === 'button') void resize('medium')
     }
 
+    function drain() {
+      if (!engineReady) return
+      for (const packet of waiting.splice(0)) {
+        pending = pending.then(async () => {
+          if (!current()) return
+          const value = await api.dictation('audio', packet)
+          if (current()) update(value)
+        }).catch(fail).finally(() => { if (current()) captured -= packet.length })
+      }
+    }
+
     function flush() {
-      if (!used || !current()) return
-      const packet = batch.slice(0, used)
+      if (used && current()) waiting.push(batch.slice(0, used))
       used = 0
-      backlog += packet.length
-      pending = pending.then(async () => {
-        if (!current()) return
-        const value = await api.dictation('audio', packet)
-        if (current()) update(value)
-      }).catch(fail).finally(() => { backlog -= packet.length })
+      drain()
     }
 
     try {
-      const started = await api.dictation('start')
+      const armed = await api.dictation('arm')
       if (!current()) return
-      if (!started?.model) throw new Error(words.pcmInterrupted)
-      model = started.model
-      update(started)
-      capture = { kind: 'opening', controller }
+      const started = api.dictation('start').then((value) => {
+        if (!current()) return
+        if (!value?.model) throw new Error(words.pcmInterrupted)
+        model = value.model
+        update(value)
+        engineReady = true
+        if (!ending) capture = { kind: firstPacket ? 'listening' : 'opening', controller }
+        drain()
+      }).catch(fail)
+      const config = armed?.capture
+      let selectedDevice = systemMic ? '' : config?.input ?? ''
+      let capped = false
+      function lost() {
+        if (!current()) return
+        void api.dictation('problem', 'captureInterrupted').catch(() => {})
+        problem = words.pcmInterrupted
+        microphoneLost = true
+        if (size === 'button') void resize('medium')
+        if (!ending) stop()
+      }
       const result = await streamPcm(controller.signal, (frame) => {
         if (!current()) return
+        if (!firstPacket) {
+          firstPacket = true
+          void api.dictation('firstPacket').catch(() => {})
+          if (config?.signal) void playAudioTest(config.output).catch(() => {})
+        }
         if (capture.kind === 'opening') capture = { kind: 'listening', controller }
-        if (backlog + used + frame.length > pcmRate) {
+        if (capped) return
+        if (captured + frame.length > pcmRate * 45) {
+          capped = true
+          problem = words.dictationBufferFull
           void api.dictation('problem', 'cpuBacklog').catch(() => {})
-          fail(new Error(words.dictationBusy))
+          if (!ending) stop()
           return
         }
         let peak = 0
@@ -133,15 +176,21 @@
         level = peak
         batch.set(frame, used)
         used += frame.length
+        captured += frame.length
         if (used === batch.length) flush()
-      }, 120)
+      }, 120, selectedDevice, (track) => {
+        if (!selectedDevice) selectedDevice = track.getSettings().deviceId ?? ''
+      }, lost).catch((error: Error) => {
+        if (!current() || controller.signal.aborted) return
+        void api.dictation('problem', 'microphone').catch(() => {})
+        microphoneLost = Boolean(selectedDevice)
+        fail(error)
+      })
       if (!current()) return
-      if (result?.interrupted) {
-        void api.dictation('problem', 'captureInterrupted').catch(() => {})
-        problem = words.pcmInterrupted
-      }
+      if (result?.interrupted && !microphoneLost) lost()
       if (!ending) stop()
       flush()
+      await started
       await pending
       if (!current()) return
       const finished = await api.dictation('finish')
@@ -164,7 +213,8 @@
 
   function stop(kind: 'stopping' | 'switching' = 'stopping') {
     if (capture.kind === 'idle') return
-    if (capture.kind !== 'listening') {
+    if (ending) return
+    if (!firstPacket) {
       cancelCapture()
       return
     }
@@ -172,17 +222,18 @@
     capture = { kind, controller }
     void api.dictation('stopDelivery').catch(() => {})
     controller.abort()
-    finishTimer = setTimeout(() => {
+    if (engineReady) finishTimer = setTimeout(() => {
       void api.dictation('problem', 'finishTimeout').catch(() => {})
       problem = words.dictationBusy
       cancelCapture()
       if (kind === 'switching') void start()
-    }, 650)
+    }, Math.max(2000, 1000 + captured / pcmRate * 3000))
   }
 
   function toggle() {
     if (hiding) return
     if (capture.kind === 'idle') void start()
+    else if (ending) cancelCapture()
     else stop()
   }
 
@@ -263,7 +314,11 @@
   }
 
   onMount(() => {
-    const unsubscribe = api.onEvent(({ event }) => { if (event === 'dictationToggle') toggle() })
+    const unsubscribe = api.onEvent(({ event }) => {
+      if (event === 'dictationToggle') toggle()
+      else if (event === 'dictationHoldStart') void start()
+      else if (event === 'dictationHoldStop') stop()
+    })
     let probing = false
     async function probe() {
       if (active || editing || probing) return
@@ -290,7 +345,7 @@
 
 {#snippet microphone()}
   <button class="microphone" class:active class:problem={Boolean(problem)}
-    type="button" aria-label={active ? words.stopRecording : words.dictation}
+    type="button" aria-label={ending ? words.cancel : active ? words.stopRecording : words.dictation}
     aria-pressed={active} title={problem || hint || words.dictation}
     disabled={hiding} {...(size === 'button' ? dragHandlers : {})}
     onclick={(event) => { if (size !== 'button' || !event.detail || !dragged) toggle() }}>
@@ -310,6 +365,15 @@
     <header class="row spread">
       <div class="row grip" title={words.dictationDrag} {...dragHandlers}><GripHorizontal /><strong>{words.dictation}</strong></div>
       <div class="row controls">
+        {#if language}
+          <Button tone="icon" label={words.dictationSpeechLanguage} onclick={() => {
+            stop()
+            void api.dictation('settings').catch(() => {})
+          }}><Languages /></Button>
+        {/if}
+        {#if microphoneLost && !active}
+          <Button tone="icon" label={words.dictationUseWindowsMic} onclick={() => void start(true)}><Mic /></Button>
+        {/if}
         {#if active && target === 'paused' && !ending}
           <Button tone="icon" label={words.dictationContinueHere} onclick={() => stop('switching')}><ArrowRight /></Button>
         {/if}
@@ -334,7 +398,7 @@
     {/if}
   {/if}
   <div class="hint" class:screen-reader={size === 'button'} role="status" title={problem || hint}>
-    {#if problem}<span role="alert">{problem}</span>{:else}{hint}{/if}
+    {#if problem}<span role="alert">{problem}</span>{:else}{hint}{#if language} · {language.toUpperCase()}{#if detected} ({words.automatic}){/if}{/if}{/if}
   </div>
   {#if size === 'large'}
     <footer class="row spread small muted">

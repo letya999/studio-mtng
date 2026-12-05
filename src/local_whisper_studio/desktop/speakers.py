@@ -22,6 +22,19 @@ def clean_name(name: str) -> str:
     return " ".join(name.split())[:160]
 
 
+def clean_email(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Enter a valid email address.")
+    email = value.strip().casefold()
+    parts = email.split("@")
+    if (
+        len(email) > 254 or len(parts) != 2 or not all(parts)
+        or any(c.isspace() or ord(c) < 32 for c in email)
+    ):
+        raise ValueError("Enter a valid email address.")
+    return email
+
+
 def voice_clips(segments, names, overrides) -> list[tuple[str, float, float]]:
     grouped = defaultdict(list)
     for index, segment in enumerate(segments):

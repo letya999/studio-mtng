@@ -36,7 +36,7 @@ export class Engine {
 
   constructor(private readonly emit: (event: StudioEvent) => void,
               private readonly onDisconnect: (error: Error) => void,
-              private readonly mode?: '--dictation-worker') {}
+              private readonly mode?: '--dictation-worker' | '--shortcut-worker') {}
 
   private start() {
     const bundled = join(process.resourcesPath, 'runtime', 'tools')

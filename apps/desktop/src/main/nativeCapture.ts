@@ -22,7 +22,7 @@ export class NativeCapture {
 
   async start(
     owner: WebContents, directory: string, mode: CaptureMode, loopback: boolean,
-    metadata: Record<string, unknown> = {},
+    metadata: Record<string, unknown> = {}, input = '',
   ) {
     if (this.current) return
     const id = randomUUID().replaceAll('-', '')
@@ -34,7 +34,7 @@ export class NativeCapture {
     this.current = { id, folder, file, owner, mode, started: '', bytes: 0, metadata }
     try {
       await owner.executeJavaScript(
-        `window.studioRecorder.start(${JSON.stringify(mode)}, ${loopback})`, true,
+        `window.studioRecorder.start(${JSON.stringify(mode)}, ${loopback}, ${JSON.stringify(input)})`, true,
       )
       this.current.started = started
     } catch (error) {

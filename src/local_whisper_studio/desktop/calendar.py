@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, time, timedelta
+from html import unescape
 from html.parser import HTMLParser
 from itertools import chain
 from pathlib import Path
@@ -13,6 +14,10 @@ from ..settings import SUPPORTED_EXTENSIONS
 from .store import Record
 
 _URL = re.compile(r'https?://[^\s<>"\']+')
+_CONFERENCE_HOSTS = (
+    "meet.google.com", "zoom.us", "telemost.yandex.ru", "telemost.yandex.com",
+    "slack.com", "teams.microsoft.com", "teams.live.com",
+)
 TRANSCRIPT_EXTENSIONS = {".md", ".txt", ".srt", ".vtt", ".pdf", ".docx", ".csv"}
 _FILE_DATE = re.compile(r"(\d{4}-\d{2}-\d{2})[ T_](\d{2})[-.:](\d{2})(?:[-.:](\d{2}))?")
 
@@ -50,6 +55,36 @@ def meeting_link(url: str) -> str:
     return host + path.lower()
 
 
+def _conference_links(raw: Record) -> list[str]:
+    conference = raw.get("conferenceData") or {}
+    direct = [raw.get("hangoutLink") or ""] + [
+        entry.get("uri") or "" for entry in conference.get("entryPoints") or []
+        if entry.get("entryPointType") == "video"
+    ]
+    pasted = (
+        link.rstrip(".,);]}") for field in ("location", "description")
+        for link in _URL.findall(unescape(raw.get(field) or ""))
+    )
+    candidates = [(link, True) for link in direct]
+    candidates.extend((link, False) for link in pasted)
+    links = []
+    for value, explicit in candidates:
+        link = value.strip()
+        try:
+            parts = urlsplit(link)
+            host = parts.hostname or ""
+        except ValueError:
+            continue
+        if parts.scheme != "https" or not host or parts.username or parts.password:
+            continue
+        recognized = any(
+            host == domain or host.endswith("." + domain) for domain in _CONFERENCE_HOSTS
+        )
+        if explicit or recognized:
+            links.append(link)
+    return list(dict.fromkeys(links))
+
+
 def google_event(account: str, calendar: Record, raw: Record) -> Record:
     def boundary(item: Record) -> str:
         name = item.get("timeZone") or calendar.get("timeZone") or "UTC"
@@ -72,18 +107,8 @@ def google_event(account: str, calendar: Record, raw: Record) -> Record:
     if original and raw.get("recurringEventId"):
         key = f"{raw['recurringEventId']}/{boundary(original)}"
     description = Description()
-    description.feed(raw.get("description", ""))
-    links = [raw.get("hangoutLink", "")]
-    links += [
-        entry["uri"]
-        for entry in raw.get("conferenceData", {}).get("entryPoints", [])
-        if entry.get("entryPointType") == "video" and entry.get("uri")
-    ]
-    links += [
-        link.rstrip(".,);")
-        for link in _URL.findall(raw.get("description", ""))
-        if re.search(r"meet\.google|zoom\.us|telemost\.yandex|slack\.com", link)
-    ]
+    description.feed(raw.get("description") or "")
+    links = _conference_links(raw)
     return {
         "id": uuid5(NAMESPACE_URL, f"{account}/{calendar['id']}/{key}").hex,
         "account": account,
@@ -97,14 +122,23 @@ def google_event(account: str, calendar: Record, raw: Record) -> Record:
             for a in raw.get("attendees", [])
             if (a.get("displayName") or a.get("email")) and a.get("responseStatus") != "declined"
         ],
+        "attendee_contacts": [
+            {"name": a.get("displayName") or a["email"], "email": a["email"].strip().lower()}
+            for a in raw.get("attendees", [])
+            if a.get("email") and a.get("responseStatus") != "declined"
+        ],
+        "organizer": next((
+            a.get("displayName") or a["email"] for a in raw.get("attendees", [])
+            if a.get("organizer") and (a.get("displayName") or a.get("email"))
+        ), ""),
         "start": boundary(raw["start"]),
         "end": boundary(raw["end"]),
         "all_day": "date" in raw["start"],
         "start_date": raw["start"].get("date"),
         "end_date": raw["end"].get("date"),
         "url": raw.get("htmlLink", ""),
-        "meeting_url": next((url for url in links if url), ""),
-        "links": list(filter(None, links)),
+        "meeting_url": links[0] if links else "",
+        "links": links,
     }
 
 

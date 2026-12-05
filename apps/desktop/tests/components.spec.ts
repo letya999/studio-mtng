@@ -76,8 +76,48 @@ component('AudioPreview', async (page) => {
 })
 
 component('CalendarGrid', async (page) => {
+  await expect(page.locator('.week-heading b')).toHaveCount(7)
   await page.getByText(meeting.title, { exact: true }).click()
   expect(await call(page, 'select')).toMatchObject({ fields: { value: { id: meeting.id } } })
+})
+
+component('WorkspaceActions', async (page) => {
+  await button(page, words.workspaceActions).click()
+  await expect(page.getByRole('menuitem')).toHaveText([words.importMedia, words.startDictation, words.refreshCalendar])
+  await page.getByRole('menuitem', { name: words.startDictation }).click()
+  expect(await call(page, 'dictation')).toBeDefined()
+})
+
+component('CalendarOverlapList', async (page) => {
+  await expect(page.getByText(words.overlapSharedTime, { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: /Other meeting/ }).click()
+  expect(await call(page, 'overlapMeeting')).toMatchObject({ fields: { value: { id: 'other-meeting' } } })
+})
+
+component('MeetingAbout', async (page) => {
+  await expect(page.getByText('Fourth attendee')).toBeHidden()
+  await button(page, words.showAllAttendees).click()
+  await expect(page.getByText('Fourth attendee')).toBeVisible()
+  await button(page, words.showFullDescription).click()
+  await expect(button(page, words.collapseDescription)).toHaveAttribute('aria-expanded', 'true')
+})
+
+component('MeetingMaterialRow', async (page) => {
+  await button(page, words.transcript).click()
+  expect(await call(page, 'openMaterial')).toBeDefined()
+})
+
+component('MeetingMaterials', async (page) => {
+  await expect(page.getByRole('button', { name: words.summaryTask })).toBeVisible()
+  await page.getByRole('button', { name: new RegExp(words.recording) }).filter({ hasText: '1:02:05' }).click()
+  expect(await call(page, 'openMaterial')).toMatchObject({ fields: { value: { id: job.id } } })
+  await expect(page.getByRole('button', { name: words.addMeetingMaterial })).toBeHidden()
+})
+
+component('MeetingPresentation', async (page) => {
+  await expect(page.getByRole('dialog', { name: 'Meeting presentation' }).getByText('Meeting body')).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await call(page, 'closed')).toBeDefined()
 })
 
 component('StoryCalendar', async (page) => {
@@ -95,7 +135,9 @@ component('MeetingDetails', async (page) => {
   await expect(page.getByText('Discuss the launch')).toBeVisible()
   await expect(page.getByText('Alex', { exact: true })).toBeVisible()
   await expect(page.getByText('Release', { exact: true })).toBeVisible()
-  await button(page, /Launch recording/).click()
+  await button(page, words.joinGoogleMeet).click()
+  expect(await call(page, 'openLink')).toMatchObject({ fields: { url: 'https://meet.google.com/abc-defg-hij' } })
+  await button(page, words.goToLibraryRecording).click()
   expect(await call(page, 'openRecording')).toMatchObject({ fields: { value: { id: job.id } } })
 })
 
@@ -161,17 +203,121 @@ component('SummaryDialog', async (page) => {
 })
 
 component('TranscriptView', async (page) => {
-  await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeVisible()
-  await page.getByText(words.speakerTranscript, { exact: true }).click()
+  await expect(page.getByRole('tab', { name: words.meetingDetailsTab })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeHidden()
+  await page.getByRole('tab', { name: words.transcript, exact: true }).click()
+  await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeVisible()
   await button(page, words.rowActions).click()
   await page.getByRole('menuitem', { name: words.sendSummary }).click()
   expect(await call(page, 'summarize')).toBeDefined()
 })
 
+component('TagChip', async (page) => {
+  await expect(page.getByText('Release', { exact: true })).toHaveAttribute('data-color', 'sage')
+})
+
+component('RecordingTags', async (page) => {
+  await button(page, 'Release').click()
+  const palette = page.getByRole('dialog', { name: words.tagColor + ' · Release' })
+  await palette.getByRole('button', { name: words.tagLilac }).click()
+  expect(await call(page, 'tagColor')).toMatchObject({ fields: { value: 'Release' } })
+  await expect(palette).toBeHidden()
+})
+
+component('RecordingTabs', async (page) => {
+  await page.getByRole('tab', { name: words.meetingDetailsTab }).press('End')
+  await expect(page.getByRole('tab', { name: words.libraryFiles })).toBeFocused()
+  expect(await call(page, 'tab')).toMatchObject({ fields: { value: 'files' } })
+})
+
+component('FileLocationRow', async (page) => {
+  await expect(page.getByText('/demo/raw.webm')).toBeVisible()
+  await button(page, words.showFileFolder).click()
+  expect(await call(page, 'fileFolder')).toBeDefined()
+})
+
+component('LibraryFiles', async (page) => {
+  await expect(page.getByRole('region', { name: words.onThisComputer }).getByText('/test/launch.md')).toBeVisible()
+  await page.getByRole('region', { name: words.drive }).getByRole('button', { name: words.openInDrive }).click()
+  expect(await call(page, 'fileLink')).toMatchObject({ fields: { value: 'https://drive.google.com/file/d/report' } })
+})
+
+component('TranscriptSegment', async (page) => {
+  await button(page, words.editTranscriptText).click()
+  await page.getByRole('textbox', { name: words.editTranscriptText }).fill('Ship on Thursday.')
+  await button(page, words.save).click()
+  expect(await call(page, 'saveText')).toMatchObject({ fields: { value: 'Ship on Thursday.' } })
+  await button(page, 'Speaker 1').click()
+  const assignment = page.getByRole('dialog', { name: new RegExp(words.onlyThisChunk) })
+  await expect(assignment).toBeVisible()
+  await assignment.getByRole('button', { name: 'Speaker 2' }).click()
+  expect(await call(page, 'assignSpeaker')).toMatchObject({ fields: { value: { speaker_id: 'SPEAKER_01' } } })
+})
+
+component('SpeakerPicker', async (page) => {
+  await button(page, 'Speaker 1').click()
+  const query = page.getByRole('searchbox', { name: words.personSearch })
+  await expect(query).toBeFocused()
+  await query.fill('maria@example')
+  await expect(page.getByRole('button', { name: /Alex/ })).toHaveCount(0)
+  await query.press('ArrowDown')
+  await expect(page.getByRole('button', { name: /Maria/ })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: words.assignSpeaker })).toBeHidden()
+  expect(await call(page, 'assignSpeaker')).toMatchObject({ fields: { value: { person_id: 'maria' } } })
+  await expect(button(page, 'Speaker 1')).toBeFocused()
+})
+
+component('TranscriptPane', async (page) => {
+  await expect(button(page, 'Speaker 2')).toHaveCount(0)
+  await expect(button(page, words.expandChunk)).toBeVisible()
+  await button(page, words.expandChunk).click()
+  await expect(button(page, words.collapseChunk)).toBeVisible()
+  await button(page, words.collapseChunk).click()
+  await page.getByRole('searchbox', { name: words.findTranscript }).fill('Unique ending')
+  await expect(page.getByText('Ship on Tuesday.')).toBeHidden()
+  await expect(page.getByText(/Unique ending/).last()).toBeVisible()
+  await button(page, words.transcriptBySpeaker).click()
+  await button(page, words.speakerGroupsMode).click()
+  await expect(page.getByRole('heading', { name: /Speaker 2/ })).toBeVisible()
+  await button(page, words.playChunk + ' · 00:30').click()
+  expect(await call(page, 'segmentIndex')).toMatchObject({ fields: { value: 1 } })
+})
+
 component('Settings', async (page) => {
   await page.getByLabel(words.language).selectOption('ru')
   expect(await call(page, 'preferences')).toMatchObject({ fields: { values: { locale: 'ru' } } })
+})
+
+component('AudioDevices', async (page) => {
+  await page.getByLabel(words.audioInput).selectOption('mic-usb')
+  expect(await call(page, 'saveDevices')).toMatchObject({ fields: { value: { audio_input: 'mic-usb' } } })
+  await page.getByLabel(words.audioOutput).selectOption('speaker-usb')
+  expect(await page.evaluate(() => window.testHarness.calls.at(-1))).toMatchObject({
+    fields: { value: { audio_output: 'speaker-usb' } },
+  })
+})
+
+component('DictationSettings', async (page) => {
+  await page.getByLabel(words.dictationDelivery).selectOption('shift-insert')
+  await expect.poll(() => call(page, 'preferences')).toMatchObject({
+    fields: { values: { dictation_delivery: 'shift-insert' } },
+  })
+  await page.getByLabel(words.dictationShortcut).fill('F9')
+  await page.getByLabel(words.dictationHold).check()
+  await button(page, words.save).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.filter((entry) => entry.name === 'preferences').at(-1)))
+    .toMatchObject({ fields: { values: { dictation_hotkey: 'F9', dictation_hold: true } } })
+})
+
+component('ModelCatalog', async (page) => {
+  await button(page, words.modelCatalogLink).click()
+  const url = 'https://models.example.test/studio-model.json'
+  const input = page.getByLabel(words.modelCatalogURL)
+  await input.fill(url)
+  await input.press('Enter')
+  await expect.poll(() => call(page, 'importModel')).toMatchObject({ fields: { url } })
+  await expect(input).toBeHidden()
 })
 
 component('PcmProbe', async (page) => {
@@ -236,6 +382,15 @@ component('PeopleView', async (page) => {
   await button(page, words.addPerson).click()
   await expect(page.getByRole('heading', { name: 'Violetta' })).toBeVisible()
   await expect(page.getByText(words.noPersonRecordings)).toBeVisible()
+  await button(page, words.editPerson).click()
+  const profile = page.getByRole('dialog', { name: words.editPerson })
+  await profile.getByLabel(words.personName).fill('Violetta West')
+  await profile.getByLabel(words.personEmails).fill('v@example.test')
+  await profile.getByRole('button', { name: words.save }).click()
+  await expect(profile).toBeHidden()
+  await expect(page.getByRole('heading', { name: 'Violetta West' })).toBeVisible()
+  await page.getByRole('searchbox', { name: words.personSearch }).fill('v@example.test')
+  await expect(button(page, 'Violetta West')).toBeVisible()
 })
 
 component('PromptEditor', async (page) => {

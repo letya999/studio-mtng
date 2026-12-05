@@ -1,24 +1,27 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, setContext } from 'svelte'
   import {
     ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    FileAudio, FileText, HardDrive, Inbox, Mic, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2,
+    FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2,
     Square, Users, X,
   } from '@lucide/svelte'
   import type { BatchResult, Destination, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
-  import type { Message } from '../shared/i18n'
   import { wordsFor } from '../shared/i18n'
   import Button from './shared/ui/Button.svelte'
   import Modal from './shared/ui/Modal.svelte'
   import { dateLabel, dayKey, shortDate, time, zoneOption } from './shared/dates'
   import { applyTheme } from './shared/theme'
+  import { audioOutput } from './shared/audioOutput'
   import CalendarGrid from './features/calendar/CalendarGrid.svelte'
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
+  import MeetingPresentation from './features/calendar/MeetingPresentation.svelte'
+  import WorkspaceActions from './WorkspaceActions.svelte'
   import { localMeetings, localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
   import RecordingCard from './features/recording/RecordingCard.svelte'
   import InboxDetails from './features/recording/InboxDetails.svelte'
   import RecordingRow from './features/recording/RecordingRow.svelte'
+  import TagChip from './entities/recording/TagChip.svelte'
   import { states } from './features/recording/jobLabels'
   import Settings from './features/settings/Settings.svelte'
   import { settingsSections, type SettingsSection } from './features/settings/sections'
@@ -29,6 +32,7 @@
   import SummaryDialog from './features/library/SummaryDialog.svelte'
   import AgentSettings from './features/agents/AgentSettings.svelte'
   import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
+  import ModelCatalog from './features/models/ModelCatalog.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
@@ -42,8 +46,7 @@
   })
   const locale: Locale = $derived(snapshot.settings.locale ?? 'en')
   const words = $derived(wordsFor(locale))
-  const dictationModel = $derived(snapshot.settings.dictation_model
-    ?? snapshot.models.find((item) => item.role === 'dictation' && item.ready)?.id)
+  setContext(audioOutput, () => snapshot.settings.audio_output ?? '')
   const timeZone = $derived(snapshot.settings.calendar_zone ?? 'local')
   const recording = $derived(snapshot.recording?.active ?? snapshot.obs.recording)
   const native = $derived(snapshot.recording?.backend === 'native' || (
@@ -64,12 +67,14 @@
   }
   let layout = $state<CalendarLayout>(loadCalendarLayout())
   let sidebarClosed = $derived(Boolean(layout.sidebarClosed))
-  let detailMode = $derived(layout.detailMode ?? 'side')
+  let detailMode = $derived(layout.detailMode ?? 'dialog')
   let view = $state('timeGridWeek')
   let date = $state(new Date())
   let pageTitle = $state('')
   let lastSync = ''
   let activeMeeting = $state<Meeting>()
+  const presentedMeeting = $derived(activeMeeting
+    ? snapshot.events.find((item) => item.id === activeMeeting?.id) ?? activeMeeting : undefined)
   const calendarZones = $derived(Object.fromEntries(snapshot.calendars.map((item) => {
     const key = item.account + '/' + item.id
     return [key, snapshot.settings.calendar_zones?.[key] ?? item.timeZone ?? timeZone]
@@ -79,7 +84,8 @@
   let draft = $state<Job>()
   let matching = $state<Meeting[]>([])
   let content = $state<Transcript>()
-  let review = $state(false)
+  let materialFocus = $state<'recording' | 'transcript' | 'summary'>()
+  let review = $state<number>()
   let query = $state('')
   let tagQuery = $state('')
   type DeleteTarget = { job: Job; task?: Task }
@@ -140,6 +146,8 @@
     return !layout.hiddenAccounts?.[item.account] && calendarVisible(key, availableCalendars.get(key))
   }).map((item) => ({ ...item, color: snapshot.settings.calendar_colors?.[item.account + '/' + item.calendar] ?? item.color })))
   const tagSearch = $derived(tagQuery.trim().toLocaleLowerCase(locale))
+  const filterTag = $derived(tagSearch ? Object.values(snapshot.recording_tags ?? {}).flat()
+    .find((tag) => tag.toLocaleLowerCase(locale) === tagSearch) : undefined)
   const archive = $derived(snapshot.jobs.filter((job) => {
     if (!job.result || !['ready', 'review'].includes(job.state)) return false
     if (!job.title.toLocaleLowerCase(locale).includes(query.toLocaleLowerCase(locale))) return false
@@ -272,8 +280,9 @@
 
   async function showTranscript(id: string, nameVoices = false) {
     if (!api) return
+    materialFocus = undefined
     const result = await api.call<Transcript>('transcript', { id })
-    review = nameVoices
+    review = nameVoices ? (review ?? 0) + 1 : undefined
     content = result
     section = 'library'
   }
@@ -316,13 +325,15 @@
       { label: words.saveMarkdown, icon: 'folderPlus', onclick: run(() => saveRecordingMarkdown(job)) },
       { label: words.exportFiles, icon: 'folder', onclick: () => openRecordingExport(job) },
       { label: words.copyTranscript, icon: 'copy', onclick: run(() => copyRecordingTranscript(job)) },
-      { label: words.who, icon: 'user', onclick: () => { void act(() => showTranscript(job.id, true)) } },
+      { label: words.review, icon: 'user', onclick: () => { void act(() => showTranscript(job.id, true)) } },
     ]
   }
 
   function receive(event: StudioEvent) {
     switch (event.event) {
       case 'dictationModels': if (!tray) go('models'); break
+      case 'dictationSettings': if (!tray) go('settings', 'dictationSetup'); break
+      case 'modelImported': notice(words.modelImported); break
       case 'recorded':
         if (!tray && event.data.id) void act(() => showDraft(event.data.id!))
         break
@@ -555,6 +566,20 @@
     } else void act(() => showTranscript(job.id))
   }
 
+  function openMeetingMaterial(job: Job, destination: 'library' | 'recording' | 'transcript' | 'summary') {
+    if (!api) return
+    if (!job.result || !['review', 'ready'].includes(job.state)) {
+      openRecording(job)
+      return
+    }
+    activeMeeting = undefined
+    query = tagQuery = from = to = filterCalendar = ''
+    void act(async () => {
+      await showTranscript(job.id)
+      if (destination !== 'library') materialFocus = destination
+    })
+  }
+
   function askRename(job: Job) {
     renameTarget = job
     renameTitle = job.title
@@ -612,14 +637,17 @@
 {#snippet meetingBody(meeting: Meeting)}
   {@const account = snapshot.accounts.find((item) => item.id === meeting.account)}
   <MeetingDetails {meeting} {locale} {words} {api} zone={eventZone}
+    tagColors={snapshot.tag_colors}
     calendar={snapshot.settings.calendar_labels?.[meeting.account + '/' + meeting.calendar] ?? meeting.calendar_name}
     account={account ? snapshot.settings.account_labels?.[account.id] || account.email : undefined}
     folder={snapshot.settings.meeting_files_dir} alternate={detailMode === 'side' ? 'dialog' : 'side'}
+    close={() => { activeMeeting = undefined }}
     switchView={() => { layout.detailMode = detailMode === 'side' ? 'dialog' : 'side' }}
     importRecording={importMeetingRecording} recordMeeting={recordMeeting}
     tags={snapshot.event_tags?.[meeting.id] ?? []}
-    recordings={related} openRecording={openRecording}
-    recordingLabel={(job) => words[states[job.state]]}
+    recordings={related} summaries={snapshot.summaries} openRecording={openMeetingMaterial}
+    transcribe={(job) => void act(() => { activeMeeting = undefined; return showDraft(job.id) })}
+    summarize={(job) => { activeMeeting = undefined; summaryTarget = job }}
     saveTags={async (tags) => {
       if (!api) return
       const saved = await api.call<string[]>('setEventTags', { id: meeting.id, tags })
@@ -742,46 +770,31 @@
             {#if sidebarClosed}<PanelLeftOpen />{:else}<PanelLeftClose />{/if}
           </Button>
           {#if section === 'calendar'}
-            <Button onclick={() => goDate(new Date())}>{words.today}</Button>
             <div class="row arrows">
               <Button tone="icon" label={words.previous} onclick={() => move(-1)}><ChevronLeft /></Button>
               <Button tone="icon" label={words.next} onclick={() => move(1)}><ChevronRight /></Button>
             </div>
+            <Button onclick={() => goDate(new Date())}>{words.today}</Button>
           {/if}
           <h1>{section === 'calendar' ? pageTitle || words.calendar : section === 'settings' ? words[settingsSection] : words[section]}</h1>
+          {#if section === 'calendar'}
+            <select class="calendar-view" aria-label={words.calendarView} bind:value={view}>
+              {#each views as mode}<option value={mode.id}>{words[mode.label]}</option>{/each}
+            </select>
+          {/if}
         </div>
         <div class="row top-actions">
-          <Button label={words.openDictation} tone="icon" disabled={!api || recording}
-            onclick={() => { if (api) void act(() => api.dictation('open')) }}><Mic /></Button>
-          <Button onclick={addMedia} disabled={!api}><FileAudio /><span>{words.importMedia}</span></Button>
           {@render recordButton()}
+          <WorkspaceActions {words} available={Boolean(api)} importFile={addMedia}
+            dictationDisabled={recording} openDictation={() => { if (api) void act(() => api.dictation('open')) }}
+            syncing={snapshot.syncing} syncDisabled={!snapshot.accounts.length}
+            sync={() => { if (api) void act(() => api.call('sync')) }} />
         </div>
       </header>
       {#if connectivity || !snapshot.version && api}
         <div class="engine-message" role="status">{connectivity || words.initializing}</div>
       {/if}
       {#if section === 'calendar'}
-        <div class="calendar-toolbar row spread">
-          <div class="view-switch">
-            {#each views as mode}<button type="button" class:active={view === mode.id}
-              aria-pressed={view === mode.id} onclick={() => { view = mode.id }}>{words[mode.label]}</button>{/each}
-          </div>
-          <div class="row wrap calendar-actions">
-            <label class="row small muted">{words.meetingPresentation}
-              <select value={detailMode} onchange={(event) => {
-                layout.detailMode = event.currentTarget.value === 'dialog' ? 'dialog' : 'side'
-              }}>
-                <option value="side">{words.meetingInPanel}</option>
-                <option value="dialog">{words.meetingInDialog}</option>
-              </select>
-            </label>
-          {#if snapshot.accounts.length}
-            <Button tone="icon" label={words.sync} disabled={snapshot.syncing}
-              onclick={() => { if (api) void act(() => api.call('sync')) }}><RefreshCw /></Button>
-          {:else}<button class="text-link" type="button" onclick={() => go('settings', 'googleIntegration')}>
-            {words.connect}<ArrowUpRight /></button>{/if}
-          </div>
-        </div>
         {#if signInRequired.length || staleCalendars.length || snapshot.google_authorizing}
           <div class="calendar-status">
             {#if snapshot.google_authorizing && api}
@@ -811,7 +824,7 @@
             {/each}
           </div>
         {/if}
-        <div class="calendar-frame" class:expanded={activeMeeting && detailMode === 'side'}>
+        <div class="calendar-frame" class:expanded={presentedMeeting && detailMode === 'side'}>
           <div class="grid-shell">
             <CalendarGrid events={calendarEvents} jobs={snapshot.jobs}
               {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
@@ -820,22 +833,15 @@
               <div class="calendar-empty"><CalendarDays /><span>{words.emptyCalendars}</span></div>
             {/if}
           </div>
-          {#if activeMeeting && detailMode === 'side'}
-            <aside class="meeting-detail stack">
-              <div class="row spread">
-                <h2>{activeMeeting.title || words.noMeeting}</h2>
-                <Button tone="icon" label={words.close} onclick={() => { activeMeeting = undefined }}><X /></Button>
-              </div>
-              {#key activeMeeting.id}{@render meetingBody(activeMeeting)}{/key}
-            </aside>
+          {#if presentedMeeting}
+            {#key presentedMeeting.id}
+              <MeetingPresentation mode={detailMode} title={presentedMeeting.title} {words}
+                close={() => { activeMeeting = undefined }}>
+                {@render meetingBody(presentedMeeting)}
+              </MeetingPresentation>
+            {/key}
           {/if}
         </div>
-        {#if activeMeeting && detailMode === 'dialog'}
-          <Modal title={activeMeeting.title || words.noMeeting} label={words.close}
-            close={() => { activeMeeting = undefined }}>
-            <div class="stack">{#key activeMeeting.id}{@render meetingBody(activeMeeting)}{/key}</div>
-          </Modal>
-        {/if}
       {:else if section === 'people' && api}
         <div class="scroll-pane">
           <PeopleView {api} {words} {locale} openRecording={(id) => void act(() => showTranscript(id))} />
@@ -849,38 +855,7 @@
           {#key settingsSection}<Settings section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain} />{/key}
         </div>
       {:else if section === 'models'}
-        <div class="scroll-pane model-list">
-          <p class="muted overflow">{words.paths} · {snapshot.paths.models}</p>
-          {#each snapshot.models as model, index (model.id)}
-            {#if index === 0}<h2 class="model-heading">{words.speechModels}</h2>{/if}
-            {#if model.role === 'segmentation'}<h2 class="model-heading">{words.diarizationModels}</h2>{/if}
-            {#if model.role === 'dictation' && snapshot.models[index - 1]?.role !== 'dictation'}
-              <h2 class="model-heading">{words.dictationModels}</h2>
-            {/if}
-            <div class="model-row">
-              <div class="stack">
-                <h3>{model.label ?? model.id}</h3>
-                <span class="muted small" title={model.path}>{words[model.role as Message] ?? model.role}
-                  {model.quantization ? ` · ${model.quantization}` : ''}
-                  {model.bytes ? ' · ' + new Intl.NumberFormat(locale, { maximumFractionDigits: 1,
-                    style: 'unit', unit: 'megabyte' }).format(model.bytes / 1_000_000) : ''}</span>
-              </div>
-              <span class:ok={model.ready} class="pill">{model.downloading ? words.downloading : model.ready ? words.installed : words.absent}</span>
-              {#if model.role === 'dictation'}<label class="check"><input type="radio" name="dictation-model"
-                disabled={!model.ready || model.downloading}
-                checked={dictationModel === model.id}
-                onchange={() => { if (api) void act(() => api.call('preferences', { values: { dictation_model: model.id } })) }}
-              />{words.used}</label>
-              {:else if model.quantization}<label class="check"><input type="radio" name="asr-model"
-                checked={(snapshot.settings.model ?? snapshot.default_model) === model.id}
-                onchange={() => { if (api) void act(() => api.call('preferences', { values: { model: model.id } })) }}
-              />{words.used}</label>{/if}
-              <Button disabled={!api || model.downloading || (model.ready && model.role !== 'dictation')} onclick={() => {
-                if (api) void act(() => api.call('preload', { id: model.id }))
-              }}>{model.role === 'dictation' && model.ready ? words.dictationRepair : words.download}</Button>
-            </div>
-          {/each}
-        </div>
+        <div class="scroll-pane"><ModelCatalog {api} {snapshot} {words} {locale} {act} refresh={() => refresh()} /></div>
       {:else if section === 'inbox' || section === 'library'}
         <div class="split">
           <div class="items">
@@ -889,6 +864,7 @@
                 <label class="field search"><Search /><input bind:value={query} aria-label={words.searchTitle} placeholder={words.searchTitle} /></label>
                 <label class="field search"><Search /><input bind:value={tagQuery} aria-label={words.searchRecordingTags}
                   placeholder={words.searchRecordingTags} /></label>
+                {#if filterTag}<div class="row"><TagChip tag={filterTag} color={snapshot.tag_colors?.[filterTag]} /></div>{/if}
                 <label class="field">{words.calendar}<select bind:value={filterCalendar}>
                   <option value="">{words.allCalendars}</option>
                   {#if localEvents.length}<option value={localCalendarKey}>{words.localRecordings}</option>{/if}
@@ -907,7 +883,7 @@
               {@const item = entry.job}
               {@const linked = snapshot.events.find((event) => event.id === item.event_key)}
               <RecordingRow {item} task={entry.task} {section} {linked} {api} {words} {locale} {act}
-                tags={snapshot.recording_tags?.[item.id] ?? []}
+                tags={snapshot.recording_tags?.[item.id] ?? []} tagColors={snapshot.tag_colors}
                 active={selectedJob === item.id || content?.job.id === item.id}
                 select={() => selectJob(item, entry.task)} showMeeting={showCalendarEvent}
                 summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}
@@ -927,12 +903,15 @@
             {#if section === 'library' && content && api}
               {#key content.job.id}
                 <TranscriptView {content} {snapshot} {locale} {words} {api} {notice} {review}
-                  showMeeting={showCalendarEvent} extra={recordingExtras(content.job)} {exportRequest}
+                  showMeeting={showCalendarEvent} extra={recordingExtras(content.job)} {exportRequest} {materialFocus}
                   summarize={() => { summaryTarget = content!.job }}
                   removeTranscript={() => askDelete(content!.job)} rename={() => askRename(content!.job)}
                   retry={() => void act(() => showDraft(content!.job.id))}
-                  settings={() => go('settings')} updated={async () => {
-                    await showTranscript(content!.job.id)
+                  settings={() => go('settings')} updated={async (id = content?.job.id) => {
+                    if (id && content?.job.id === id) {
+                      const latest = await api.call<Transcript>('transcript', { id })
+                      if (content?.job.id === id) content = latest
+                    }
                     await refresh()
                   }} />
               {/key}
@@ -1099,23 +1078,16 @@
   .arrows { gap: 0; }
   .top-actions { flex-shrink: 0; }
   .top-actions :global(svg), .tray-panel :global(svg) { width: 15px; height: 15px; }
-  .calendar-toolbar { padding: 0 17px 10px; gap: 10px; flex-wrap: wrap; }
-  .calendar-actions select { font-size: 12px; }
+  .calendar-view { padding: 6px 8px; min-height: 33px; }
   .calendar-status { margin: 0 17px 10px; display: grid; gap: 6px; font-size: 12px;
     color: var(--danger); max-height: 26vh; overflow: auto; overflow-wrap: anywhere; }
-  .view-switch { display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); background: var(--sidebar); border-radius: 8px; }
-  .view-switch button { background: none; border: 1px solid transparent; font-size: 12px; color: var(--muted); min-height: 28px; padding: 0 11px; border-radius: 5px; }
-  .view-switch button.active { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 640; }
-  .view-switch button:hover:not(.active) { background: var(--hover); }
   .text-link { display: flex; align-items: center; gap: 4px; background: none; color: var(--accent); border: 0; padding: 3px 3px; font-size: 12px; font-weight: 580; }
   .text-link :global(svg) { width: 12px; height: 12px; }
   .text-link:hover { text-decoration: underline; }
   .calendar-frame { margin: 0 17px 15px; flex: 1; min-height: 0; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: hidden; display: grid; grid-template-columns: minmax(0,1fr); }
-  .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) minmax(220px, 310px); }
+  .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); }
   .grid-shell { position: relative; height: 100%; min-width: 0; min-height: 0; }
   .calendar-empty { pointer-events: none; position: absolute; top: 96px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; max-width: 90%; padding: 8px 11px; background: var(--surface); color: var(--muted); border: 1px solid var(--line); font-size: 12px; border-radius: 7px; }
-  .meeting-detail { padding: 14px; border-left: 1px solid var(--line); overflow: auto; }
-  .meeting-detail h2 { font-size: 17px; overflow-wrap: anywhere; min-width: 0; }
   .scroll-pane, .split { flex: 1; min-height: 0; margin: 0 17px 15px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: auto; }
   .split { display: grid; grid-template-columns: minmax(235px, 300px) minmax(0, 1fr); overflow: hidden; }
   .items { border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; }
@@ -1125,10 +1097,6 @@
   .search { position: relative; }
   .search :global(svg) { position: absolute; left: 8px; top: 8px; }
   .search input { padding-left: 29px; }
-  .model-list { padding: 20px; }
-  .model-heading { margin: 18px 0 0; font-size: 0.95rem; color: var(--muted); }
-  .model-row { display: flex; flex-wrap: wrap; align-items: center; padding: 13px 0; gap: 10px; border-bottom: 1px solid var(--line); }
-  .model-row .stack { gap: 4px; margin-right: auto; min-width: 210px; }
   .engine-message { margin: 0 17px 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .notice { position: fixed; z-index: 3; bottom: 19px; right: 19px; max-width: min(420px, 75%); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 9px; padding: 8px 8px 8px 13px; display: flex; align-items: center; gap: 12px; }
   .notice.problem { color: var(--danger); }
@@ -1136,6 +1104,6 @@
   @media(max-width: 960px) {
     .workspace { grid-template-columns: 187px minmax(0, 1fr); }
     .topbar h1 { font-size: 20px; }
-    .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) 225px; }
+    .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) 255px; }
   }
 </style>
