@@ -11,14 +11,16 @@ const studio: Desktop = {
   deleteTask: (id) => ipcRenderer.invoke('studio:delete-task', id),
   reveal: (id, kind) => ipcRenderer.invoke('studio:reveal', id, kind),
   mcp: () => ipcRenderer.invoke('studio:mcp'),
-  extension: () => ipcRenderer.invoke('studio:extension'),
+  extension: (action) => ipcRenderer.invoke('studio:extension', action),
   showMain: () => ipcRenderer.invoke('studio:show'),
   logUi: (action, control) => ipcRenderer.send('studio:ui-log', action, control),
   logs: () => ipcRenderer.invoke('studio:logs'),
   captureChunk: (bytes) => ipcRenderer.invoke('studio:capture-chunk', bytes),
+  captureLive: (track, pcm, offset) => ipcRenderer.invoke('studio:capture-live', track, pcm, offset),
   captureEnded: () => ipcRenderer.send('studio:capture-ended'),
   pcmProbe: (start) => ipcRenderer.invoke('studio:pcm-probe', start),
   dictation: (command, value) => ipcRenderer.invoke('studio:dictation', command, value),
+  meetingWidget: (command) => ipcRenderer.invoke('studio:meeting-widget', command),
   onEvent: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, data: StudioEvent) => callback(data)
     ipcRenderer.on('studio:event', listener)

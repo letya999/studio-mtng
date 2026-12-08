@@ -12,7 +12,7 @@
     saveTags?: (tags: string[]) => Promise<void>; renameTag?: (oldTag: string, newTag: string) => Promise<void>
   } = $props()
   const tags = $derived(snapshot.recording_tags?.[job.id] ?? [])
-  const allTags = $derived([...new Set(Object.values(snapshot.recording_tags ?? {}).flat())].sort((a, b) => a.localeCompare(b)))
+  const allTags = $derived(snapshot.tag_catalog ?? Object.values(snapshot.recording_tags ?? {}).flat())
   const event = $derived(snapshot.events.find((item) => item.id === job.event_key))
   const key = $derived(event ? event.account + '/' + event.calendar : '')
   const calendar = $derived(snapshot.calendars.find((item) => item.account + '/' + item.id === key))

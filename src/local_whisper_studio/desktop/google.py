@@ -8,6 +8,7 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -27,6 +28,7 @@ DRIVE = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3"
 TOKEN = "https://oauth2.googleapis.com/token"
 SERVICE = "studio-mtng"
+INSUFFICIENT_SCOPE = "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
 
 
 def secret(key: str) -> str:
@@ -80,14 +82,21 @@ def request(
         if exc.code == 308:
             return 308, exc.headers, {}
         error = None
+        reason = ""
         try:
             data = json.loads(exc.read(65536))
             error = data.get("error")
             message = error.get("message") if isinstance(error, dict) else error
+            details = error.get("details") if isinstance(error, dict) else None
+            if isinstance(details, list) and any(
+                isinstance(detail, dict) and detail.get("reason") == INSUFFICIENT_SCOPE
+                for detail in details
+            ):
+                reason = INSUFFICIENT_SCOPE
         except (ValueError, AttributeError):
             message = ""
         raise GoogleError(
-            exc.code, str(message or exc.reason), error if isinstance(error, str) else ""
+            exc.code, str(message or exc.reason), error if isinstance(error, str) else reason,
         ) from None
 
 
@@ -126,6 +135,8 @@ class Google:
         self.session: dict[str, tuple[str, float]] = {}
         self.lock = Lock()
         self.sync_lock = Lock()
+        self.event_locks: dict[tuple[str, str], Lock] = {}
+        self.call_refresh_at = -float("inf")
         self.synchronizing = False
         self.next_range: tuple[str, str] | None = None
         self.visible_range: tuple[str, str] | None = None
@@ -352,7 +363,7 @@ class Google:
                     except GoogleSignInRequired:
                         pass
                     except Exception as exc:
-                        self.emit("failure", {"message": f"{account['email']} — {exc}"})
+                        self._report_sync_failure((account["id"], ""), exc)
                 self.emit("sync", {})
                 with self.sync_lock:
                     if self.next_range is None:
@@ -367,6 +378,32 @@ class Google:
             while True:
                 time.sleep(30)
                 self.poll()
+
+        Thread(target=run, daemon=True).start()
+
+    def refresh_for_call(self, started: str) -> None:
+        if not self.store.settings().get("calendar_poll", True):
+            return
+        with self.sync_lock:
+            now = time.monotonic()
+            if now - self.call_refresh_at < 15:
+                return
+            self.call_refresh_at = now
+        when = moment(started)
+        lower, upper = utc(when - timedelta(minutes=5)), utc(when + timedelta(minutes=12))
+
+        def refresh(calendar: Record) -> None:
+            with contextlib.suppress(Exception):
+                self._sync_calendar(calendar, lower, upper)
+
+        def run() -> None:
+            calendars = sorted(self.store.records("calendars"), key=lambda item: (
+                not item.get("primary"), not item.get("selected", True),
+            ))
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                for _ in workers.map(refresh, calendars):
+                    pass
+            self.emit("sync", {})
 
         Thread(target=run, daemon=True).start()
 
@@ -389,17 +426,13 @@ class Google:
                 utc(now - timedelta(days=7)),
                 utc(now + timedelta(days=7)),
             )
-        key = (calendar["account"], calendar["id"])
         try:
             self._sync_calendar(calendar, *bounds)
-            self.poll_failures.discard(key)
             self.emit("sync", {})
         except GoogleSignInRequired:
             self.emit("sync", {})
-        except Exception as exc:
-            if key not in self.poll_failures:
-                self.emit("failure", {"message": f"Calendar refresh failed: {exc}"})
-                self.poll_failures.add(key)
+        except Exception:
+            self.emit("sync", {})
         finally:
             with self.sync_lock:
                 next_range, self.next_range = self.next_range, None
@@ -429,25 +462,46 @@ class Google:
             self.store.calendar_sync_error(account, self._sync_reason(exc))
             raise
         self.store.sync_calendars(account, calendars)
+        self.poll_failures.discard((account, ""))
         for calendar in calendars:
-            self._sync_calendar(calendar, start, end, token=token)
+            try:
+                self._sync_calendar(calendar, start, end, token=token)
+            except GoogleSignInRequired:
+                raise
+            except Exception:
+                continue
+
+    def _report_sync_failure(self, key: tuple[str, str], exc: Exception) -> None:
+        if key not in self.poll_failures:
+            self.emit("calendarSyncFailed", {
+                "errorType": type(exc).__name__, "stage": self._sync_reason(exc),
+            })
+            self.poll_failures.add(key)
 
     @staticmethod
     def _sync_reason(exc: Exception) -> str:
+        if isinstance(exc, GoogleError) and exc.status == 403 and (
+            exc.code == INSUFFICIENT_SCOPE
+            or "insufficient authentication scopes" in str(exc).lower()
+        ):
+            return "permission"
         return "network" if isinstance(exc, (URLError, TimeoutError)) else "failed"
 
     def _sync_calendar(
         self, calendar: Record, start: str, end: str, *, token: str | None = None
     ) -> None:
+        key = (calendar["account"], calendar["id"])
         try:
-            self._refresh_events(calendar, token or self.access(calendar["account"]), start, end)
+            with self.event_locks.setdefault(key, Lock()):
+                access = token or self.access(calendar["account"])
+                self._refresh_events(calendar, access, start, end)
         except GoogleSignInRequired:
             raise
         except Exception as exc:
-            self.store.calendar_sync_error(
-                calendar["account"], self._sync_reason(exc), calendar["id"]
-            )
+            self.store.calendar_sync_error(key[0], self._sync_reason(exc), key[1])
+            self._report_sync_failure(key, exc)
             raise
+        self.poll_failures.discard(key)
 
     def _refresh_events(self, calendar: Record, token: str, start: str, end: str) -> None:
         rows = self.pages(
@@ -523,18 +577,24 @@ class Google:
             saved = self.store.record("uploads", export_id)
         except ValueError:
             saved = {}
-        if not saved or saved.get("digest") != digest:
-            saved = {
-                "id": export_id,
-                "digest": digest,
-                "size": size,
-                "account": dest["account"],
-                "file_id": request(f"{DRIVE}/files/generateIds?count=1", token=token)[2]["ids"][0],
-            }
-            self.store.put("uploads", saved)
+        if saved.get("account", dest["account"]) != dest["account"]:
+            raise ValueError("Choose the account that owns this Drive export.")
+        changed = saved.get("digest") != digest
+        if not saved.get("file_id"):
+            generated = request(f"{DRIVE}/files/generateIds?count=1", token=token)[2]
+            saved["file_id"] = generated["ids"][0]
+            remote = None
+        else:
+            remote = self._uploaded(token, saved, dest)
+        if changed:
+            # A late response may have committed the previous attempt before the app closed.
+            if remote:
+                saved.update(verified_digest=remote["md5Checksum"],
+                             verified_size=int(remote["size"]))
             remove_secret(f"upload:{export_id}")
-        remote = self._uploaded(token, saved, dest)
-        if remote:
+            saved.update(id=export_id, size=size, digest=digest, account=dest["account"])
+            self.store.put("uploads", saved)
+        elif remote:
             remove_secret(f"upload:{export_id}")
             return remote
         session_key = f"upload:{export_id}"
@@ -549,22 +609,21 @@ class Google:
                     raise
                 session = ""
         if not session:
+            updating = bool(saved.get("verified_digest"))
+            endpoint = f"{UPLOAD}/files" + (f"/{saved['file_id']}" if updating else "")
+            metadata = {"name": name} if updating else {
+                "id": saved["file_id"], "name": name, "parents": [dest["folder"]],
+            }
             _, headers, _ = request(
-                f"{UPLOAD}/files?uploadType=resumable&supportsAllDrives=true",
-                method="POST",
+                f"{endpoint}?uploadType=resumable&supportsAllDrives=true",
+                method="PATCH" if updating else "POST",
                 token=token,
                 headers={
                     "Content-Type": "application/json",
                     "X-Upload-Content-Length": str(size),
                     "X-Upload-Content-Type": "application/octet-stream",
                 },
-                body=json.dumps(
-                    {
-                        "id": saved["file_id"],
-                        "name": name,
-                        "parents": [dest["folder"]],
-                    }
-                ).encode(),
+                body=json.dumps(metadata).encode(),
             )
             session = headers["Location"]
             self._session_host(session)
@@ -625,15 +684,16 @@ class Google:
             )[2]
         except GoogleError as exc:
             if exc.status == 404:
+                if saved.get("verified_digest") or saved.get("complete"):
+                    raise RuntimeError(
+                        "The verified Drive file is missing or inaccessible."
+                    ) from exc
                 return None
             raise
-        if (
-            remote.get("trashed")
-            or dest["folder"] not in remote.get("parents", [])
-            or int(remote.get("size", -1)) != saved["size"]
-            or remote.get("md5Checksum") != saved["digest"]
-        ):
-            raise RuntimeError(
-                "Drive returned a file whose folder or contents could not be verified."
-            )
-        return remote
+        if not remote.get("trashed") and dest["folder"] in remote.get("parents", []):
+            actual = (remote.get("md5Checksum"), int(remote.get("size", -1)))
+            if actual == (saved.get("digest"), saved.get("size")):
+                return remote
+            if actual == (saved.get("verified_digest"), saved.get("verified_size")):
+                return None
+        raise RuntimeError("Drive returned a file whose folder or contents could not be verified.")

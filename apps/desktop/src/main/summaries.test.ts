@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SummaryAgent } from '../shared/contracts'
 import type { Engine } from './engine'
-import { cliArguments, completionUrl, SummaryCommands } from './summaries'
+import { cliArguments, completionUrl, devinFailure, SummaryCommands } from './summaries'
 
 test('summary commands build bounded CLI arguments and normalize safe API endpoints', () => {
   const files = {
@@ -23,6 +23,13 @@ test('summary commands build bounded CLI arguments and normalize safe API endpoi
   expect(completionUrl('https://example.test/api/v2/')).toBe('https://example.test/api/v2/chat/completions')
   expect(() => completionUrl('http://example.test')).toThrow()
   expect(() => completionUrl('https://secret@example.test')).toThrow()
+})
+
+test('Devin errors are actionable without leaking its raw output', () => {
+  expect(devinFailure(1, 'Unknown model confidential-model')).toContain('Check the model')
+  expect(devinFailure(1, 'Not logged in, account@example.test')).toContain('devin auth login')
+  expect(devinFailure(12, 'private transcript')).not.toContain('private transcript')
+  expect(devinFailure(0, '')).toBe('Devin CLI returned no Markdown.')
 })
 
 test('an OpenAI-compatible agent only sends the decrypted key to its configured API', async () => {

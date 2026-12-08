@@ -5,23 +5,24 @@
   import { shortDate } from '../../shared/dates'
   import TagChip from '../../entities/recording/TagChip.svelte'
   import RecordingActions from '../../entities/recording/RecordingActions.svelte'
-  import type { ExtraAction } from '../../entities/recording/extraAction'
   import { states } from './jobLabels'
 
-  let { item, section, active, linked, task, tags = [], tagColors = {}, api, words, locale, act, select, showMeeting, summarize, remove, transcribe, rename, extra = [], summaryRunning = false }: {
+  let { item, section, active, linked, task, tags = [], tagColors = {}, api, words, locale, act,
+    select, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles }: {
     item: Job; section: 'inbox' | 'library'; active: boolean; linked?: Meeting
     task?: Task; tags?: string[]; tagColors?: Record<string, TagColor>
     api?: Desktop; words: Words; locale: Locale; act: (fn: () => Promise<unknown>) => Promise<void>
     select: () => void; showMeeting: (event: Meeting) => void; summarize: () => void
     remove: () => void; transcribe: () => Promise<void>; rename?: () => void
-    extra?: ExtraAction[]; summaryRunning?: boolean
+    exportFiles?: () => void; editAssociation?: () => void
   } = $props()
   const taskKind = $derived(task?.kind === 'summary' ? words.summaryTask : words.transcriptTask)
   const taskState = $derived(!task ? words[states[item.state]] : task.kind === 'summary'
-    ? task.state === 'ready' ? words.ready
+    ? task.state === 'ready' ? words.summaryReady
       : task.state === 'running' ? words.summaryRunning
       : task.state === 'failed' ? words.summaryFailed
       : task.state === 'pending' ? words.queued : words.pending
+    : task.diarization_state === 'running' && task.stage === 'identify' ? words.recognizingSpeakers
     : task.diarization_state === 'running'
       ? words.diarization + ' · ' + Math.round((task.diarization_progress ?? 0) * 100) + '%'
       : task.diarization_state === 'queued' ? words.diarization + ' · ' + words.queued
@@ -31,7 +32,7 @@
 <div class="record-entry" class:active={active}>
   <div class="record-line">
     <button type="button" class="record-row" data-log="recording.select" onclick={() => select()}>
-      {#if section === 'inbox'}<FileAudio />{:else}<FileText />{/if}
+      {#if section === 'inbox' && task?.kind !== 'summary'}<FileAudio />{:else}<FileText />{/if}
       <span>
         <strong>{item.title}</strong>
         <small>{section === 'inbox' ? taskKind + ' · ' : ''}{shortDate(item.started, locale)} · {taskState}{task?.error ? ' · ' + task.error : ''}</small>
@@ -41,7 +42,7 @@
       </span>
     </button>
     <RecordingActions job={item} {task} {linked} {api} {words} {act} {showMeeting}
-      {summarize} {remove} {transcribe} {rename} {extra} {summaryRunning} />
+    {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} />
   </div>
 </div>
 

@@ -1,11 +1,13 @@
 <script lang="ts">
   import { CalendarPlus, Copy, FolderPlus, HardDrive, Link2, MonitorPlay, RefreshCw } from '@lucide/svelte'
   import type { Desktop, MediaKind, Snapshot, Theme } from '../../../shared/contracts'
+  import { callClients } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import PcmProbe from './PcmProbe.svelte'
   import DictationSettings from './DictationSettings.svelte'
   import Diagnostics from './Diagnostics.svelte'
+  import CalendarDriveSettings from './CalendarDriveSettings.svelte'
   import type { SettingsSection } from './sections'
   let { snapshot, words, api, notice, refresh, signInAgain, section }: {
     snapshot: Snapshot; words: Words; api: Desktop; notice: (text: string, error?: boolean) => void
@@ -87,8 +89,8 @@
     })
   }
 
-  function editCalendar(field: 'calendar_zones' | 'calendar_colors' | 'account_labels' | 'calendar_labels', key: string, value: string) {
-    const entries = { ...snapshot.settings[field] }
+  function editCalendar(field: 'calendar_zones' | 'calendar_colors' | 'account_labels' | 'calendar_labels' | 'calendar_detectors', key: string, value: string) {
+    const entries: Record<string, string> = { ...snapshot.settings[field] }
     if (value.trim()) entries[key] = value.trim()
     else delete entries[key]
     preferences({ [field]: entries })
@@ -240,6 +242,14 @@
                       value={snapshot.settings.calendar_zones?.[key] ?? ''}
                       onchange={(event) => editCalendar('calendar_zones', key, event.currentTarget.value)} />
                   </label>
+                  <label class="field">{words.calendarDetector}
+                    <select disabled={busy} value={snapshot.settings.calendar_detectors?.[key] ?? ''}
+                      onchange={(event) => editCalendar('calendar_detectors', key, event.currentTarget.value)}>
+                      <option value="">{words.clientDefault}</option>
+                      <option value="off">{words.off}</option><option value="observe">{words.observe}</option>
+                      <option value="auto">{words.auto}</option>
+                    </select>
+                  </label>
                 </div>
                 <div class="row wrap calendar-color">
                   <label class="row small muted">{words.calendarColor}
@@ -251,6 +261,9 @@
                     <Button disabled={busy} onclick={() => editCalendar('calendar_colors', key, '')}>{words.resetCalendarColor}</Button>
                   {/if}
                 </div>
+                <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]} destinations={snapshot.destinations}
+                  accounts={snapshot.accounts} {words} {busy} save={(destination, kinds) => void action(() =>
+                    api.call('calendarDrive', { calendar: key, destination, kinds }))} />
               </div>
             {/each}
           </div>
@@ -361,10 +374,10 @@
   <section>
     <div><h2>{words.detector}</h2><p>{words.detectorHint}</p></div>
     <div class="form">
-      {#each ['Google Meet', 'Slack', 'Zoom', 'Yandex Telemost'] as item}
+      {#each callClients as item}
         <div class="row spread">
           <label for={'detector-' + item}>{item}</label>
-          <select id={'detector-' + item} value={snapshot.settings.detectors?.[item] ?? 'off'}
+          <select id={'detector-' + item} disabled={busy} value={snapshot.settings.detectors?.[item] ?? 'off'}
             onchange={(event) => preferences({
               detectors: { ...snapshot.settings.detectors, [item]: event.currentTarget.value },
             })}>
@@ -373,14 +386,30 @@
           </select>
         </div>
       {/each}
+      <label class="check"><input type="checkbox" checked={snapshot.settings.call_diarize ?? true} disabled={busy}
+        onchange={(event) => preferences({ call_diarize: event.currentTarget.checked })} />{words.callDiarize}</label>
+    </div>
+  </section>
+  <section>
+    <div><h2>{words.chromeExtension}</h2><p>{words.browserCallSetup}</p></div>
+    <div class="form">
+      <p role="status" class="row chrome-status" class:connected={snapshot.chrome_connected}>
+        <span class="connection-dot" aria-hidden="true"></span>
+        {snapshot.chrome_connected ? words.chromeConnected : words.chromeWaiting}
+      </p>
+      {#if snapshot.extension_path}
+        <div class="extension-path"><code>{snapshot.extension_path}</code></div>
+      {/if}
       <div class="row wrap">
-        <Button disabled={busy} onclick={() => void action(() => api.extension())}>
+        <Button disabled={busy} onclick={() => void action(() => api.extension('open'))}>
           <FolderPlus />{words.extension}
         </Button>
-        <Button disabled={busy} onclick={() => void action(async () => {
-          const key = await api.call<string>('detector')
-          await navigator.clipboard.writeText(key)
-        }, words.copied)}><Copy />{words.copyKey}</Button>
+        <Button disabled={busy} onclick={() => void action(() => api.extension('folder'), words.copied)}>
+          {words.copyExtensionPath}
+        </Button>
+        <Button tone="primary" disabled={busy} onclick={() => void action(() => api.extension('setup'), words.copied)}>
+          <Copy />{words.copyKey}
+        </Button>
       </div>
     </div>
   </section>
@@ -433,6 +462,10 @@
 </div>
 
 <style>
+  .chrome-status { gap: 8px; margin: 0; align-items: center; }
+  .connection-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .connected .connection-dot { background: var(--success, #49a272); }
+  .extension-path { overflow-wrap: anywhere; color: var(--muted); }
   .obs-test-error { color: var(--danger); overflow-wrap: anywhere; }
   .settings-rows { max-width: 1050px; padding: 0 26px 30px; }
   section, :global(.settings-pcm-probe) { display: grid; grid-template-columns: minmax(175px, .8fr) minmax(330px, 1.3fr); gap: 27px; align-items: start; padding: 23px 0; border-bottom: 1px solid var(--line); }

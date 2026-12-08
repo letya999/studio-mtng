@@ -1,6 +1,7 @@
 import type { AttendeeContact, Person } from '../../../shared/contracts'
 
-export type SpeakerChoice = { speaker_id: string } | { person_id: string } | { create_name: string } | { attendee_email: string }
+export type SpeakerChoice = { speaker_id: string } | { person_id: string } | { create_name: string }
+  | { attendee_email: string } | { unnamed: true }
 export type SpeakerOption = {
   key: string; name: string; emails: string[]; group: 'suggested' | 'meeting' | 'people' | 'voices'
   choice: SpeakerChoice

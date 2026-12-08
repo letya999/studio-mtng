@@ -26,6 +26,64 @@ component('StoryButton', async (page) => {
   await expect(button(page, 'Unavailable')).toBeDisabled()
 })
 
+component('FloatingWidgetButton', async (page) => {
+  await button(page, 'Floating action').hover()
+  await button(page, 'Expand floating widget').click()
+  await button(page, 'Floating action').hover()
+  await button(page, 'Close floating widget').click()
+  expect(await call(page, 'floatingExpand')).toBeDefined()
+  expect(await call(page, 'floatingClose')).toBeDefined()
+})
+
+component('RichMarkdownEditor', async (page) => {
+  await expect(page.getByRole('table')).toContainText('Ship on Tuesday')
+  await page.getByRole('checkbox', { name: 'Check delivery' }).click()
+  expect((await call(page, 'richEdit'))?.fields?.value).toContain('- [x] Check delivery')
+  await button(page, 'Markdown').click()
+  await expect(page.getByRole('textbox', { name: words.editAgenda })).toHaveValue(/Launch decisions/)
+})
+
+component('AgendaDocument', async (page) => {
+  await page.getByRole('checkbox', { name: 'Check delivery' }).click()
+  await expect(page.getByRole('status')).toHaveText(words.meetingAgendaSaved)
+  await button(page, words.downloadAgenda).click()
+  expect((await call(page, 'agendaSave'))?.fields?.value).toContain('- [x] Check delivery')
+  expect(await call(page, 'agendaDownload')).toBeDefined()
+  await button(page, words.hideMeetingAgenda).click()
+  expect(await call(page, 'agendaCollapse')).toBeDefined()
+})
+
+component('LiveTranscript', async (page) => {
+  await button(page, '00:54–00:57').click()
+  await expect(page.getByRole('article').filter({ hasText: 'Fixture confirmed text' })).toBeFocused()
+  await expect(page.getByText(words.meetingLiveLag)).toBeVisible()
+  await button(page, words.meetingBackToLive).click()
+  await expect(button(page, '00:54–00:57')).toHaveAttribute('aria-pressed', 'false')
+  await button(page, words.hideMeetingLive).click()
+  expect(await call(page, 'liveCollapse')).toBeDefined()
+})
+
+component('MeetingWidget', async (page) => {
+  await button(page, words.meetingPanel).click()
+  await expect(button(page, words.stopRecording)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Discuss the launch' })).toBeVisible()
+  await button(page, words.hideMeetingAgenda).click()
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+  await button(page, words.showMeetingAgenda).click()
+  await button(page, words.hideMeetingLive).click()
+  await expect(page.getByRole('heading', { name: 'Discuss the launch' })).toBeVisible()
+  await expect(page.getByText('Fixture draft text')).toBeHidden()
+  await button(page, words.showMeetingLive).click()
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+  await button(page, words.hideMeetingAgenda).click()
+  await button(page, words.hideMeetingLive).click()
+  await expect(page.getByRole('region', { name: words.meetingPanel, exact: true })).toBeHidden()
+  await expect(button(page, words.close)).toBeVisible()
+  await button(page, words.meetingPanel).click()
+  await expect(page.getByRole('heading', { name: 'Discuss the launch' })).toBeVisible()
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+})
+
 component('ActionMenu', async (page) => {
   await button(page, 'Test actions').press('ArrowDown')
   await expect(page.getByRole('menuitem', { name: 'Save' })).toBeFocused()
@@ -33,6 +91,60 @@ component('ActionMenu', async (page) => {
   await expect(page.getByRole('menuitem', { name: 'Close' })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toBeHidden()
+})
+
+component('CallStatus', async (page) => {
+  const dialog = page.getByRole('dialog', { name: words.callRecordTitle })
+  await expect(dialog).toContainText(`Google Meet · ${words.callStarted}`)
+  await expect(dialog.getByRole('button', { name: words.startRecording, exact: true })).toBeDisabled()
+  await dialog.getByRole('combobox', { name: words.callPickMeeting }).selectOption('daily-second')
+  await dialog.getByRole('button', { name: words.startRecording, exact: true }).click()
+  expect((await call(page, 'startCall'))?.fields?.value).toEqual({ call: 'call-one', event: 'daily-second' })
+  await expect(dialog).toContainText('Zoom')
+  await dialog.getByRole('button', { name: words.callRecordWithoutEvent }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.at(-1)?.fields?.value)).toEqual({ call: 'unlinked', event: '' })
+  await expect(dialog).toBeHidden()
+})
+
+component('CalendarDriveSettings', async (page) => {
+  await page.getByLabel(words.calendarDrive).selectOption({ label: 'Synthetic QA · other@example.test' })
+  await expect(button(page, words.save)).toBeDisabled()
+  await page.getByRole('checkbox', { name: words.transcript }).check()
+  await button(page, words.save).click()
+  expect((await call(page, 'calendarDrive'))?.fields?.value).toEqual({ folder: 'test-drive', kinds: ['transcript'] })
+})
+
+component('MeetingTimeline', async (page) => {
+  await button(page, /01:01$/).click()
+  expect((await call(page, 'seekMark'))?.fields?.value).toBe(61)
+})
+
+component('MeetingPanel', async (page) => {
+  await expect(page.getByText(words.captureMicrophone)).toBeVisible()
+  await expect(page.getByText('Fixture draft text')).toHaveCount(0)
+  await button(page, words.markMoment).click()
+  expect((await call(page, 'savePanel'))?.fields?.value).toMatchObject({ action: 'mark' })
+  await button(page, words.meetingPanel).click()
+  await expect(button(page, words.nextAgendaItem)).toBeVisible()
+  await expect(page.getByText('Blockers')).toBeVisible()
+  await expect(page.getByText(words.meetingLiveLag)).toBeVisible()
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+  await expect(page.getByText(words.liveDraft)).toBeVisible()
+  await button(page, words.editAgenda).click()
+  await expect(page.getByLabel(words.agendaItem).first()).toHaveValue('Updates')
+  await button(page, words.meetingNotes).click()
+  await expect(page.getByLabel(words.meetingNote)).toBeVisible()
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+})
+
+component('CalendarSyncStatus', async (page) => {
+  await expect(page.getByRole('status')).toHaveText(words.calendarAccessRequired)
+  await expect(page.getByText(words.calendarLastSynced)).toBeHidden()
+  await expect(button(page, words.retry)).toHaveCount(0)
+  await page.getByText(words.calendarSyncDetails, { exact: true }).click()
+  await expect(page.getByText(words.calendarLastSynced)).toBeVisible()
+  await button(page, words.googleSignInAgain).click()
+  expect((await call(page, 'signIn'))?.fields?.value).toBe('1')
 })
 
 component('Modal', async (page) => {
@@ -143,8 +255,14 @@ component('MeetingDetails', async (page) => {
 
 component('RecordingActions', async (page) => {
   await button(page, words.rowActions).press('ArrowDown')
-  await page.getByRole('menuitem', { name: words.revealText }).click()
-  expect(await call(page, 'reveal')).toMatchObject({ fields: { id: job.id, kind: 'result' } })
+  await expect(page.getByRole('menuitem')).toHaveText([
+    words.showLinkedMeeting, words.changeCalendarEvent, words.renameRecording, words.exportFiles, words.deleteTranscript,
+  ])
+  await page.getByRole('menuitem', { name: words.changeCalendarEvent }).click()
+  expect(await call(page, 'editAssociation')).toBeDefined()
+  await button(page, words.rowActions).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  expect(await call(page, 'exportFiles')).toBeDefined()
 })
 
 component('RecordingMeta', async (page) => {
@@ -161,8 +279,8 @@ component('RecordingRow', async (page) => {
   await page.getByRole('button', { name: /Launch recording/ }).click()
   expect(await call(page, 'selected')).toBeDefined()
   await button(page, words.rowActions).click()
-  await page.getByRole('menuitem', { name: words.sendSummary }).click()
-  expect(await call(page, 'summarize')).toBeDefined()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  expect(await call(page, 'exportFiles')).toBeDefined()
 })
 
 component('InboxDetails', async (page) => {
@@ -207,13 +325,28 @@ component('TranscriptView', async (page) => {
   await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeHidden()
   await page.getByRole('tab', { name: words.transcript, exact: true }).click()
   await expect(page.getByText('Ship on Tuesday.', { exact: true })).toBeVisible()
-  await button(page, words.rowActions).click()
-  await page.getByRole('menuitem', { name: words.sendSummary }).click()
+  await page.getByRole('tab', { name: words.summaryTask }).click()
+  await page.getByRole('button', { name: words.sendSummary }).click()
   expect(await call(page, 'summarize')).toBeDefined()
 })
 
 component('TagChip', async (page) => {
   await expect(page.getByText('Release', { exact: true })).toHaveAttribute('data-color', 'sage')
+})
+
+component('TagPicker', async (page) => {
+  const trigger = button(page, words.filterByTags)
+  await trigger.click()
+  const search = page.getByRole('searchbox', { name: words.findTag })
+  await expect(search).toBeFocused()
+  await search.fill('rele')
+  await expect(page.getByRole('checkbox', { name: 'Offline' })).toHaveCount(0)
+  await search.press('ArrowDown')
+  await expect(page.getByRole('checkbox', { name: 'Release' })).toBeFocused()
+  await page.keyboard.press('Space')
+  expect(await call(page, 'filterTags')).toMatchObject({ fields: { value: ['Offline', 'Release'] } })
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
 })
 
 component('RecordingTags', async (page) => {
@@ -279,7 +412,16 @@ component('TranscriptPane', async (page) => {
   await expect(page.getByText(/Unique ending/).last()).toBeVisible()
   await button(page, words.transcriptBySpeaker).click()
   await button(page, words.speakerGroupsMode).click()
+  await expect(page.getByText(words.voiceCount + ' · 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: /Speaker 2/ })).toBeVisible()
+    await expect(page.getByText(words.speakerPossibleMatch)).toBeVisible()
+    await expect(page.getByText(words.speakerNeedsReview + ' · 1')).toBeVisible()
+    await expect(page.getByText(words.unnamedVoices + ' · 1')).toBeVisible()
+    await expect(button(page, words.listenProfileClip)).toBeHidden()
+    await page.getByText(words.speakerReviewOptions, { exact: true }).click()
+    await expect(button(page, words.listenProfileClip)).toBeVisible()
+  await button(page, words.confirmSpeakerGroup).click()
+  expect((await call(page, 'assignReview'))?.fields?.value).toEqual({ person_id: 'maria' })
   await button(page, words.playChunk + ' · 00:30').click()
   expect(await call(page, 'segmentIndex')).toMatchObject({ fields: { value: 1 } })
 })
@@ -305,9 +447,13 @@ component('DictationSettings', async (page) => {
   })
   await page.getByLabel(words.dictationShortcut).fill('F9')
   await page.getByLabel(words.dictationHold).check()
-  await button(page, words.save).click()
+  await page.locator('form').filter({ has: page.getByLabel(words.dictationShortcut) }).getByRole('button', { name: words.save }).click()
   await expect.poll(() => page.evaluate(() => window.testHarness.calls.filter((entry) => entry.name === 'preferences').at(-1)))
     .toMatchObject({ fields: { values: { dictation_hotkey: 'F9', dictation_hold: true } } })
+  await page.getByLabel(words.dictationDictionary).fill('кодекс = Codex')
+  await page.locator('form').filter({ has: page.getByLabel(words.dictationDictionary) }).getByRole('button', { name: words.save }).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.at(-1)))
+    .toMatchObject({ fields: { values: { dictation_dictionary: 'кодекс = Codex' } } })
 })
 
 component('ModelCatalog', async (page) => {
@@ -378,19 +524,58 @@ component('Diagnostics', async (page) => {
 })
 
 component('PeopleView', async (page) => {
-  await page.getByLabel(words.personName).fill('Violetta')
   await button(page, words.addPerson).click()
+  const create = page.getByRole('dialog', { name: words.addPerson })
+  await create.getByLabel(words.personName).fill('Violetta')
+  await create.getByRole('button', { name: words.addPerson }).click()
   await expect(page.getByRole('heading', { name: 'Violetta' })).toBeVisible()
   await expect(page.getByText(words.noPersonRecordings)).toBeVisible()
   await button(page, words.editPerson).click()
   const profile = page.getByRole('dialog', { name: words.editPerson })
   await profile.getByLabel(words.personName).fill('Violetta West')
-  await profile.getByLabel(words.personEmails).fill('v@example.test')
+  await profile.getByLabel(words.ownProfile).check()
+  const email = profile.getByRole('textbox', { name: words.addEmail })
+  await email.fill('v@example.test')
+  await email.press('Enter')
+  await email.fill('v.work@example.test')
   await profile.getByRole('button', { name: words.save }).click()
   await expect(profile).toBeHidden()
   await expect(page.getByRole('heading', { name: 'Violetta West' })).toBeVisible()
-  await page.getByRole('searchbox', { name: words.personSearch }).fill('v@example.test')
+  await expect(page.getByText('v.work@example.test')).toBeVisible()
+  await button(page, words.backToPeople).click()
+  const search = page.getByRole('searchbox', { name: words.personSearch })
+  await expect(search).toBeFocused()
+  await search.fill('  WEST   v.work@example.test  ')
   await expect(button(page, 'Violetta West')).toBeVisible()
+  await expect(page.getByText('v.work@example.test')).toBeVisible()
+  await search.fill('missing')
+  await expect(page.getByText(words.noPeopleMatches)).toBeVisible()
+  await expect(button(page, 'Violetta West')).toHaveCount(0)
+  await button(page, words.clearPeopleSearch).click()
+  await expect(search).toBeEmpty()
+  await expect(button(page, 'Violetta West')).toBeVisible()
+})
+
+component('PersonAvatar', async (page) => {
+  await expect(page.getByText('МВ', { exact: true })).toBeVisible()
+})
+
+component('PersonCard', async (page) => {
+  const card = button(page, 'Мария Волкова')
+  await expect(card.getByText('maria@work.test', { exact: true })).toBeVisible()
+  await expect(card.getByText('+1', { exact: true })).toBeVisible()
+  await card.click()
+  expect(await call(page, 'openProfile')).toBeDefined()
+})
+
+component('PeopleProfile', async (page) => {
+  await expect(page.getByRole('heading', { name: 'Мария Волкова' })).toBeVisible()
+  await expect(page.getByText('maria@work.test')).toBeVisible()
+  await button(page, /^Launch recording/).click()
+  expect(await call(page, 'openRecording')).toMatchObject({ fields: { value: job.id } })
+  await page.getByText(words.voiceExamples + ' · 1', { exact: true }).click()
+  await button(page, words.excludeVoiceExample).click()
+  expect(await call(page, 'excludeVoiceExample')).toMatchObject({ fields: { value: job.id } })
 })
 
 component('PromptEditor', async (page) => {

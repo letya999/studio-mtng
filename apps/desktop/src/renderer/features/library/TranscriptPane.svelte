@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { ChevronRight, Download, Play, Search, SlidersHorizontal } from '@lucide/svelte'
-  import type { AttendeeContact, Person, Segment } from '../../../shared/contracts'
+  import { ChevronRight, Copy, Download, Play, Search, SlidersHorizontal } from '@lucide/svelte'
+  import { tick } from 'svelte'
+  import type { AttendeeContact, Person, Segment, SpeakerProfileMatch } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
+  import AudioPlayer from '../../shared/ui/AudioPlayer.svelte'
   import Button from '../../shared/ui/Button.svelte'
   import TranscriptSegment from './TranscriptSegment.svelte'
   import SpeakerPicker from './SpeakerPicker.svelte'
@@ -9,7 +11,7 @@
 
   let { segments, words, speakers, people, contacts = [], suggestions = {}, canPlay, editable,
     activeIndex, playing = false, review, speakerName, play, saveText, assign, assignGroup, download,
-    separationSettings }: {
+    separationSettings, copy, recognize, recognizing = false, examples = {}, profiles = {}, pause }: {
     segments: Segment[]; words: Words; speakers: { id: string; name: string }[]; people: Person[]
     contacts?: AttendeeContact[]; suggestions?: Record<string, string>
     canPlay: boolean; editable: boolean; activeIndex?: number; playing?: boolean; review?: number
@@ -18,12 +20,19 @@
     assign: (line: Segment, index: number, choice: SpeakerChoice) => Promise<void>
     assignGroup: (rows: { line: Segment; index: number }[], choice: SpeakerChoice) => Promise<void>
     download: () => void; separationSettings?: () => void
+    copy?: (withSpeakers: boolean) => void; recognize?: () => void; recognizing?: boolean
+    examples?: Record<string, { start: number; end: number }>
+    profiles?: Record<string, SpeakerProfileMatch>; pause?: () => void
   } = $props()
   let query = $state('')
   let withSpeakers = $state(false)
   let grouped = $state(false)
-  let onlyUnnamed = $state(false)
+  let filter = $state<'all' | 'review' | 'unnamed'>('all')
   let expanded = $state<Record<string, boolean>>({})
+  let preview = $state<NonNullable<SpeakerProfileMatch['reference']>>()
+  let previewGroup = $state('')
+  let profilePlayer = $state<HTMLAudioElement>()
+  let previewError = $state('')
   $effect(() => {
     if (review) { withSpeakers = true; grouped = true }
   })
@@ -31,8 +40,9 @@
   const rows = $derived(segments.map((line, index) => {
     const voice = line.assigned_speaker_id ?? line.speaker_id ?? line.speaker
     return { line, index, label: speakerName(line), voice, unnamed: !line.person_id && line.speaker === voice,
-      key: line.person_id ? 'person:' + line.person_id : line.speaker === voice ? 'voice:' + voice : 'name:' + line.speaker }
-  }))
+      key: line.person_id ? 'person:' + line.person_id : line.speaker_unnamed ? 'unnamed:' + voice
+        : line.speaker === voice ? 'voice:' + voice : 'name:' + line.speaker }
+  }).filter((row) => row.line.text.trim()))
   const groups = $derived.by(() => {
     const map = new Map<string, typeof rows>()
     for (const row of rows) {
@@ -42,8 +52,13 @@
     }
     return [...map.values()]
   })
-  const unnamed = $derived(groups.filter(([first]) => first.unnamed).length)
-  const detected = $derived(new Set(segments.map((line) => line.speaker_id ?? line.speaker)).size)
+  function proposed(row: (typeof rows)[number]) {
+    return row.unnamed && !row.line.speaker_unnamed ? profiles[row.voice] : undefined
+  }
+  const unnamed = $derived(groups.filter(([first]) => needsName(first)).length)
+  const toReview = $derived(groups.filter(([first]) => proposed(first)).length)
+  const detected = $derived(new Set(rows.map((row) => row.line.speaker_id ?? row.voice)
+    .filter((voice) => voice !== 'UNKNOWN')).size)
   const visible = $derived(rows.filter(matches))
   const optionsBySuggestion = $derived.by(() => {
     const byName = new Map<string | undefined, SpeakerOption[]>()
@@ -56,15 +71,51 @@
     key: 'voice:' + speaker.id, name: speaker.name, emails: [], group: 'voices', choice: { speaker_id: speaker.id },
   })))
 
+  function needsName(row: (typeof rows)[number]) {
+    return row.voice !== 'UNKNOWN' && row.unnamed && !proposed(row)
+  }
+
   function matches(row: (typeof rows)[number]) {
-    return (!withSpeakers || !onlyUnnamed || row.unnamed)
+    const matchesFilter = filter === 'all' || (filter === 'review' ? proposed(row) : needsName(row))
+    return (!withSpeakers || matchesFilter)
       && (!needle || row.line.text.toLocaleLowerCase().includes(needle)
         || withSpeakers && row.label.toLocaleLowerCase().includes(needle))
+  }
+
+  async function resolveGroup(group: typeof rows, choice: SpeakerChoice) {
+    await assignGroup(group, choice)
+    filter = 'all'
   }
 
   function options(voice: string, includeVoices = false) {
     const profiles = optionsBySuggestion.get(suggestions[voice]) ?? optionsBySuggestion.get(undefined) ?? []
     return includeVoices ? [...profiles, ...voiceOptions] : profiles
+  }
+
+  function sample(group: typeof rows) {
+    profilePlayer?.pause()
+    for (const row of group) {
+      const preferred = examples[row.voice]
+      if (preferred && preferred.start >= row.line.start && preferred.end <= row.line.end) {
+        play({ ...row.line, ...preferred }, row.index)
+        return
+      }
+    }
+    const row = group.reduce((a, b) => b.line.end - b.line.start > a.line.end - a.line.start ? b : a)
+    play({ ...row.line, end: Math.min(row.line.end, row.line.start + 8) }, row.index)
+  }
+
+  async function listenProfile(clip: NonNullable<SpeakerProfileMatch['reference']>, group: string) {
+    pause?.()
+    profilePlayer?.pause()
+    previewGroup = group
+    preview = { ...clip }
+    previewError = ''
+    await tick()
+    if (profilePlayer) {
+      profilePlayer.currentTime = clip.start
+      void profilePlayer.play().catch(() => { previewError = words.playerError })
+    }
   }
 </script>
 
@@ -72,7 +123,7 @@
   <TranscriptSegment line={row.line} {words} label={row.label} options={options(row.voice, true)}
     {canPlay} {editable} {showSpeaker} matching={!!needle}
     active={row.index === activeIndex} playing={playing && row.index === activeIndex}
-    play={() => play(row.line, row.index)} saveText={(text) => saveText(row.line, row.index, text)}
+    play={() => { profilePlayer?.pause(); play(row.line, row.index) }} saveText={(text) => saveText(row.line, row.index, text)}
     assign={(choice) => assign(row.line, row.index, choice)} />
 {/snippet}
 
@@ -85,7 +136,13 @@
     <Search /><input type="search" bind:value={query} aria-label={words.findTranscript}
       placeholder={words.findTranscript} oninput={() => { if (grouped) expanded = {} }} />
   </label>
-  <Button onclick={download}><Download />{words.download}</Button>
+  <div class="row toolbar-actions">
+    {#if copy}
+      <Button tone="icon" label={withSpeakers ? words.copyTimedUtterances : words.copyUtterances}
+        onclick={() => copy(withSpeakers)} disabled={!segments.length}><Copy /></Button>
+    {/if}
+    <Button onclick={download}><Download />{words.download}</Button>
+  </div>
 </div>
 {#if withSpeakers}
   <div class="speaker-toolbar">
@@ -94,10 +151,18 @@
       <button type="button" aria-pressed={grouped} onclick={() => { grouped = true }}>{words.speakerGroupsMode}</button>
     </div>
     <span class="small muted">{words.voiceCount} · {detected}</span>
-    {#if unnamed || onlyUnnamed}
-      <button type="button" aria-pressed={onlyUnnamed} onclick={() => { onlyUnnamed = !onlyUnnamed }}>
+    {#if toReview || filter === 'review'}
+      <button type="button" aria-pressed={filter === 'review'} onclick={() => { filter = filter === 'review' ? 'all' : 'review' }}>
+        {words.speakerNeedsReview} · {toReview}
+      </button>
+    {/if}
+    {#if unnamed || filter === 'unnamed'}
+      <button type="button" aria-pressed={filter === 'unnamed'} onclick={() => { filter = filter === 'unnamed' ? 'all' : 'unnamed' }}>
         {words.unnamedVoices} · {unnamed}
       </button>
+    {/if}
+    {#if recognize}
+      <Button disabled={recognizing || !editable} onclick={recognize}>{words.recognizeSpeakers}</Button>
     {/if}
     {#if separationSettings}
       <div class="separation">
@@ -107,31 +172,69 @@
     {/if}
   </div>
 {/if}
+{#if recognizing}<p class="small muted status" role="status">{words.recognizingSpeakers}</p>{/if}
 
 {#if withSpeakers && grouped}
   {#each groups as group (group[0].key)}
     {@const shown = group.filter(matches)}
     {@const first = group[0]}
-    {@const opened = expanded[first.key] ?? Boolean(needle)}
+    {@const proposal = proposed(first)}
+    {@const opened = expanded[first.key] ?? Boolean(needle || (proposal && (review || filter === 'review')))}
     {#if shown.length}
       <section class="voice-group">
         <header>
           <h3><button class="group-toggle" type="button" aria-expanded={opened}
             onclick={() => { expanded[first.key] = !opened }}>
             <ChevronRight /><strong>{first.label}</strong><small class="muted">{words.chunkCount} · {group.length}</small>
+            {#if proposal && !opened}<small class="muted">· {words.speakerNeedsReview}</small>{/if}
           </button></h3>
           {#if opened}
-            {#if canPlay}
-              {@const example = group.reduce((a, b) => b.line.end - b.line.start > a.line.end - a.line.start ? b : a)}
-              <Button onclick={() => play(example.line, example.index)}><Play />{words.listen}</Button>
+            {#if canPlay && !proposal}
+              <Button onclick={() => sample(group)}><Play />{words.listen}</Button>
             {/if}
-            {#if editable}
+            {#if editable && !proposal}
               <SpeakerPicker {words} label={words.assignGroup + ' · ' + group.length}
                 scope={words.assignGroup + ' · ' + group.length} options={options(first.voice)}
                 choose={(choice) => assignGroup(group, choice)} />
             {/if}
           {/if}
         </header>
+        {#if opened && proposal}
+          <div class="speaker-review">
+            <div class="row wrap review-heading">
+              <p><span class="muted">{words.speakerPossibleMatch}</span> <strong>{proposal.name}</strong></p>
+              {#if editable}
+                <Button tone="primary" onclick={() => void resolveGroup(group, { person_id: proposal.id })}>{words.confirmSpeakerGroup}</Button>
+              {/if}
+            </div>
+            {#if canPlay || proposal.reference || editable}
+              <details>
+                <summary>{words.speakerReviewOptions}</summary>
+                <div class="row wrap">
+                  {#if canPlay}<Button onclick={() => sample(group)}><Play />{words.listenCurrentClip}</Button>{/if}
+                  {#if proposal.reference}
+                    <Button onclick={() => { if (proposal.reference) void listenProfile(proposal.reference, first.key) }}>
+                      <Play />{words.listenProfileClip}
+                    </Button>
+                  {/if}
+                </div>
+                {#if preview && previewGroup === first.key}
+                  <AudioPlayer bind:player={profilePlayer} {words} src={`studio-media://${preview.job_id}/audio`} compact
+                    onError={() => { previewError = words.playerError }}
+                    onTime={() => { if (profilePlayer && preview && profilePlayer.currentTime >= preview.end) profilePlayer.pause() }} />
+                  {#if previewError}<p role="alert">{previewError}</p>{/if}
+                {/if}
+                {#if editable}
+                  <div class="row wrap">
+                    <SpeakerPicker {words} label={words.otherSpeaker} scope={words.otherSpeaker} options={options(first.voice)}
+                      choose={(choice) => resolveGroup(group, choice)} />
+                    <Button onclick={() => void resolveGroup(group, { unnamed: true })}>{words.leaveSpeakerUnnamed}</Button>
+                  </div>
+                {/if}
+              </details>
+            {/if}
+          </div>
+        {/if}
         {#if opened}{#each shown as row (row.index)}{@render segment(row, true)}{/each}{/if}
       </section>
     {/if}
@@ -155,6 +258,10 @@
   .speaker-toolbar > button[aria-pressed='true'] { background: var(--accent-soft); color: var(--ink); }
   .separation { margin-left: auto; }
   .voice-group { margin-top: 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .speaker-review { padding: 8px; border-bottom: 1px solid var(--line); }
+  .review-heading { justify-content: space-between; }
+  .speaker-review summary { cursor: pointer; width: fit-content; color: var(--accent); padding: 8px 0 4px; }
+  .speaker-review details .row { margin-top: 6px; }
   header { margin: 0; padding: 3px 6px; background: var(--surface); }
   header h3 { flex: 1; font-size: 13px; }
   .group-toggle { display: flex; gap: 7px; align-items: center; text-align: left; border: 0; background: transparent; min-height: 29px; }

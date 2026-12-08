@@ -35,7 +35,9 @@
         {#if copy}<Button disabled={!text} onclick={() => copy(text)}><Copy />{words.copyDocument}</Button>{/if}
         <Button onclick={download}><Download />{words.download}</Button>
       {:else if summary?.available}<Button onclick={open}><ExternalLink />{words.openSummary}</Button>
-      {:else if create && summary?.status !== 'running'}<Button tone="primary" onclick={create}>{words.sendSummary}</Button>{/if}
+      {:else if create && summary?.status !== 'running'}
+        <Button tone="primary" onclick={create}>{summary?.status === 'failed' ? words.retry : words.sendSummary}</Button>
+      {/if}
     </div>
   </div>
   {#if summary?.status === 'running'}

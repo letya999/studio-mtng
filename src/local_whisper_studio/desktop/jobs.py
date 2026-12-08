@@ -19,6 +19,7 @@ from ..audio import (
     preview_filename,
     wav_duration,
 )
+from ..diarization import SpeakerTimeline, split_speaker_segment
 from ..settings import DEFAULT_MODEL, DEFAULT_QUANTIZATION, SUPPORTED_EXTENSIONS, AppPaths
 from ..storage import transcript_from_dict, transcript_to_dict, write_outputs
 from ..transcriber import load_asr_model, transcribe_audio
@@ -27,10 +28,12 @@ from .diarization_runner import run_diarization_process
 from .dictation_models import bundled_catalog, import_package, model_path, refresh_packages
 from .dictation_models import catalog as dictation_catalog
 from .speakers import (
+    carry_line_edits,
     carry_names,
     clean_email,
     clean_name,
     person_key,
+    prepare_voice_profiles,
     voice_clips,
     voice_suggestions,
 )
@@ -119,9 +122,13 @@ class Jobs:
     def __init__(self, store: Store, paths: AppPaths, emit: Callable) -> None:
         self.store, self.paths, self.emit = store, paths, emit
         self.wake = Event()
+        self.voice_profiles_dirty = Event()
+        self.voice_profiles_dirty.set()
         self.model_lock = Lock()
+        self.material_lock = Lock()
         self.process_lock = Lock()
         self.diarization_processes = set()
+        self.recognition_jobs: set[str] = set()
         self.preview_tasks = {}
         self.downloading: set[str] = set()
         self.model_importing = False
@@ -184,6 +191,8 @@ class Jobs:
         if isinstance(people, list) and len(people) <= 100:
             fields["attendees"] = [str(person)[:160] for person in people]
         fields["summary_requested"] = int(metadata.get("summarize") is True)
+        if type(metadata.get("diarize")) is bool:
+            fields["diarize"] = int(metadata["diarize"])
         return fields
 
     def _auto_queue(self, id: str) -> None:
@@ -499,6 +508,8 @@ class Jobs:
         self.wake.set()
 
     def remove_transcript(self, id: str) -> str | None:
+        if self.recognition_pending(id):
+            raise ValueError("Wait for speaker recognition to finish.")
         job = self.store.job(id)
         if job["state"] not in {"ready", "review"} or not job["result"]:
             raise ValueError("Choose a completed transcript from the library.")
@@ -683,7 +694,8 @@ class Jobs:
     def _work(self) -> None:
         while True:
             foreign = self.store.has_foreign_work()
-            job = None if foreign else self.store.claim()
+            with self.material_lock:
+                job = None if foreign else self.store.claim()
             if job is not None:
                 try:
                     self._process(job)
@@ -700,10 +712,21 @@ class Jobs:
                             "errorType": type(exc).__name__, "model": job["model"],
                         })
                 continue
-            diarization = None if foreign else self.store.claim_diarization()
+            with self.material_lock:
+                diarization = None if foreign else self.store.claim_diarization()
             if diarization is not None:
                 self._diarize(diarization)
                 continue
+            with self.process_lock:
+                recognition = None if foreign else next(iter(self.recognition_jobs), None)
+            if recognition:
+                self._recognize_saved(recognition)
+                continue
+            if not foreign and not self.wake.is_set() and self.voice_profiles_dirty.is_set():
+                self.voice_profiles_dirty.clear()
+                with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError):
+                    if not prepare_voice_profiles(self.store, self.paths, self.wake.is_set):
+                        self.voice_profiles_dirty.set()
             self.store.recover()
             self.wake.wait(1)
             self.wake.clear()
@@ -765,6 +788,7 @@ class Jobs:
                 "and audio track, and retry."
             )
         progress(0.94, "export")
+        job = self.store.job(job_id)
         job["stem"] = job["stem"] or media_stem(job)
         self.store.patch(job_id, stem=job["stem"])
         raw = transcript_to_dict(transcript)
@@ -787,7 +811,7 @@ class Jobs:
             self.wake.set()
             self.emit("transcribed", {
                 "id": job_id, "review": False,
-                "summarize": bool(job.get("summary_requested")),
+                "summarize": bool(job.get("summary_requested")) and diarization == "off",
             })
 
     def _diarize(self, job: Record) -> None:
@@ -831,32 +855,49 @@ class Jobs:
                     with self.process_lock:
                         self.diarization_processes.discard(process)
             raw = json.loads(diarized.read_text(encoding="utf-8"))
-            transcript_from_dict(raw)
+            transcript = transcript_from_dict(raw)
+            if len(transcript.segments) != len(prior["segments"]):
+                raise ValueError("The diarization output no longer matches the saved transcript.")
             fresh = self.store.job(job_id)
+            metadata = raw.setdefault("metadata", {})
+            prior_edits = prior.get("metadata", {}).get("line_edits", {})
+            timeline = SpeakerTimeline(metadata.get("speaker_turns", []))
+            split = []
+            origins = []
+            for index, segment in enumerate(transcript.segments):
+                old = prior["segments"][index]
+                edited = (str(index) in prior_edits or str(index) in fresh["overrides"]
+                          or old["speaker"] in fresh["names"])
+                # shortcut: refine unedited rows in place; regroup from ASR to merge boundaries.
+                parts = [segment] if edited else split_speaker_segment(segment, timeline)
+                split.extend(parts)
+                origins.extend([index] * len(parts))
+            if len(origins) != len(prior["segments"]):
+                transcript.segments = split
+                raw["segments"] = transcript_to_dict(transcript)["segments"]
+            previous = [prior["segments"][index] for index in origins]
+            overrides = {
+                str(new): fresh["overrides"][str(old)]
+                for new, old in enumerate(origins) if str(old) in fresh["overrides"]
+            }
             fresh["names"], fresh["overrides"] = carry_names(
-                prior["segments"], raw["segments"], fresh["names"], fresh["overrides"]
+                previous, raw["segments"], fresh["names"], overrides
             )
-            edits = prior.get("metadata", {}).get("line_edits", {})
-            if edits:
-                old_names = job["names"]
-                for edit in edits.values():
-                    if label := edit.pop("speaker_id", None):
-                        edit["person"] = old_names.get(label, label)
-                raw.setdefault("metadata", {})["line_edits"] = edits
+            metadata["line_edits"] = carry_line_edits(
+                prior_edits, origins, previous, raw["segments"], job["names"],
+            )
+            for key in ("automatic_people", "speaker_suggestions", "speaker_candidates",
+                        "speaker_examples", "recognized_people", "overlapping_lines"):
+                metadata.pop(key, None)
             try:
-                metadata = raw.setdefault("metadata", {})
-                metadata["speaker_suggestions"] = voice_suggestions(
-                    self.store, self.paths, job_id, raw["segments"]
-                )
-                profiles = self._participant_profiles(fresh)
-                metadata["automatic_people"] = {
-                    label: profiles[name] for label, name in metadata["speaker_suggestions"].items()
-                    if name in profiles
-                }
+                self.store.patch_diarization(job_id, expected="running", stage="identify")
+                self.emit("jobStage", {"id": job_id, "stage": "identify", "model": job["model"]})
+                self._identify_voices(fresh, raw)
             except Exception as exc:
                 self.emit("speakerSuggestionFailed", {
                     "id": job_id, "errorType": type(exc).__name__,
                 })
+            fresh["title"] = self.store.job(job_id)["title"]
             result = self._publish(fresh, raw)
             self._write_speech(job_id, raw)
             diarized.unlink(missing_ok=True)
@@ -866,13 +907,16 @@ class Jobs:
                 diarization_state="ready",
                 diarization_progress=1,
                 diarization_error=None,
+                stage=fresh["stage"],
                 state="review",
                 result=result,
                 names=fresh["names"],
                 overrides=fresh["overrides"],
             )
             self._index_transcript_people(fresh, raw)
-            self.emit("transcribed", {"id": job_id, "review": True})
+            self.emit("transcribed", {
+                "id": job_id, "review": True, "summarize": bool(fresh.get("summary_requested")),
+            })
         except Exception as exc:
             message = str(exc)
             if self.store.patch_diarization(
@@ -883,6 +927,7 @@ class Jobs:
             ):
                 self.emit("jobFailed", {
                     "id": job_id, "message": message, "stage": "diarize",
+                    "summarize": bool(job.get("summary_requested")),
                     "errorType": type(exc).__name__, "model": job["model"],
                 })
 
@@ -896,7 +941,8 @@ class Jobs:
     def rediarize(self, id: str, speaker_count: int | None = -1) -> None:
         job = self.store.job(id)
         state = job["diarization_state"]
-        if job["state"] not in {"review", "ready"} or state in {"queued", "running"}:
+        if (job["state"] not in {"review", "ready"} or state in {"queued", "running"}
+                or self.recognition_pending(id)):
             raise ValueError("Wait for the current speaker separation to finish.")
         if speaker_count == -1:
             speaker_count = job["speaker_count"]
@@ -916,21 +962,80 @@ class Jobs:
             raise ValueError("The recording changed. Refresh and try again.")
         self.wake.set()
 
+    def recognition_pending(self, id: str) -> bool:
+        with self.process_lock:
+            return id in self.recognition_jobs
+
+    def recognize_speakers(self, id: str) -> None:
+        job = self.store.job(id)
+        if job["state"] not in {"review", "ready"} or job["diarization_state"] != "ready":
+            raise ValueError("Separate the speakers before recognizing their voices.")
+        model = self.paths.models_dir / "wespeaker_en_voxceleb_resnet34_LM.onnx"
+        if not model.is_file():
+            raise ValueError("Download the speaker embedding model from Models and try again.")
+        if not (self.paths.outputs_dir / id / "speech.json").is_file():
+            raise ValueError("The saved transcript is missing.")
+        with self.process_lock:
+            self.recognition_jobs.add(id)
+        self.wake.set()
+
+    def _recognize_saved(self, id: str) -> None:
+        error = None
+        try:
+            job = self.store.job(id)
+            audio = self.paths.recordings_dir / id / "audio_16k_mono.wav"
+            if not audio.is_file() and (source := self._speaker_source(job)):
+                extract_audio_16k_mono(source, audio, track=job["track"])
+            if not audio.is_file():
+                raise ValueError("Locate the original recording file and try again.")
+            raw = json.loads(
+                (self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8")
+            )
+            self._identify_voices(job, raw)
+            self._publish(self.store.job(id), raw)
+            self._write_speech(id, raw)
+        except Exception as exc:
+            error = str(exc)
+        finally:
+            with self.process_lock:
+                self.recognition_jobs.discard(id)
+            self.emit("speakerRecognition", {"id": id, "message": error})
+
+    def _identify_voices(self, job: Record, raw: Record) -> None:
+        metadata = raw.setdefault("metadata", {})
+        analysis = voice_suggestions(
+            self.store, self.paths, job["id"], raw["segments"],
+            metadata.get("speaker_turns", []), self._participant_profiles(job),
+        )
+        metadata["speaker_examples"] = {}
+        for label, start, end, _ in analysis.clips:
+            metadata["speaker_examples"].setdefault(label, {"start": start, "end": end})
+        metadata.pop("speaker_suggestions", None)
+        metadata.pop("automatic_people", None)
+        metadata["speaker_candidates"] = {
+            label: match.person_id for label, match in analysis.matches.items()
+        }
+        metadata["recognized_people"] = {str(index): person
+                                         for index, person in analysis.recognized.items()}
+        metadata["overlapping_lines"] = dict.fromkeys(map(str, analysis.overlapping), True)
+
     def _publish(self, job: Record, raw: Record) -> str:
         rendered = transcript_from_dict(raw)
-        edits = rendered.metadata.get("line_edits", {})
-        automatic = rendered.metadata.get("automatic_people", {})
+        metadata = rendered.metadata
+        edits = metadata.get("line_edits", {})
         people, aliases = self._speaker_directory()
         rendered.metadata = {
             k: v for k, v in rendered.metadata.items()
-            if k not in {"speaker_suggestions", "line_edits", "automatic_people"}
+            if k not in {"speaker_suggestions", "line_edits", "automatic_people",
+                         "recognized_people", "speaker_turns", "speaker_examples",
+                         "speaker_candidates", "overlapping_lines"}
         }
         rendered.source_path = Path(job["source"]).name
         for index, segment in enumerate(rendered.segments):
             edit = edits.get(str(index), {})
-            label = self._line_speaker(job, segment.speaker, index, edit)
-            person = self._speaker_person(label, segment.speaker, edit, automatic, people, aliases)
-            segment.speaker = person["name"] if person else label
+            segment.speaker, _, _ = self._resolved_voice(
+                job, segment.speaker, index, edit, metadata, people, aliases,
+            )
             if "text" in edit:
                 segment.text = edit["text"]
                 segment.words = []
@@ -965,6 +1070,8 @@ class Jobs:
 
     @staticmethod
     def _line_speaker(job: Record, label: str, index: int, edit: Record) -> str:
+        if edit.get("unnamed") is True:
+            return label
         if "person" in edit:
             return edit["person"]
         if "speaker_id" in edit:
@@ -978,14 +1085,29 @@ class Jobs:
 
     @staticmethod
     def _speaker_person(
-        label: str, raw_label: str, edit: Record, automatic: Record, people: dict, aliases: dict,
+        label: str, raw_label: str, edit: Record, automatic: str | None,
+        people: dict, aliases: dict,
     ) -> Record | None:
+        if edit.get("unnamed") is True:
+            return None
         key = person_key(label)
         explicit = edit.get("person_id") or (aliases.get(key, key) if label != raw_label else None)
         person = people.get(explicit)
         if person or explicit or edit.get("speaker_id"):
             return person
-        return people.get(automatic.get(raw_label))
+        return people.get(automatic)
+
+    def _resolved_voice(self, job, raw_label, index, edit, metadata, people, aliases):
+        label = self._line_speaker(job, raw_label, index, edit)
+        key = str(index)
+        automatic = (metadata["recognized_people"].get(key) if "recognized_people" in metadata
+                     else metadata.get("automatic_people", {}).get(raw_label))
+        person = self._speaker_person(label, raw_label, edit, automatic, people, aliases)
+        override = {"speaker_id", "person_id", "person", "unnamed"}.intersection(edit)
+        overlap = (key in metadata.get("overlapping_lines", {}) and label == raw_label
+                   and not override and key not in job["overrides"]
+                   and raw_label not in job["names"])
+        return person["name"] if person else "UNKNOWN" if overlap else label, person, overlap
 
     def contacts(self, job: Record) -> list[Record]:
         contacts = job.get("attendee_contacts", [])
@@ -1004,22 +1126,23 @@ class Jobs:
                 found.setdefault(email, {"email": email, "name": name})
         return list(found.values())
 
-    def _participant_profiles(self, job: Record) -> dict[str, str]:
+    def _participant_profiles(self, job: Record) -> set[str]:
         emails = {contact["email"] for contact in self.contacts(job)}
-        return {person["name"]: person["id"] for person in self.store.people()
-                if emails.intersection(person["emails"])}
+        return {person["id"] for person in self.store.people()
+                if person["is_self"] or emails.intersection(person["emails"])}
 
     def link_participant(
         self, id: str, email: str, person_id: str | None = None, create_name: str | None = None,
+        previous: str | None = None,
     ) -> Record:
         email = clean_email(email)
         if not any(contact["email"] == email for contact in self.contacts(self.store.job(id))):
             raise ValueError("Choose an email from this meeting.")
-        if create_name is not None and person_id is None:
+        if create_name is not None and person_id is None and previous is None:
             return self.store.remember_person(clean_name(create_name), email)
         if not person_id or create_name is not None:
             raise ValueError("Choose a person from People.")
-        self.store.link_person_email(person_id, email)
+        self.store.link_person_email(person_id, email, previous)
         return next(person for person in self.store.people() if person["id"] == person_id)
 
     def _index_transcript_people(self, job: Record, raw: Record) -> None:
@@ -1030,60 +1153,89 @@ class Jobs:
             label = segment["speaker"]
             edit = edits.get(str(index), {})
             effective = self._line_speaker(job, label, index, edit)
-            person = self._speaker_person(effective, label, edit, {}, people, aliases)
+            person = self._speaker_person(effective, label, edit, None, people, aliases)
             if person:
                 confirmed[str(index)] = person["id"]
         audio = self.paths.recordings_dir / job["id"] / "audio_16k_mono.wav"
-        clips = voice_clips(raw["segments"], {}, confirmed) if audio.is_file() else []
+        metadata = raw.get("metadata", {})
+        clips = voice_clips(
+            raw["segments"], {}, confirmed, audio=audio, turns=metadata.get("speaker_turns", []),
+            excluded=self.store.excluded_voice_examples(job["id"]),
+        ) if audio.is_file() else []
         self.store.save_transcript_people(job["id"], set(confirmed.values()), clips)
+        if clips:
+            self.voice_profiles_dirty.set()
+            self.wake.set()
 
     def transcript(self, id: str) -> Record:
         job = self.store.job(id)
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
         segments = []
-        edits = raw.get("metadata", {}).get("line_edits", {})
-        automatic = raw.get("metadata", {}).get("automatic_people", {})
+        metadata = raw.get("metadata", {})
+        edits = metadata.get("line_edits", {})
         people, aliases = self._speaker_directory()
         for index, segment in enumerate(raw["segments"]):
             row = {key: segment[key] for key in ("start", "end", "text", "speaker", "timecode")}
             label = row["speaker"]
             edit = edits.get(str(index), {})
             row["speaker_id"] = label
-            name = self._line_speaker(job, label, index, edit)
-            person = self._speaker_person(name, label, edit, automatic, people, aliases)
-            row["speaker"] = person["name"] if person else name
+            row["speaker"], person, overlap = self._resolved_voice(
+                job, label, index, edit, metadata, people, aliases,
+            )
             if person:
                 row["person_id"] = person["id"]
             row["text"] = edit.get("text", row["text"])
             if "speaker_id" in edit:
                 row["assigned_speaker_id"] = edit["speaker_id"]
+            elif overlap:
+                row["assigned_speaker_id"] = "UNKNOWN"
+            if edit.get("unnamed") is True:
+                row["speaker_unnamed"] = True
             segments.append(row)
+        candidates = raw.get("metadata", {}).get("speaker_candidates")
+        suggestions = (
+            {label: people[id]["name"] for label, id in candidates.items() if id in people}
+            if candidates is not None else raw.get("metadata", {}).get("speaker_suggestions", {})
+        )
+        references = {}
+        if candidates:
+            for clip in self.store.voice_examples(exclude=id, limit=1, embedded_only=True):
+                if clip["person_id"] in candidates.values():
+                    references[clip["person_id"]] = {k: clip[k] for k in ("job_id", "start", "end")}
         return {
             "job": job, "segments": segments, "duration": raw["duration"],
             "attendee_contacts": self.contacts(job),
-            "speaker_suggestions": raw.get("metadata", {}).get("speaker_suggestions", {}),
+            "speaker_suggestions": suggestions,
+            "speaker_profiles": {
+                label: {"id": person, "name": people[person]["name"],
+                        "reference": references.get(person)}
+                for label, person in (candidates or {}).items() if person in people
+            },
+            "speaker_examples": raw.get("metadata", {}).get("speaker_examples", {}),
+            "recognizing": self.recognition_pending(id),
         }
 
     def edit_transcript_line(
         self, id: str, index: int, start: float, end: float, *,
         text: str | None = None, speaker_id: str | None = None, person: str | None = None,
         person_id: str | None = None, create_name: str | None = None,
-        attendee_email: str | None = None,
+        attendee_email: str | None = None, unnamed: bool | None = None,
     ) -> None:
         self.edit_transcript_lines(
             id, [{"index": index, "start": start, "end": end}], text=text,
             speaker_id=speaker_id, person=person, person_id=person_id,
-            create_name=create_name, attendee_email=attendee_email,
+            create_name=create_name, attendee_email=attendee_email, unnamed=unnamed,
         )
 
     def edit_transcript_lines(
         self, id: str, selection: list, *, text: str | None = None, speaker_id: str | None = None,
         person: str | None = None, person_id: str | None = None,
         create_name: str | None = None, attendee_email: str | None = None,
+        unnamed: bool | None = None,
     ) -> None:
         job = self.store.job(id)
         if job["state"] not in {"review", "ready"} or (
-            job["diarization_state"] in {"queued", "running"}
+            job["diarization_state"] in {"queued", "running"} or self.recognition_pending(id)
         ):
             raise ValueError("Transcript is still processing")
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
@@ -1103,7 +1255,9 @@ class Jobs:
             or not text.strip() or len(text) > 16000 or "\0" in text
         ):
             raise ValueError("Enter between 1 and 16,000 characters of transcript text.")
-        choices = (speaker_id, person, person_id, create_name, attendee_email)
+        if unnamed is not None and unnamed is not True:
+            raise ValueError("Choose whether to leave the speaker unnamed.")
+        choices = (speaker_id, person, person_id, create_name, attendee_email, unnamed)
         if sum(value is not None for value in choices) > 1:
             raise ValueError("Choose one speaker.")
         if speaker_id is not None and not any(line["speaker"] == speaker_id for line in segments):
@@ -1131,20 +1285,26 @@ class Jobs:
             edit = edits.setdefault(str(row["index"]), {})
             if text is not None:
                 edit["text"] = text.strip()
-            if person_id or speaker_id:
-                for key in ("speaker_id", "person", "person_id"):
+            if person_id or speaker_id or unnamed:
+                for key in ("speaker_id", "person", "person_id", "unnamed"):
                     edit.pop(key, None)
-                edit.update({"person_id": person_id} if person_id else {"speaker_id": speaker_id})
+                if unnamed:
+                    edit["unnamed"] = True
+                elif person_id:
+                    edit["person_id"] = person_id
+                else:
+                    edit["speaker_id"] = speaker_id
         self._publish(job, raw)
         self._write_speech(id, raw)
-        if speaker_id or person_id:
+        if speaker_id or person_id or unnamed:
             self._index_transcript_people(job, raw)
 
     def name_speakers(self, id: str, names: Record, overrides: Record) -> None:
         content = self.transcript(id)
         job = content["job"]
         state = job["diarization_state"]
-        if job["state"] not in {"review", "ready"} or state in {"queued", "running"}:
+        if (job["state"] not in {"review", "ready"} or state in {"queued", "running"}
+                or self.recognition_pending(id)):
             raise ValueError("Transcript is still processing")
         labels = {segment.get("speaker_id", segment["speaker"]) for segment in content["segments"]}
         people = {person["id"]: person["name"] for person in self.store.people()}
@@ -1162,11 +1322,7 @@ class Jobs:
         }
         raw = json.loads((self.paths.outputs_dir / id / "speech.json").read_text(encoding="utf-8"))
         self._publish(job, raw)
-        audio = self.paths.recordings_dir / id / "audio_16k_mono.wav"
-        clips = (
-            voice_clips(raw["segments"], job["names"], job["overrides"]) if audio.is_file() else []
-        )
-        self.store.save_speaker_names(id, job["names"], job["overrides"], clips)
+        self.store.save_speaker_names(id, job["names"], job["overrides"])
         self._index_transcript_people(job, raw)
 
     def add_person(self, name: str) -> Record:
@@ -1193,7 +1349,8 @@ class Jobs:
         examples = {}
         for row in self.store.voice_example_times():
             examples.setdefault((row["person_id"], row["job_id"]), []).append({
-                "start": row["start"], "end": row["end"],
+                "start": row["start"], "end": row["end"], "excluded": bool(row["excluded"]),
+                "prepared": bool(row["prepared"]), "quality": row["quality"],
             })
         for job in jobs:
             if not job["result"]:
@@ -1211,7 +1368,10 @@ class Jobs:
                 })
         return list(people.values())
 
-    def update_person(self, id: str, name: str, emails: list[str]) -> Record:
+    def update_person(
+        self, id: str, name: str, emails: list[str], is_self: bool | None = None,
+        transfers: dict[str, str] | None = None,
+    ) -> Record:
         name = clean_name(name)
         if not name or not isinstance(emails, list) or len(emails) > 20:
             raise ValueError("Enter a name and up to 20 email addresses.")
@@ -1219,7 +1379,14 @@ class Jobs:
         if not before:
             raise ValueError("Choose a person from People.")
         addresses = sorted({clean_email(email) for email in emails})
-        self.store.update_person(id, name, addresses)
+        if is_self is not None and type(is_self) is not bool:
+            raise ValueError("Choose whether this is your profile.")
+        if transfers is not None and (
+            not isinstance(transfers, dict) or not transfers.keys() <= set(addresses)
+            or any(not isinstance(owner, str) or not owner for owner in transfers.values())
+        ):
+            raise ValueError("Confirm each email transfer before saving.")
+        self.store.update_person(id, name, addresses, is_self, transfers)
         if name != before["name"]:
             aliases = self.store.person_aliases()
             for job in self.store.jobs():
@@ -1235,6 +1402,7 @@ class Jobs:
                 names.extend(edit["person"] for edit in edits if "person" in edit)
                 explicit = {edit.get("person_id") for edit in edits}
                 explicit.update(metadata.get("automatic_people", {}).values())
+                explicit.update(metadata.get("recognized_people", {}).values())
                 legacy = {aliases.get(key, key) for key in map(person_key, names)}
                 if id in explicit or id in legacy:
                     self._publish(job, raw)
@@ -1334,6 +1502,8 @@ class Jobs:
                         from ..diarization import preload_diarization_models
 
                         preload_diarization_models()
+                        self.voice_profiles_dirty.set()
+                        self.wake.set()
             except Exception as exc:
                 self.emit("failure", {"message": str(exc)})
             finally:

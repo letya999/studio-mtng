@@ -1,5 +1,33 @@
 export type Locale = 'en' | 'ru'
 export type CaptureMode = 'screen' | 'microphone'
+export const callClients = ['Google Meet', 'Zoom', 'Yandex Telemost', 'Microsoft Teams', 'Slack'] as const
+export type DetectionMode = 'off' | 'observe' | 'auto'
+export type AgendaItem = { title: string; minutes: number }
+export type MeetingEntry = { id: string; offset: number; kind: 'mark' | 'note'; text: string }
+export type MeetingPanel = { id: string; series?: string | null; entries: MeetingEntry[]; agenda: AgendaItem[]
+  agenda_index: number; agenda_started: number; markdown?: string; description?: string; description_html?: string }
+export type LiveTrack = 'microphone' | 'call'
+export type LiveLine = { id: number; track: LiveTrack; offset: number; end: number; text: string
+  draft?: boolean; tail?: string; interrupted?: boolean }
+export type LiveMeetingText = { state: 'warming' | 'ready' | 'lagging' | 'unavailable'; lines: LiveLine[] }
+export type MeetingWidgetState = {
+  id: string; title: string; source: string; active: boolean; elapsed: number; visible: boolean; expanded: boolean; live?: LiveMeetingText
+}
+export type FloatingGesture = 'move' | 'resize'
+export type MeetingWidgetCommand =
+  | { action: 'open' | 'state' | 'agenda' | 'hide' | 'start' }
+  | { action: 'download' | 'stop'; id: string }
+  | { action: 'expand'; expanded: boolean }
+  | { action: 'gesture'; gesture: FloatingGesture; phase: 'start' | 'stop' }
+  | { action: 'resize'; direction: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' }
+  | { action: 'save'; id: string; markdown: string }
+  | { action: 'annotate'; id: string; kind: 'mark' | 'note' | 'agenda' | 'next'; fields?: Record<string, unknown> }
+export type DetectedCall = {
+  id: string; client: typeof callClients[number]; started: string
+  state: 'active' | 'reconnecting' | 'ended'; offer: boolean
+  without_event?: boolean; time_match?: boolean; exact_match?: boolean; auto_event?: string | null
+  meetings: { id: string; title: string; calendar_name: string; start: string; mode: DetectionMode }[]
+}
 export type Theme = 'system' | 'light' | 'dark'
 export type DictationSize = 'button' | 'medium' | 'large'
 export type JobState = 'inbox' | 'queued' | 'running' | 'cancelled' | 'failed' | 'review' | 'ready'
@@ -19,7 +47,7 @@ export type SummarySettings = {
 }
 export type MeetingSummary = {
   id: string; status: 'running' | 'ready' | 'failed'; path: string | null; output_path?: string
-  agent_id?: string; error?: string; available: boolean; updated_at: string
+  agent_id?: string; prompt_id?: string; error?: string; available: boolean; updated_at: string
 }
 export type Job = {
   id: string
@@ -61,6 +89,9 @@ export type Job = {
 }
 export type Meeting = {
   id: string
+  occurrence?: string
+  organizer_copy?: boolean
+  copy_ids?: string[]
   account: string
   calendar: string
   calendar_name: string
@@ -83,19 +114,22 @@ export type Meeting = {
   video_path?: string | null
   video_url?: string | null
 }
+export type CalendarSyncError = 'network' | 'failed' | 'permission'
 export type Account = {
   id: string; email: string; name: string; full_drive: boolean; needs_sign_in?: boolean
+  sync_error?: CalendarSyncError
 }
 export type WorkCalendar = {
   id: string; account: string; name: string; color: string; primary: boolean
   selected?: boolean
-  timeZone?: string; last_synced_at?: string; sync_error?: 'network' | 'failed'
+  timeZone?: string; last_synced_at?: string; sync_error?: CalendarSyncError
 }
 export type MeetingFile = { name: string; path?: string; url?: string }
 export type SuggestedMeetingFile = { name: string; path: string; kind: 'media' | 'transcript' }
 export type Destination = {
   id: string; type: 'local' | 'drive'; kind: MediaKind; label: string; folder: string; account?: string
 }
+export type CalendarDrive = { folder: string; destinations: Partial<Record<MediaKind, string>> }
 export type Model = {
   id: string; role: string; path: string; bytes: number; ready: boolean
   label?: string
@@ -122,12 +156,16 @@ export type Preferences = {
   dictation_signal?: boolean; dictation_delivery?: DictationDelivery
   dictation_hotkey?: string; dictation_hold?: boolean
   dictation_language?: string; dictation_languages?: string[]
+  dictation_dictionary?: string
   obs_host?: string; obs_recordings?: string
   locale?: Locale; calendar_zone?: string; calendar_zones?: Record<string, string>; calendar_poll?: boolean
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
   calendar_colors?: Record<string, string>
   capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
-  detectors?: Record<string, 'off' | 'observe' | 'auto'>
+  call_diarize?: boolean
+  detectors?: Record<string, DetectionMode>
+  calendar_detectors?: Record<string, DetectionMode>
+  calendar_drive?: Record<string, CalendarDrive>
 }
 export type Task = {
   id: string; job_id: string; kind: 'transcription' | 'summary'; title: string
@@ -152,11 +190,15 @@ export type Snapshot = {
   events: Meeting[]
   event_tags?: Record<string, string[]>
   recording_tags?: Record<string, string[]>
+  tag_catalog?: string[]
   tag_colors?: Record<string, TagColor>
   summaries?: Record<string, MeetingSummary>
   calendars: WorkCalendar[]
   accounts: Account[]
   destinations: Destination[]
+  calls?: DetectedCall[]
+  chrome_connected?: boolean
+  extension_path?: string
   models: Model[]
   model_importing?: boolean
   model_catalog_refreshing?: boolean
@@ -167,8 +209,12 @@ export type Snapshot = {
   }
   settings: Preferences
   dictation_trace?: boolean
+  meeting_widget_available?: boolean
   recording?: {
     active: boolean; started: string; backend: 'native' | 'obs'; id?: string
+    mode?: CaptureMode; loopback?: boolean; call?: string; client?: string
+    panel?: MeetingPanel
+    live?: LiveMeetingText
     metadata?: Record<string, unknown>
   }
   syncing: boolean
@@ -179,28 +225,35 @@ export type Snapshot = {
 }
 export type Segment = {
   start: number; end: number; text: string; speaker: string; speaker_id?: string; timecode: string
-  assigned_speaker_id?: string
+  assigned_speaker_id?: string; speaker_unnamed?: boolean
   person_id?: string
 }
 export type AttendeeContact = { name: string; email: string }
-export type Person = { id: string; name: string; emails?: string[] }
+export type Person = { id: string; name: string; emails?: string[]; is_self?: boolean }
 export type PersonRecording = {
   id: string; title: string; started: string; meeting?: string | null
-  examples: { start: number; end: number }[]
+  examples: { start: number; end: number; excluded?: boolean; prepared?: boolean; quality?: number | null }[]
 }
 export type PersonDetails = Person & { recordings: PersonRecording[] }
+export type SpeakerProfileMatch = { id: string; name: string; reference?: { job_id: string; start: number; end: number } | null }
 export type Transcript = {
   job: Job; audio: boolean; source_available: boolean; removable_video: boolean
   duration: number | null; segments: Segment[]
   speaker_suggestions?: Record<string, string>
+  speaker_profiles?: Record<string, SpeakerProfileMatch>
+  speaker_examples?: Record<string, { start: number; end: number }>
+  recognizing?: boolean
   attendee_contacts?: AttendeeContact[]
-  exports: { kind: MediaKind; path?: string; url?: string; destination: string; name?: string }[]
+  meeting_panel?: MeetingPanel
+  exports: { kind: MediaKind; path?: string; url?: string; destination: string; name?: string
+    stale?: boolean; pending?: boolean; error?: string }[]
 }
 export type StudioEvent = {
   event: string
   data: { id?: string; message?: string; review?: boolean
   summarize?: boolean; url?: string; path?: string
-    stage?: string; model?: string; errorType?: string; theme?: Theme }
+    stage?: string; model?: string; errorType?: string; theme?: Theme; state?: DetectedCall['state']
+    recording?: boolean }
 }
 
 export type DiagnosticEntry = {
@@ -221,14 +274,16 @@ export interface Desktop {
   deleteTask(id: string): Promise<void>
   reveal(id: string, kind: 'source' | 'result' | 'summary'): Promise<void>
   mcp(): Promise<string>
-  extension(): Promise<void>
+  extension(action?: 'open' | 'folder' | 'setup'): Promise<void>
   showMain(): Promise<void>
   logUi(action: string, control: string): void
   logs(): Promise<DiagnosticEntry[]>
   captureChunk(bytes: Uint8Array): Promise<void>
+  captureLive(track: LiveTrack, pcm: Float32Array, offset: number): Promise<void>
   captureEnded(): void
   pcmProbe(start: boolean): Promise<void>
   dictation(command: DictationCommand, value?: Float32Array | string | boolean): Promise<DictationUpdate | undefined>
+  meetingWidget<T = void>(command: MeetingWidgetCommand): Promise<T>
   onEvent(callback: (event: StudioEvent) => void): () => void
 }
 

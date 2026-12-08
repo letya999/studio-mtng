@@ -1,29 +1,42 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from threading import Lock, Thread
+from urllib.error import URLError
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..audio import preview_filename
 from ..settings import DEFAULT_MODEL, AppPaths
-from .calendar import TRANSCRIPT_EXTENSIONS, candidates, meeting_files
-from .detection import Detection
+from .calendar import (
+    TRANSCRIPT_EXTENSIONS,
+    call_candidates,
+    candidates,
+    event_occurrences,
+    meeting_files,
+    unique_events,
+    unlinked_call_candidates,
+)
+from .detection import CLIENTS, MODES, Detection
+from .dictation_input import dictation_terms
 from .dictation_models import catalog as dictation_catalog
-from .google import Google, save_secret, secret
+from .google import Google, GoogleError, save_secret, secret
 from .jobs import Jobs, copy_safe, material_name, md5_file, media_stem, rename_material
 from .obs import OBS, local_obs, obs_host
 from .store import Record, Store
 from .summaries import Summaries
 
 VIDEO_EXTENSIONS = {".mp4", ".mkv", ".webm", ".mov"}
+DRIVE_KINDS = {"video", "transcript", "summary"}
 
 
 def password_key(host: str) -> str:
@@ -56,8 +69,6 @@ def task_rows(jobs: list[Record], summaries: Record) -> list[Record]:
         transcription_error = job.get("error") or job.get("diarization_error")
         transcription_active = job["state"] in {"queued", "running", "failed"}
         diarization_active = diarization in {"queued", "running", "failed"}
-        if not (transcription_active or diarization_active):
-            continue
         if job.get("capture_state") == "incomplete":
             action = "retry"
         elif diarization == "failed":
@@ -68,19 +79,20 @@ def task_rows(jobs: list[Record], summaries: Record) -> list[Record]:
             action = "cancel"
         else:
             action = ""
-        rows.append({
-            "id": job["id"] + ":transcription", "job_id": job["id"], "kind": "transcription",
-            "title": job["title"], "started": job["started"], "event_key": job.get("event_key"),
-            "batch_id": job.get("batch_id"), "state": job["state"], "stage": job.get("stage"),
-            "capture_state": job.get("capture_state") or "complete",
-            "diarization_state": diarization,
-            "diarization_progress": job.get("diarization_progress") or 0,
-            "progress": job.get("progress") or 0,
-            "audio_duration": job.get("audio_duration"),
-            "audio_processed": job.get("audio_processed") or 0,
-            "error": transcription_error, "result": job.get("result"),
-            "result_available": bool(job.get("result")), "action": action,
-        })
+        if transcription_active or diarization_active:
+            rows.append({
+                "id": job["id"] + ":transcription", "job_id": job["id"], "kind": "transcription",
+                "title": job["title"], "started": job["started"], "event_key": job.get("event_key"),
+                "batch_id": job.get("batch_id"), "state": job["state"], "stage": job.get("stage"),
+                "capture_state": job.get("capture_state") or "complete",
+                "diarization_state": diarization,
+                "diarization_progress": job.get("diarization_progress") or 0,
+                "progress": job.get("progress") or 0,
+                "audio_duration": job.get("audio_duration"),
+                "audio_processed": job.get("audio_processed") or 0,
+                "error": transcription_error, "result": job.get("result"),
+                "result_available": bool(job.get("result")), "action": action,
+            })
         summary = summaries.get(job["id"])
         state = (summary or {}).get("status") or (
             "pending" if job.get("summary_requested") else "not_started"
@@ -109,21 +121,21 @@ def attach_materials(
                  and row.get("kind") == "video" and row.get("complete")]
         chosen = next((row for row in video if row.get("url")), video[0] if video else {})
         job["video_url"] = chosen.get("url")
-        job["video_path"] = chosen.get("path") or (
-            job["source"] if job.get("source") and Path(job["source"]).is_file() else None
-        )
+        source = job.get("source")
+        job["video_path"] = source if source and Path(source).is_file() else chosen.get("path")
         job["transcript_path"] = job.get("result") if job.get("result") else None
         summary = summaries.get(job["id"], {})
         job["summary_path"] = summary.get("path") if summary.get("available") else None
+    occurrences = {event["id"]: event.get("occurrence") or event["id"] for event in events}
     by_event: dict[str, list[Record]] = {}
     for job in jobs:
-        if job.get("event_key"):
-            by_event.setdefault(job["event_key"], []).append(job)
+        if event_key := job.get("event_key"):
+            by_event.setdefault(occurrences.get(event_key, event_key), []).append(job)
     for event in events:
-        linked = sorted(by_event.get(event["id"], []), key=lambda row: row["started"], reverse=True)
+        linked = by_event.get(occurrences[event["id"]], [])
         if not linked:
             continue
-        job = linked[0]
+        job = max(linked, key=lambda row: row["started"])
         for key in ("video_url", "video_path", "transcript_path", "summary_path"):
             if job.get(key):
                 event[key] = job[key]
@@ -177,7 +189,8 @@ class Studio:
         self.emit = emit
         self.google = Google(self.store, emit)
         self.paths = paths_for(data)
-        self.jobs = Jobs(self.store, self.paths, emit)
+        self.jobs = Jobs(self.store, self.paths, self._job_event)
+        self.pending_material_names: set[str] = set()
         self.summaries = Summaries(self.store, self.paths.outputs_dir)
         self.obs = OBS(
             self.store.settings,
@@ -186,12 +199,20 @@ class Studio:
             self.store.save_settings,
             emit,
         )
-        self.detection = Detection(self.store.settings, self.obs, emit)
+        self.detection = Detection(self.store.settings, self._detector_event, self._browser_offer)
         self.uploading: set[str] = set()
         self.export_progress: Record = {}
 
     def start(self) -> None:
         self.paths.ensure()
+        settings = self.store.settings()
+        if not settings.get("detector_policy"):
+            if settings.get("capture_backend", "native") == "native" and settings.get("detectors"):
+                self.store.save_settings({"detectors": {
+                    client: "observe" if mode == "auto" else mode
+                    for client, mode in settings["detectors"].items()
+                }})
+            self.store.save_settings({"detector_policy": 1})
         for job in self.store.jobs():
             try:
                 self._name_materials(job)
@@ -204,6 +225,7 @@ class Studio:
         self.detection.start()
         self.google.sync()
         self.google.start_polling()
+        self.resume_exports()
 
     def close(self) -> None:
         self.jobs.close()
@@ -211,11 +233,12 @@ class Studio:
     def snapshot(self, light: bool = False) -> Record:
         settings = self.store.settings()
         jobs = self.store.jobs()
-        events = [] if light else self.store.records("events")
+        events = [] if light else event_occurrences(self.store.records("events"))
         summaries = self.summaries.snapshot(jobs)
         attach_materials(jobs, events, summaries, self.store.records("uploads"))
         event_tags = self.store.event_tags()
         recording_tags = self.store.recording_tags()
+        tag_catalog = self.store.tag_catalog()
         colors = self.store.tag_colors()
         return {
             "version": 1,
@@ -224,10 +247,13 @@ class Studio:
             "events": events,
             "event_tags": {} if light else event_tags,
             "recording_tags": recording_tags,
+            "tag_catalog": tag_catalog,
             "tag_colors": {
-                tag: colors[tag.casefold()]
-                for groups in (recording_tags, event_tags)
-                for tags in groups.values() for tag in tags
+                tag: colors[tag.casefold()] for tag in {
+                    *tag_catalog,
+                    *(tag for groups in (recording_tags, event_tags)
+                      for tags in groups.values() for tag in tags),
+                }
                 if tag.casefold() in colors
             },
             "summaries": summaries,
@@ -235,10 +261,13 @@ class Studio:
             "calendars": self.store.records("calendars"),
             "accounts": self.store.records("accounts"),
             "destinations": self.store.records("destinations"),
+            "calls": self.detected_calls(settings, None if light else events),
+            "chrome_connected": self.detection.chrome_connected(),
             "obs": self.obs.status(),
             "settings": {
                 k: v for k, v in settings.items()
-                if k not in {"obs_last_started", "active_recording"}
+                if k not in {"obs_last_started", "active_recording", "detector_policy",
+                             "agenda_templates"}
                 and not k.startswith("summary_default_")
             },
             "models": self.jobs.catalog(),
@@ -261,6 +290,93 @@ class Studio:
     def live_snapshot(self) -> Record:
         return self.snapshot(light=True)
 
+    def _browser_offer(self, id: str) -> bool:
+        return any(call["id"] == id and call["offer"] and call["state"] == "active"
+                   for call in self.detected_calls(self.store.settings()))
+
+    def _detector_event(self, event: str, data: Record) -> None:
+        self.emit(event, data)
+        if event == "detected" and data.get("state") == "active":
+            settings = self.store.settings()
+            call = next((call for call in self.detected_calls(settings)
+                         if call["id"] == data["id"]), None)
+            watch_calendar = any(
+                mode != "off" for mode in settings.get("calendar_detectors", {}).values()
+            )
+            if call and (call["offer"] or watch_calendar) and not call["exact_match"]:
+                self.google.refresh_for_call(call["started"])
+
+    def detected_calls(self, settings: Record, events: list[Record] | None = None) -> list[Record]:
+        calls = [call for call in self.detection.snapshot() if call["started"]]
+        if not calls:
+            return []
+        if events is None:
+            events = event_occurrences(self.store.records("events"))
+        defaults = settings.get("detectors", {})
+        overrides = settings.get("calendar_detectors", {})
+        result = []
+        for call in calls:
+            mode = defaults.get(call["client"], "off")
+            provider_matches = call_candidates(call, events)
+            exact = provider_matches if call["reference"] else []
+            options = provider_matches or unlinked_call_candidates(call, events)
+            eligible = []
+            modes_by_occurrence: dict[str, set[str]] = {}
+            for event in options:
+                key = f"{event['account']}/{event['calendar']}"
+                event_mode = overrides.get(key, mode)
+                if not exact and event_mode == "auto":
+                    event_mode = "observe"
+                occurrence = event.get("occurrence") or event["id"]
+                modes_by_occurrence.setdefault(occurrence, set()).add(event_mode)
+                if event_mode != "off":
+                    eligible.append({**event, "mode": event_mode})
+            matches = []
+            for event in unique_events(eligible):
+                key = f"{event['account']}/{event['calendar']}"
+                occurrence = event.get("occurrence") or event["id"]
+                event_mode = (
+                    "observe" if len(modes_by_occurrence[occurrence]) > 1 else event["mode"]
+                )
+                matches.append({
+                    "id": event["id"], "title": event["title"], "start": event["start"],
+                    "calendar_name": settings.get("calendar_labels", {}).get(key)
+                    or event.get("calendar_name", ""), "mode": event_mode,
+                })
+            offer = bool(matches) if exact else bool(matches) or mode != "off"
+            auto_event = None
+            if exact and len(matches) == 1 and len(modes_by_occurrence) == 1:
+                if matches[0]["mode"] == "auto":
+                    auto_event = matches[0]["id"]
+            elif not exact and mode == "auto":
+                auto_event = ""
+            result.append({
+                **{key: call[key] for key in ("id", "client", "started", "state")},
+                "meetings": matches, "offer": offer, "without_event": offer and mode != "off",
+                "time_match": bool(matches) and not exact,
+                "exact_match": bool(exact), "auto_event": auto_event,
+            })
+        return result
+
+    def detected_recording(self, id: str, event: str, automatic: bool = False) -> Record:
+        settings = self.store.settings()
+        calls = self.detected_calls(settings)
+        call = next((row for row in calls if row["id"] == id and row["state"] == "active"), None)
+        if automatic and (not call or call["auto_event"] is None
+                          or event and call["auto_event"] != event
+                          or sum(row["offer"] and row["state"] == "active" for row in calls) != 1):
+            raise ValueError("Choose a matching calendar event while the call is active.")
+        if automatic:
+            event = call["auto_event"]
+        if call and not event and call["without_event"]:
+            return {"title": call["client"], "diarize": settings.get("call_diarize", True)}
+        meetings = call["meetings"] if call else []
+        meeting = next((row for row in meetings if row["id"] == event), None)
+        if not meeting or meeting["mode"] == "off":
+            raise ValueError("Choose a matching calendar event while the call is active.")
+        return {"event_key": event, "title": meeting["title"],
+                "diarize": settings.get("call_diarize", True)}
+
     def preferences(self, values: Record, obs_password: str | None = None) -> None:
         allowed = {
             "theme",
@@ -273,7 +389,9 @@ class Studio:
             "dictation_widget",
             "audio_input", "audio_output", "dictation_signal", "dictation_delivery",
             "dictation_hotkey", "dictation_hold", "dictation_language", "dictation_languages",
+            "dictation_dictionary",
             "detectors",
+            "calendar_detectors",
             "locale",
             "calendar_zone",
             "calendar_zones",
@@ -284,9 +402,22 @@ class Studio:
             "calendar_poll",
             "capture_backend",
             "capture_mode",
+            "call_diarize",
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown application preference")
+        if "call_diarize" in values and type(values["call_diarize"]) is not bool:
+            raise ValueError("Choose whether to separate speakers after a detected call.")
+        for key in ("detectors", "calendar_detectors"):
+            if key in values and (
+                not isinstance(values[key], dict) or any(
+                    not isinstance(name, str)
+                    or (name not in CLIENTS if key == "detectors" else "/" not in name)
+                    or not isinstance(mode, str) or mode not in MODES
+                    for name, mode in values[key].items()
+                )
+            ):
+                raise ValueError("Choose a valid call recording mode.")
         for key in ("dictation_widget", "dictation_signal", "dictation_hold"):
             if key in values and not isinstance(values[key], bool):
                 raise ValueError("Choose whether to enable this dictation option.")
@@ -301,6 +432,8 @@ class Studio:
             models = dictation_catalog(self.paths.models_dir)
             if not isinstance(key, str) or key not in models or models[key].role != "dictation":
                 raise ValueError("Choose a dictation model from the catalog.")
+        if "dictation_dictionary" in values:
+            dictation_terms(values["dictation_dictionary"])
         language = values.get("dictation_language", "")
         if not isinstance(language, str) or not re.fullmatch(r"(?:[a-z]{2,3}|auto)?", language):
             raise ValueError("Choose a valid dictation language.")
@@ -357,7 +490,7 @@ class Studio:
     def obs_begin(
         self, origin: str = "obs", url: str = "", metadata: Record | None = None
     ) -> bool:
-        data = validate_metadata(metadata or {})
+        data = validate_metadata(metadata or {}, transcription=True)
         capture_id = uuid4().hex
         started = self.obs.begin(origin, url, capture_id=capture_id, metadata=data)
         if started:
@@ -385,13 +518,87 @@ class Studio:
         )
 
     def match(self, id: str, url: str = "") -> list[Record]:
-        return candidates(self.store.job(id), self.store.records("events"), url)
+        return candidates(self.store.job(id), event_occurrences(self.store.records("events")), url)
 
     def meeting(self, id: str) -> Record:
         if id.startswith("local:"):
             job = self.store.job(id.removeprefix("local:"))
             return {"start": job["started"], "end": job["ended"] or job["started"]}
         return self.store.record("events", id)
+
+    def meeting_panel(self, id: str, event: str = "") -> Record:
+        if not re.fullmatch(r"[a-f0-9]{32}", id):
+            raise ValueError("Choose an active recording.")
+        meeting = {}
+        if event:
+            with suppress(ValueError):
+                meeting = self.store.record("events", event)
+        series = meeting.get("series")
+        try:
+            panel = self.store.record("meeting_panels", id)
+        except ValueError:
+            templates = self.store.settings().get("agenda_templates", {}) if series else {}
+            panel = {"id": id, "entries": [], "agenda": templates.get(series, []),
+                     "agenda_index": 0, "agenda_started": 0}
+        return {**panel, "series": series}
+
+    def meeting_agenda_source(self, id: str, event: str = "") -> Record:
+        panel = self.meeting_panel(id, event)
+        if "markdown" not in panel and event:
+            with suppress(ValueError):
+                meeting = self.store.record("events", event)
+                panel["description"] = meeting.get("description", "")
+                panel["description_html"] = meeting.get("description_html", "")
+        return panel
+
+    def recording_agenda(self, id: str) -> str:
+        job = self.store.job(id)
+        panel = self.store.record("meeting_panels", job.get("capture_id") or id)
+        if "markdown" not in panel:
+            raise ValueError("This recording has no saved Markdown agenda.")
+        return panel["markdown"]
+
+    def meeting_annotation(
+        self, id: str, event: str, offset: float, action: str, text: str = "",
+        agenda: list | None = None, save_series: bool = False, markdown: str | None = None,
+    ) -> Record:
+        if type(offset) not in {int, float} or not math.isfinite(offset) or offset < 0:
+            raise ValueError("A meeting note needs a valid recording time.")
+        panel = self.meeting_panel(id, event)
+        if action in {"mark", "note"}:
+            if (not isinstance(text, str) or len(text) > 4000
+                    or action == "note" and not text.strip()):
+                raise ValueError("Enter a note of up to 4000 characters.")
+            panel["entries"].append({"id": uuid4().hex, "offset": round(offset, 3),
+                                     "kind": action, "text": text.strip()})
+        elif action == "document":
+            if not isinstance(markdown, str) or len(markdown) > 64_000 or "\x00" in markdown:
+                raise ValueError("Enter a Markdown agenda of up to 64,000 characters.")
+            panel["markdown"] = markdown
+        elif action == "next":
+            if panel["agenda_index"] + 1 >= len(panel["agenda"]):
+                raise ValueError("There is no next agenda item.")
+            panel.update(agenda_index=panel["agenda_index"] + 1, agenda_started=round(offset, 3))
+        elif action == "agenda":
+            if not isinstance(agenda, list) or len(agenda) > 24 or any(
+                not isinstance(item, dict) or not isinstance(item.get("title"), str)
+                or not 0 < len(item["title"].strip()) <= 160
+                or type(item.get("minutes")) is not int or not 1 <= item["minutes"] <= 360
+                for item in agenda
+            ):
+                raise ValueError("Use up to 24 titled agenda items with limits of 1–360 minutes.")
+            panel["agenda"] = [
+                {"title": item["title"].strip(), "minutes": item["minutes"]} for item in agenda
+            ]
+            panel["agenda_index"] = min(panel["agenda_index"], max(0, len(agenda) - 1))
+            if save_series is True and panel["series"]:
+                templates = self.store.settings().get("agenda_templates", {})
+                templates[panel["series"]] = panel["agenda"]
+                self.store.save_settings({"agenda_templates": templates})
+        else:
+            raise ValueError("Choose a meeting panel action.")
+        self.store.put("meeting_panels", panel)
+        return panel
 
     def import_media(self, media: str, event: str | None = None) -> Record:
         meeting = self.store.record("events", event) if event else None
@@ -465,6 +672,10 @@ class Studio:
         return job
 
     def link_meeting(self, id: str, metadata: Record) -> Record:
+        with self.jobs.material_lock:
+            return self._link_meeting(id, metadata)
+
+    def _link_meeting(self, id: str, metadata: Record) -> Record:
         job = self.store.job(id)
         meeting_keys = {"title", "description", "attendees", "meeting_url", "event_key"}
         fields = validate_metadata({
@@ -486,29 +697,74 @@ class Studio:
             patch["attendee_contacts"] = event.get("attendee_contacts", [])
         if "event_key" in patch and not patch["event_key"]:
             patch["event_key"] = None
-        if not self.store.patch(id, expected=job["state"], **patch):
-            raise ValueError("The recording changed. Refresh and try again.")
+        self.store.patch(id, **patch)
         current = self.store.job(id)
         if current["title"] != job["title"]:
+            self.pending_material_names.add(id)
             try:
-                self._name_materials(current, refresh=True)
+                self._refresh_material_names(id, strict=patch.keys() == {"title"})
             except (OSError, ValueError):
-                self.store.patch(id, **{key: job[key] for key in patch})
+                self.store.patch(id, title=job["title"])
+                self.pending_material_names.discard(id)
                 raise
         if event_key and not str(event_key).startswith("local:"):
             self.store.copy_event_tags_to_recording(id, str(event_key))
+        if event and current["diarization_state"] == "ready":
+            profiles = (
+                self.jobs._participant_profiles(current) - self.jobs._participant_profiles(job)
+            )
+            if profiles and any(
+                example["person_id"] in profiles
+                for example in self.store.voice_examples(exclude=id, limit=1)
+            ):
+                with suppress(ValueError):
+                    self.jobs.recognize_speakers(id)
         return self.store.job(id)
 
-    def _name_materials(self, job: Record, *, refresh: bool = False) -> None:
+    def _job_event(self, name: str, fields: Record) -> None:
+        if name in {"transcribed", "jobFailed", "speakerRecognition"}:
+            with self.jobs.material_lock:
+                self._refresh_material_names(fields["id"])
+        self.emit(name, fields)
+
+    def _refresh_material_names(self, id: str, *, strict: bool = False) -> None:
+        if id not in self.pending_material_names:
+            return
+        try:
+            if self._name_materials(self.store.job(id), refresh=True):
+                self.pending_material_names.discard(id)
+        except (OSError, ValueError) as error:
+            if strict:
+                raise
+            self.emit("materialNamingFailed", {"id": id, "errorType": type(error).__name__})
+
+    def finish_summary(self, id: str, token: str, markdown: str = "", error: str = "") -> Record:
+        with self.jobs.material_lock:
+            result = self.summaries.finish(id, token, markdown, error)
+            self._refresh_material_names(id)
+            result = self.summaries.get(id) or result
+        failed = result["status"] == "failed"
+        agent = result.get("agent_id", "")
+        self.emit("summaryFailed" if failed else "summaryReady", {
+            "id": id, "stage": agent if agent.startswith("cli:") else "configured-agent",
+            "message": result.get("error") if failed else None,
+        })
+        return result
+
+    def prepare_summary(self, **fields) -> Record:
+        with self.jobs.material_lock:
+            return self.summaries.prepare(**fields)
+
+    def _name_materials(self, job: Record, *, refresh: bool = False) -> bool:
         id = job["id"]
         if (
             not re.fullmatch(r"[a-f0-9]{32}", id) or job["state"] == "running"
             or job["diarization_state"] == "running"
+            or self.jobs.recognition_pending(id)
             or any(upload["id"] == id for upload in self.export_progress.copy().values())
+            or self.summaries._optional("meeting_summaries", id).get("status") == "running"
         ):
-            if refresh:
-                raise ValueError("Wait for processing or exporting to finish before renaming.")
-            return
+            return False
         recordings = self.paths.recordings_dir.resolve() / id
         outputs = self.paths.outputs_dir.resolve() / id
         stem = media_stem(job)
@@ -547,7 +803,7 @@ class Studio:
                         changed_summary = {**summary, "path": str(target)}
                         if summary.get("output_path") == str(previous):
                             changed_summary["output_path"] = str(target)
-            if refresh and result and result.parent == outputs and result.is_file():
+            if (refresh or changes) and result and result.parent == outputs and result.is_file():
                 speech = outputs / "speech.json"
                 if speech.is_file():
                     raw = json.loads(speech.read_text(encoding="utf-8"))
@@ -559,18 +815,17 @@ class Studio:
                 if not previous.exists():
                     target.rename(previous)
             raise
+        return True
 
     def update_event_tags(self, id: str, tags: list[str]) -> list[str]:
         self.meeting(id)
         result = clean_tags(tags)
-        self.store.set_event_tags(id, result)
-        return result
+        return self.store.set_event_tags(id, result)
 
     def update_recording_tags(self, id: str, tags: list[str]) -> list[str]:
         self.store.job(id)
         result = clean_tags(tags)
-        self.store.set_recording_tags(id, result)
-        return result
+        return self.store.set_recording_tags(id, result)
 
     def set_tag_color(self, tag: str, color: str) -> None:
         tags = clean_tags([tag])
@@ -588,6 +843,11 @@ class Studio:
             raise ValueError("Wait for the export to finish before editing the transcript.")
         self.jobs.edit_transcript_lines(id, **fields)
 
+    def recognize_speakers(self, id: str) -> None:
+        if any(upload["id"] == id for upload in self.export_progress.copy().values()):
+            raise ValueError("Wait for the export to finish before recognizing speakers.")
+        self.jobs.recognize_speakers(id)
+
     def rename_recording_tag(self, old: str, new: str) -> Record:
         old_tag = clean_tags([old])
         new_tag = clean_tags([new])
@@ -596,7 +856,7 @@ class Studio:
         if old_tag[0] == new_tag[0]:
             return {"tag": new_tag[0], "count": 0}
         count = self.store.rename_recording_tag(old_tag[0], new_tag[0])
-        if not count:
+        if count is None:
             raise ValueError("Tag not found.")
         return {"tag": new_tag[0], "count": count}
 
@@ -712,17 +972,94 @@ class Studio:
         self.store.put("destinations", dest)
         return dest
 
+    def calendar_drive(
+        self, calendar: str, destination: str = "", kinds: list | None = None
+    ) -> None:
+        calendars = self.store.records("calendars")
+        if calendar not in {f"{row['account']}/{row['id']}" for row in calendars}:
+            raise ValueError("Choose a connected calendar.")
+        preferences = self.store.settings().get("calendar_drive", {})
+        if not destination:
+            preferences.pop(calendar, None)
+        else:
+            folder = self.store.record("destinations", destination)
+            if folder["type"] != "drive" or not isinstance(kinds, list) or not kinds or any(
+                not isinstance(kind, str) or kind not in DRIVE_KINDS for kind in kinds
+            ):
+                raise ValueError("Choose a Google Drive folder and at least one material.")
+            destinations = {}
+            same_folder = {row["kind"]: row for row in self.store.records("destinations")
+                           if row.get("account") == folder["account"]
+                           and row.get("folder") == folder["folder"]}
+            for kind in dict.fromkeys(kinds):
+                row = same_folder.get(kind) or {**folder, "kind": kind, "id": uuid5(
+                    NAMESPACE_URL, f"{folder['account']}/{folder['folder']}/{kind}"
+                ).hex}
+                self.store.put("destinations", row)
+                destinations[kind] = row["id"]
+            preferences[calendar] = {"folder": destination, "destinations": destinations}
+        self.store.save_settings({"calendar_drive": preferences})
+
+    def export_calendar(self, id: str, destination: str, allow_cross_account: bool = False) -> None:
+        job = self.store.job(id)
+        event = self.store.record("events", job["event_key"] or "")
+        policy = self.store.settings().get("calendar_drive", {}).get(
+            f"{event['account']}/{event['calendar']}", {}
+        )
+        if not policy or policy["folder"] != destination:
+            raise ValueError("The calendar's Drive folder changed. Review it before uploading.")
+        sources = {"video": job.get("source"), "transcript": job.get("result")}
+        summary = self.summaries.get(id)
+        sources["summary"] = summary.get("path") if summary and summary.get("available") else None
+        ready = [target for kind, target in policy["destinations"].items()
+                 if sources[kind] and Path(sources[kind]).is_file()]
+        if not ready:
+            raise ValueError("The calendar's selected materials are not ready to upload.")
+        for target in ready:
+            self.export(id, target, allow_cross_account=allow_cross_account)
+
+    def resume_exports(self) -> None:
+        for row in self.store.records("uploads"):
+            if not row.get("pending"):
+                continue
+            try:
+                job = self.store.job(row["job"])
+                if job["event_key"] != row.get("event_key"):
+                    raise ValueError("Review the folder again because the linked meeting changed.")
+                self.export(row["job"], row["destination"],
+                            allow_cross_account=row.get("allow_cross_account") is True)
+            except (KeyError, ValueError) as exc:
+                self.store.put("uploads", {**row, "pending": False, "error": str(exc)})
+
     def export(
         self,
         id: str,
         destination: str,
         remove_video: bool = False,
         allow_cross_account: bool = False,
+        move_original: bool = False,
+    ) -> None:
+        with self.jobs.material_lock:
+            self._start_export(id, destination, remove_video, allow_cross_account, move_original)
+
+    def _start_export(
+        self,
+        id: str,
+        destination: str,
+        remove_video: bool,
+        allow_cross_account: bool,
+        move_original: bool,
     ) -> None:
         job = self.store.job(id)
         dest = self.store.record("destinations", destination)
-        if job["state"] != "ready":
-            raise ValueError("Confirm the transcript and speaker labels before export.")
+        if job["state"] not in {"ready", "review"}:
+            raise ValueError("Wait for processing to finish before exporting.")
+        if self.jobs.recognition_pending(id) or job["diarization_state"] in {"queued", "running"}:
+            raise ValueError("Wait for speaker processing to finish before exporting.")
+        if type(move_original) is not bool or (move_original and dest["type"] != "local"):
+            raise ValueError("Choose a folder on this PC to move the original.")
+        if remove_video and dest["type"] != "drive":
+            raise ValueError("Use Move original to change the location of a local recording.")
         if dest["type"] == "drive" and job["event_key"] and allow_cross_account is not True:
             try:
                 account = self.store.record("events", job["event_key"])["account"]
@@ -738,7 +1075,10 @@ class Studio:
                 raise ValueError("The Markdown summary is missing.")
             path = Path(summary["path"])
         else:
-            path = Path(job["source"] if video else job["result"])
+            filename = job["source"] if video else job["result"]
+            if not filename:
+                raise ValueError("The local file is missing.")
+            path = Path(filename)
         if not path.is_file():
             raise ValueError("The local file is missing.")
         if remove_video and not (video and self._removable_video(job)):
@@ -746,6 +1086,12 @@ class Studio:
         key = uuid5(NAMESPACE_URL, f"{id}/{destination}").hex
         if key in self.uploading:
             return
+        if dest["type"] == "drive":
+            self.store.put("uploads", {
+                **self._upload_record(key), "id": key, "job": id, "destination": destination,
+                "kind": kind, "pending": True, "error": "", "event_key": job["event_key"],
+                "allow_cross_account": allow_cross_account is True,
+            })
         self.uploading.add(key)
         self.export_progress[key] = {"id": id, "destination": destination, "progress": 0}
 
@@ -775,12 +1121,10 @@ class Studio:
                     )
                     result = {"path": str(output)}
                 moved = False
-                if dest["type"] == "local" and Path(result["path"]).resolve() != path.resolve():
+                if move_original and Path(result["path"]).resolve() != path.resolve():
                     target = Path(result["path"])
                     if md5_file(target) != md5_file(path):
                         raise RuntimeError("The moved file did not match the source. It was kept.")
-                    path.unlink()
-                    moved = True
                     if video:
                         self.store.patch(id, source=str(target))
                     elif kind == "transcript":
@@ -790,6 +1134,8 @@ class Studio:
                         row["path"] = str(target)
                         row["updated_at"] = utcnow()
                         self.store.put("meeting_summaries", row)
+                    path.unlink()
+                    moved = True
                 self.store.put(
                     "uploads",
                     {
@@ -801,32 +1147,34 @@ class Studio:
                         "kind": kind,
                         "name": name,
                         "complete": True,
+                        "pending": False,
+                        "error": "",
+                        **({"verified_digest": remote.get("md5Checksum"),
+                            "verified_size": path.stat().st_size} if remote else {}),
                         "updated_at": utcnow(),
                     },
                 )
                 if video and remove_video and not moved:
-                    if dest["type"] == "drive":
-                        if md5_file(path) != remote["md5Checksum"]:
-                            raise RuntimeError("The local video changed. It was kept.")
-                        path.unlink()
-                    elif Path(result["path"]).resolve() != path.resolve():
-                        if md5_file(Path(result["path"])) != md5_file(path):
-                            raise RuntimeError(
-                            "The moved video did not match the source. It was kept."
-                        )
-                        path.unlink()
-                        self.store.patch(id, source=result["path"])
+                    if md5_file(path) != remote["md5Checksum"]:
+                        raise RuntimeError("The local video changed. It was kept.")
+                    path.unlink()
                 self.emit("exported", {"id": id, **result})
             except Exception as exc:
+                retry = isinstance(exc, (URLError, TimeoutError, ConnectionError)) or (
+                    isinstance(exc, GoogleError) and (exc.status in {408, 429} or exc.status >= 500)
+                )
                 self.store.put("uploads", {
                     **self._upload_record(key), "id": key, "job": id,
-                    "destination": destination, "kind": kind, "complete": False,
+                    "destination": destination, "kind": kind,
+                    "pending": dest["type"] == "drive" and retry,
                     "error": str(exc), "updated_at": utcnow(),
                 })
                 self.emit("failure", {"message": str(exc), "id": id})
             finally:
-                self.uploading.discard(key)
-                self.export_progress.pop(key, None)
+                with self.jobs.material_lock:
+                    self.uploading.discard(key)
+                    self.export_progress.pop(key, None)
+                    self._refresh_material_names(id)
 
         Thread(target=run, daemon=True).start()
 
@@ -839,14 +1187,27 @@ class Studio:
     def transcript(self, id: str) -> Record:
         content = self.jobs.transcript(id)
         job = content["job"]
+        with suppress(ValueError):
+            capture_id = job.get("capture_id") or id
+            content["meeting_panel"] = self.store.record("meeting_panels", capture_id)
         attach_materials(
             [job], [], self.summaries.snapshot([job]), self.store.records("uploads")
         )
-        content["exports"] = [
-            {k: row[k] for k in ("kind", "path", "url", "destination", "name") if k in row}
-            for row in self.store.records("uploads")
-            if row.get("job") == id and row.get("complete")
-        ]
+        content["exports"] = []
+        digest = None
+        for row in self.store.records("uploads"):
+            visible = any(row.get(k) for k in ("complete", "pending", "error"))
+            if row.get("job") != id or not visible:
+                continue
+            fields = ("kind", "path", "url", "destination", "name", "pending", "error")
+            export = {k: row[k] for k in fields if k in row}
+            if row.get("url") and row["kind"] == "transcript" and job.get("result"):
+                path = Path(job["result"])
+                if digest is None and path.is_file():
+                    digest = md5_file(path)
+                verified = row.get("verified_digest") or row.get("digest")
+                export["stale"] = bool(digest and verified and digest != verified)
+            content["exports"].append(export)
         content["audio"] = self.media(id) is not None
         content["source_available"] = Path(content["job"]["source"]).is_file()
         content["removable_video"] = self._removable_video(content["job"])
@@ -892,6 +1253,12 @@ class Studio:
         methods = {
             "snapshot": self.snapshot,
             "liveSnapshot": self.live_snapshot,
+            "detectedRecording": self.detected_recording,
+            "browserCapture": self.detection.browser_capture,
+            "meetingPanel": self.meeting_panel,
+            "meetingAgendaSource": self.meeting_agenda_source,
+            "recordingAgenda": self.recording_agenda,
+            "meetingAnnotation": self.meeting_annotation,
             "preferences": self.preferences,
             "obsStart": self.obs_begin,
             "obsStop": self.obs.stop,
@@ -927,6 +1294,8 @@ class Studio:
             "transcript": self.transcript,
             "editTranscriptLine": self.edit_transcript_line,
             "editTranscriptLines": self.edit_transcript_lines,
+            "recognizeSpeakers": self.recognize_speakers,
+            "excludeVoiceExample": self.store.exclude_voice_example,
             "summarySettings": self.summaries.settings,
             "saveSummaryPrompt": self.summaries.prompts.save,
             "getSummaryPrompt": self.summaries.prompts.usable,
@@ -937,8 +1306,8 @@ class Studio:
             "summaryAgentSecret": self.summaries.agent_secret,
             "summaryDefault": self.summaries.defaults,
             "removeSummaryItem": self.summaries.remove,
-            "prepareSummary": self.summaries.prepare,
-            "finishSummary": self.summaries.finish,
+            "prepareSummary": self.prepare_summary,
+            "finishSummary": self.finish_summary,
             "getSummary": self.summaries.get,
             "setSummary": self.summaries.set,
             "names": self.jobs.name_speakers,
@@ -960,6 +1329,8 @@ class Studio:
             "driveFolder": self.google.add_folder,
             "localFolder": self._local_folder,
             "export": self.export,
+            "calendarDrive": self.calendar_drive,
+            "exportCalendar": self.export_calendar,
             "detector": self.detection.pair,
         }
         if name not in methods:
@@ -1000,7 +1371,8 @@ def serve(data: Path) -> None:
             os.dup2(devnull, fd)
     finally:
         os.close(devnull)
-    while studio.store.has_active_work() or studio.obs.recording or studio.obs.started:
+    while (studio.store.has_active_work() or studio.obs.recording
+           or studio.obs.started or studio.uploading):
         time.sleep(1)
     studio.close()
     os._exit(0)

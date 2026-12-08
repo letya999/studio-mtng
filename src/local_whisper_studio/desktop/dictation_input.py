@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import re
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -17,6 +18,7 @@ class FocusedField:
     window: int
     focus: int
     element: tuple[int, ...]
+    terminal: bool = False
 
 
 class InputBackend(Protocol):
@@ -72,9 +74,15 @@ class DictationInput:
                 self.checked_at = monotonic()
             return self.last_status
         chunk = delta if self.written else self.separator + delta
+        method = self.method
+        if self.target.terminal:
+            # Keep control characters and line breaks out of a shell's input buffer.
+            chunk = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", chunk)
+            if method == "direct":
+                method = "ctrl-v"
         status = (
-            self.backend.insert(chunk, self.target, self.cancelled) if self.method == "direct"
-            else self.backend.paste(chunk, self.target, self.cancelled, self.method)
+            self.backend.insert(chunk, self.target, self.cancelled) if method == "direct"
+            else self.backend.paste(chunk, self.target, self.cancelled, method)
         )
         self.last_status = status
         self.checked_at = monotonic()
@@ -91,17 +99,70 @@ def partition_text(text: str, final: bool, stable: int) -> tuple[str, str]:
     return text[:boundary], text[boundary:]
 
 
+def dictation_terms(value: str) -> dict[str, str]:
+    if not isinstance(value, str) or len(value) > 8000:
+        raise ValueError("Use a dictionary of up to 8000 characters.")
+    terms = {}
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        source, _, target = line.partition("=")
+        source, target = source.strip(), target.strip()
+        if not (0 < len(source) <= 80 and 0 < len(target) <= 80) or any(
+            ord(character) < 32 for character in source + target
+        ):
+            raise ValueError("Write one recognized form = preferred spelling per line.")
+        terms[source.casefold()] = target
+    return terms
+
+
+class DictationGlossary:
+    def __init__(self, terms: dict[str, str]):
+        self.terms = terms
+        alternatives = sorted(terms, key=len, reverse=True)
+        escaped = "|".join(map(re.escape, alternatives))
+        self.pattern = (
+            re.compile(rf"(?<!\w)(?:{escaped})(?!\w)", re.IGNORECASE) if escaped else None
+        )
+        self.longest = max(map(len, alternatives), default=0)
+
+    def split(self, text: str, final: bool, stable: int) -> tuple[str, str]:
+        confirmed, draft = partition_text(text, final, stable)
+        if self.pattern is None:
+            return confirmed, draft
+        boundary = len(confirmed)
+        # Hold an unfinished term until changing it cannot overwrite a committed insertion.
+        for match in self.pattern.finditer(text, max(0, boundary - self.longest)):
+            if match.start() < boundary < match.end():
+                boundary = match.start()
+                break
+        if not final and boundary > stable:
+            for match in re.compile(r"(?<!\w)\w").finditer(text, max(0, len(text) - self.longest)):
+                start = match.start()
+                suffix = text[start:].casefold()
+                if stable <= start < boundary and any(key.startswith(suffix) for key in self.terms):
+                    boundary = start
+                    break
+
+        def replace(match: re.Match) -> str:
+            return self.terms.get(match[0].casefold(), match[0])
+
+        return (self.pattern.sub(replace, text[:boundary]),
+                self.pattern.sub(replace, text[boundary:]))
+
+
 class StreamingDelivery:
     def __init__(self, insertion: DictationInput, executor: ThreadPoolExecutor):
         self.insertion = insertion
         self.executor = executor
         self.pending: Future[str] | None = None
+        self.glossary = DictationGlossary({})
         self.status = (
             "ready" if insertion.target else "noField" if insertion.backend else "unsupported"
         )
 
     def update(self, text: str, *, final: bool = False, stable: int = 0) -> dict:
-        confirmed, draft = partition_text(text, final, stable)
+        confirmed, draft = self.glossary.split(text, final, stable)
         insertion = self.insertion
         if self.pending is not None and self.pending.done():
             try:
@@ -251,8 +312,22 @@ class WindowsInput:
                 or not control.HasKeyboardFocus
                 or not control.IsEnabled
                 or control.IsPassword
-                or control.ControlType
-                not in (ui.ControlType.EditControl, ui.ControlType.DocumentControl)
+            ):
+                return None
+            windows_terminal = (
+                control.ControlType == ui.ControlType.TextControl
+                and control.ClassName == "TermControl"
+                and self.window_class(window) == "CASCADIA_HOSTING_WINDOW_CLASS"
+                and (self.window_app(window) or "").casefold() == "windowsterminal.exe"
+            )
+            integrated_terminal = (
+                control.ControlType == ui.ControlType.EditControl
+                and control.ClassName == "xterm-helper-textarea"
+                and (self.window_app(window) or "").casefold() in {"code.exe", "codex.exe"}
+            )
+            terminal = windows_terminal or integrated_terminal
+            if not terminal and control.ControlType not in (
+                ui.ControlType.EditControl, ui.ControlType.DocumentControl,
             ):
                 return None
             value = control.GetPattern(ui.PatternId.ValuePattern)
@@ -269,7 +344,7 @@ class WindowsInput:
                     return None
             element = tuple(control.GetRuntimeId())
             if element and self.native_focus() == native:
-                return FocusedField(*native, element)
+                return FocusedField(*native, element, terminal=terminal)
         except (COMError, OSError):
             pass
         return None

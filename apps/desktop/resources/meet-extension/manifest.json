@@ -1,13 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "studio-mtng Meet signals",
-  "version": "0.1.0",
-  "description": "Let studio-mtng observe when a Google Meet call starts or ends.",
-  "permissions": ["storage"],
-  "host_permissions": ["http://127.0.0.1/*"],
+  "name": "studio-mtng Call detection",
+  "version": "0.4.0",
+  "description": "Tell the local studio-mtng app when you join or leave Meet, Zoom, Telemost, or Slack.",
+  "permissions": ["storage", "alarms"],
+  "minimum_chrome_version": "120",
+  "host_permissions": [
+    "http://127.0.0.1/*", "https://meet.google.com/*", "https://*.zoom.us/*",
+    "https://*.zoom.com/*", "https://telemost.yandex.ru/*", "https://telemost.yandex.com/*",
+    "https://app.slack.com/*"
+  ],
   "background": { "service_worker": "background.js" },
-  "action": { "default_popup": "popup.html" },
+  "action": { "default_popup": "popup.html", "default_icon": "icon.png" },
   "content_scripts": [
-    { "matches": ["https://meet.google.com/*"], "js": ["meet.js"], "run_at": "document_idle" }
+    {
+      "matches": [
+        "https://meet.google.com/*", "https://*.zoom.us/wc/*", "https://*.zoom.com/wc/*",
+        "https://telemost.yandex.ru/*", "https://telemost.yandex.com/*", "https://app.slack.com/*"
+      ],
+      "js": ["call.js"], "run_at": "document_idle"
+    }
   ]
 }

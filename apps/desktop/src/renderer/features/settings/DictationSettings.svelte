@@ -15,13 +15,16 @@
   let shortcut = $state('')
   let hold = $state(false)
   let preferred = $state('')
+  let dictionary = $state('')
   let error = $state('')
   let busy = $state(false)
   const storedShortcut = $derived(settings.dictation_hotkey ?? 'Ctrl+Alt+Space')
   const storedHold = $derived(settings.dictation_hold ?? false)
   const storedPreferred = $derived((settings.dictation_languages ?? ['ru', 'en']).join(', '))
+  const storedDictionary = $derived(settings.dictation_dictionary ?? '')
   $effect(() => { shortcut = storedShortcut; hold = storedHold })
   $effect(() => { preferred = storedPreferred })
+  $effect(() => { dictionary = storedDictionary })
   const choices: [DictationDelivery, keyof Words | 'Ctrl+V' | 'Ctrl+Shift+V' | 'Shift+Insert'][] = [
     ['direct', 'dictationDirect'], ['ctrl-v', 'Ctrl+V'], ['ctrl-shift-v', 'Ctrl+Shift+V'],
     ['shift-insert', 'Shift+Insert'], ['draft', 'dictationDraftMode'],
@@ -70,6 +73,13 @@
       <Button type="submit" disabled={busy}>{words.save}</Button>
     </form>
   {/if}
+  <form class="form" onsubmit={(event) => { event.preventDefault(); void saveOption({ dictation_dictionary: dictionary }) }}>
+    <label class="field">{words.dictationDictionary}
+      <textarea rows="4" maxlength="8000" spellcheck="false" aria-describedby="dictation-dictionary-format" bind:value={dictionary}></textarea>
+    </label>
+    <p class="muted small" id="dictation-dictionary-format">{words.dictationDictionaryHint}</p>
+    <Button type="submit" disabled={busy || dictionary === storedDictionary}>{words.save}</Button>
+  </form>
   <form class="form" onsubmit={(event) => {
     event.preventDefault()
     void saveOption({ dictation_hotkey: shortcut.trim(), dictation_hold: hold })

@@ -1,4 +1,6 @@
-import type { CaptureMode } from '../shared/contracts'
+import type { CaptureMode, LiveTrack } from '../shared/contracts'
+import workletUrl from './shared/pcm.worklet.js?url&no-inline'
+import { pcmRate } from './shared/streamPcm'
 
 export function setupRecorder() {
   const api = window.studio
@@ -8,6 +10,7 @@ export function setupRecorder() {
   let context: AudioContext | undefined
   let writes = Promise.resolve()
   let stopped: Promise<void> | undefined
+  let liveAudio: AudioContext | undefined
 
   async function release() {
     for (const stream of streams) for (const track of stream.getTracks()) track.stop()
@@ -15,10 +18,41 @@ export function setupRecorder() {
     recorder = undefined
     if (context && context.state !== 'closed') await context.close()
     context = undefined
+    const live = liveAudio
+    liveAudio = undefined
+    if (live && live.state !== 'closed') await live.close()
+  }
+
+  async function liveText(microphone: MediaStream, display: MediaStream | undefined, started: number) {
+    const pcm = new AudioContext({ sampleRate: pcmRate })
+    liveAudio = pcm
+    try {
+      await pcm.audioWorklet.addModule(workletUrl)
+      if (liveAudio !== pcm) return
+      const listen = (track: LiveTrack, source: MediaStream) => {
+        const input = new AudioWorkletNode(pcm, 'studio-pcm-capture', {
+          channelCount: 1, channelCountMode: 'explicit',
+          processorOptions: { frameSize: 6400, limit: Number.POSITIVE_INFINITY },
+        })
+        let offset = Math.max(0, (performance.now() - started) / 1000)
+        input.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
+          if (liveAudio !== pcm) return
+          void api!.captureLive(track, data, offset).catch(() => {})
+          offset += data.length / pcmRate
+        }
+        pcm.createMediaStreamSource(source).connect(input).connect(pcm.destination)
+      }
+      listen('microphone', microphone)
+      if (display?.getAudioTracks().length) listen('call', display)
+      await pcm.resume()
+    } catch {
+      if (liveAudio === pcm) liveAudio = undefined
+      if (pcm.state !== 'closed') await pcm.close().catch(() => {})
+    }
   }
 
   Object.assign(window, { studioRecorder: {
-    async start(mode: CaptureMode, loopback: boolean, input = '') {
+    async start(mode: CaptureMode, loopback: boolean, input = '', live = false) {
       if (recorder) throw new Error('A recording is already active.')
       if (!navigator.mediaDevices) throw new Error('Recording devices are unavailable.')
       writes = Promise.resolve()
@@ -63,6 +97,9 @@ export function setupRecorder() {
           track.addEventListener('ended', () => api.captureEnded(), { once: true })
         }
         recorder.start(1000)
+        const started = Date.now()
+        if (live) void liveText(microphone, display, performance.now()).catch(() => {})
+        return started
       } catch (error) {
         await release()
         throw error

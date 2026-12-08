@@ -1,19 +1,26 @@
 import io
 import json
 import os
+import time
 import wave
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
 from local_whisper_studio.desktop import google
 from local_whisper_studio.desktop import obs as obs_module
-from local_whisper_studio.desktop.calendar import candidates, google_event
+from local_whisper_studio.desktop.calendar import (
+    call_candidates,
+    candidates,
+    conference_reference,
+    event_occurrences,
+    google_event,
+)
 from local_whisper_studio.desktop.detection import Detection, call_controls
 from local_whisper_studio.desktop.jobs import Jobs, md5_file
 from local_whisper_studio.desktop.mcp_tools import find_transcripts
@@ -41,9 +48,9 @@ def archive(tmp_path):
 
 
 def test_diarization_totals_all_turns_for_each_voice():
-    overlapping = Segment(start=0, end=10, text="sample", speaker="UNKNOWN")
+    overlapping = Segment(start=0, end=2, text="sample", speaker="UNKNOWN")
     outside = Segment(start=11, end=12, text="unmatched", speaker="UNKNOWN")
-    turns = [(0, 2, "A"), (2, 6, "B"), (7, 10, "A")]
+    turns = [(0, 0.6, "A"), (0.6, 1.25, "B"), (1.4, 2, "A")]
     assign_speaker_turns([overlapping, outside], turns)
     assert (overlapping.speaker, outside.speaker) == ("A", "UNKNOWN")
 
@@ -53,6 +60,7 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
     raw = {
         "id": "instance",
         "recurringEventId": "series",
+        "iCalUID": "series@example.test",
         "originalStartTime": {"dateTime": "2026-11-28T15:00:00+03:00"},
         "start": {"dateTime": "2026-11-28T16:00:00+03:00"},
         "end": {"dateTime": "2026-11-28T17:00:00+03:00"},
@@ -69,7 +77,8 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
         },
     )
     other = google_event(
-        "google-account-two", calendar, {**raw, "hangoutLink": "https://zoom.us/j/1"}
+        "google-account-two", calendar,
+        {**raw, "iCalUID": "other@example.test", "hangoutLink": "https://zoom.us/j/1"},
     )
     assert event["id"] == moved["id"]
     assert event["start"] != moved["start"]
@@ -77,6 +86,16 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
     job = {"started": event["start"], "ended": event["end"]}
     picked = candidates(job, [other, event], raw["hangoutLink"] + "?authuser=1")
     assert [item["id"] for item in picked] == [event["id"], other["id"]]
+    copy = google_event("google-account-two", {**calendar, "id": "b"}, {
+        **raw, "attendees": [{"email": "alex@example.test", "displayName": "Alex"}],
+    })
+    next_occurrence = google_event("google-account-two", calendar, {
+        **raw, "originalStartTime": {"dateTime": "2026-11-29T15:00:00+03:00"},
+    })
+    scoped = event_occurrences([event, copy, next_occurrence])
+    assert scoped[0]["occurrence"] == scoped[1]["occurrence"] == moved["occurrence"]
+    assert scoped[2]["occurrence"] != scoped[0]["occurrence"]
+    assert {item["id"] for item in candidates(job, scoped)} == {copy["id"], next_occurrence["id"]}
 
 
 @pytest.mark.parametrize("fields, expected", [
@@ -381,28 +400,348 @@ def test_drive_requires_confirmation_for_other_accounts_and_keeps_legacy_origina
     assert source.read_bytes() == b"legacy recording"
 
 
-def test_detector_already_running_obs_is_never_stopped():
-    class ExistingOBS:
-        def begin(self, origin, url):
-            self.begun = (origin, url)
-            return False
+def test_calendar_drive_resumes_after_restart_and_updates_the_same_file(tmp_path, monkeypatch):
+    signal = Event()
+    def emit(event, _):
+        if event in {"exported", "failure"}:
+            signal.set()
 
-        def stop(self, automatic):
-            pytest.fail("A recording started manually must survive the call")
+    studio = Studio(tmp_path, emit)
+    local = tmp_path / "daily.md"
+    local.write_text("Initial transcript", encoding="utf8")
+    when, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
+    studio.store.sync_calendars("work", [{"id": "primary", "account": "work"}])
+    studio.store.sync_events("work", "primary", when, end, [{
+        "id": "daily", "account": "work", "calendar": "primary", "start": when, "end": end,
+    }])
+    studio.store.add_job(id="recording", title="Daily", source=str(local), started=when, ended=end,
+                         event_key="daily", state="ready", origin="native", result=str(local))
+    for account in ("work", "personal"):
+        studio.store.put("destinations", {
+            "id": account, "account": account, "type": "drive", "kind": "transcript",
+            "label": f"Test {account}", "folder": f"folder-{account}",
+        })
+    secrets = {}
+    monkeypatch.setattr(google, "secret", lambda key: secrets.get(key, ""))
+    monkeypatch.setattr(google, "save_secret", secrets.__setitem__)
+    monkeypatch.setattr(google, "remove_secret", lambda key: secrets.pop(key, None))
+    remote = {}
+    sessions = {}
+    generated = []
+    uploads = []
+    disconnected = True
 
-    existing = ExistingOBS()
+    def fake_request(url, *, token, method="GET", headers=None, body=None):
+        nonlocal disconnected
+        resource = urlsplit(url).path.rsplit("/", 1)[-1]
+        if resource == "generateIds":
+            generated.append(token)
+            return 200, {}, {"ids": [f"file-{token}"]}
+        if method == "GET":
+            if (token, resource) not in remote:
+                raise google.GoogleError(404, "missing")
+            return 200, {}, remote[token, resource]
+        if method in {"POST", "PATCH"}:
+            fields = json.loads(body)
+            file_id = fields["id"] if method == "POST" else resource
+            parents = fields["parents"] if method == "POST" else remote[token, file_id]["parents"]
+            session = f"https://www.googleapis.com/session/{file_id}"
+            sessions[session] = file_id, parents
+            uploads.append((method, token, file_id))
+            return 200, {"Location": session}, {}
+        file_id, parents = sessions[url]
+        if headers["Content-Range"].startswith("bytes */"):
+            return 308, {"Range": "bytes=0-3"}, {}
+        if token == "work" and disconnected:
+            disconnected = False
+            raise URLError("Fixture disconnected after receiving four bytes")
+        if token == "work" and len(uploads) == 1:
+            assert headers["Content-Range"].startswith("bytes 4-")
+            body = b"Init" + body
+        assert body == local.read_bytes()
+        remote[token, file_id] = {
+            "id": file_id, "parents": parents, "size": str(len(body)),
+            "md5Checksum": md5_file(local), "webViewLink": f"https://drive.google.com/open?id={file_id}",
+        }
+        return 200, {}, {}
+
+    monkeypatch.setattr(google, "request", fake_request)
+    monkeypatch.setattr(google.Google, "access", lambda _, account: account)
+    monkeypatch.setattr(studio.jobs, "transcript", lambda id: {"job": studio.store.job(id)})
+
+    def upload_finished():
+        assert signal.wait(5)
+        signal.clear()
+
+    studio.calendar_drive("work/primary", "work", ["transcript"])
+    studio.export_calendar("recording", "work")
+    upload_finished()
+    assert studio.store.records("uploads")[0]["pending"]
+    studio = Studio(tmp_path, studio.emit)
+    monkeypatch.setattr(studio.jobs, "transcript", lambda id: {"job": studio.store.job(id)})
+    studio.resume_exports()
+    upload_finished()
+    assert remote["work", "file-work"]["parents"] == ["folder-work"]
+
+    studio.calendar_drive("work/primary", "personal", ["transcript"])
+    with pytest.raises(ValueError, match="Confirm the destination account"):
+        studio.export_calendar("recording", "personal")
+    assert ("personal", "file-personal") not in remote
+    studio.export_calendar("recording", "personal", allow_cross_account=True)
+    upload_finished()
+    assert remote["personal", "file-personal"]["parents"] == ["folder-personal"]
+
+    local.write_text("Corrected transcript", encoding="utf8")
+    assert all(row["stale"] for row in studio.transcript("recording")["exports"])
+    studio.export("recording", "work")
+    upload_finished()
+    assert uploads == [("POST", "work", "file-work"), ("POST", "personal", "file-personal"),
+                       ("PATCH", "work", "file-work")]
+    assert generated == ["work", "personal"]
+    assert local.read_text(encoding="utf8") == "Corrected transcript"
+
+
+def test_detector_confirms_join_and_tracks_each_call_through_reconnection():
     changes = []
-    detection = Detection(
-        lambda: {"capture_backend": "obs"}, existing, lambda *row: changes.append(row)
-    )
-    detection._sample("Slack", True, 1, "auto", "")
-    detection._sample("Slack", True, 6, "auto", "")
-    detection._sample("Slack", False, 7, "auto", "")
-    detection._sample("Slack", False, 20, "auto", "")
-    assert existing.begun == ("Slack", "")
-    assert [payload["review"] for _, payload in changes] == [True, False]
+    detection = Detection(dict, lambda *row: changes.append(row))
+    waiting = ("Google Meet", "https://meet.google.com/abc-defg-hij", False)
+    joined = (*waiting[:2], True)
+    detection.sample({"meet": waiting}, 1)
+    detection.sample({"meet": waiting}, 10)
+    assert detection.snapshot()[0]["state"] == "waiting"
+    assert not changes
+    detection.sample({"meet": joined}, 11)
+    assert detection.snapshot()[0]["state"] == "joining"
+    detection.sample({"meet": joined}, 15)
+    call = detection.snapshot()[0]["id"]
+    detection.sample({"zoom": ("Zoom", "123456789", True)}, 16)
+    detection.sample({"meet": joined, "zoom": ("Zoom", "123456789", True)}, 21)
+    assert {row["state"] for row in detection.snapshot()} == {"active"}
+    detection.sample({"meet": waiting, "zoom": ("Zoom", "123456789", True)}, 24)
+    detection.sample({"meet": waiting, "zoom": ("Zoom", "123456789", True)}, 36)
+    assert [item["state"] for _, item in changes if item["id"] == call] == [
+        "active", "reconnecting", "active", "reconnecting", "ended",
+    ]
     assert not call_controls(["Join Huddle", "Mute microphone"], "Slack")
     assert call_controls(["Leave Huddle", "Mute microphone"], "Slack")
+    assert call_controls(["Leave", "Unmute mic"], "Microsoft Teams")
+    assert call_controls(["Выйти из видеовстречи", "Выключить микрофон"], "Yandex Telemost")
+    assert not call_controls(["Leave waiting room", "Mute microphone"], "Zoom")
+
+
+def test_browser_bridge_accepts_supported_calls_and_strips_queries():
+    detection = Detection(dict, lambda *_: None)
+    detection.key = "local-fixture"
+    detection._serve(0)
+    server = detection.bridge
+    assert server is not None
+    url = f"http://127.0.0.1:{server.server_port}/meet"
+
+    def send(page, tab="browser:1", token="local-fixture", active=True):
+        payload = json.dumps({"url": page, "tab": tab, "active": active}).encode()
+        with urlopen(Request(url, data=payload, headers={"Authorization": f"Bearer {token}"}),
+                     timeout=3) as response:
+            return response.status
+
+    try:
+        zoom = "https://app.zoom.us/wc/123456789/join?pwd=example"
+        assert send(zoom) == 204
+        assert send("https://telemost.yandex.ru/j/123456789", "browser:2") == 204
+        assert send("https://app.slack.com/huddle/T123/C456", "browser:3") == 204
+        assert [row[1:] for row in detection.tabs.values()] == [
+            ("Zoom", "123456789", True), ("Yandex Telemost", "123456789", True),
+            ("Slack", "t123/c456", True),
+        ]
+        assert send(zoom, active=False) == 204
+        assert not detection.tabs["browser:1"][-1]
+        with pytest.raises(HTTPError) as unpaired:
+            send(zoom, token="other")
+        assert unpaired.value.code == 403
+        with pytest.raises(HTTPError) as unrelated:
+            send("https://telemost.yandex.ru.example.test/j/123456789")
+        assert unrelated.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_paired_chrome_can_open_only_a_joined_call_and_reports_active_capture():
+    events = []
+    detection = Detection(dict, lambda *event: events.append(event), offer=lambda _: True)
+    detection.key = "local-fixture"
+    detection._serve(0)
+    server = detection.bridge
+    assert server is not None
+    base = f"http://127.0.0.1:{server.server_port}/meet"
+    tab = "browser:1"
+
+    def post(route, payload=None, key="local-fixture"):
+        with urlopen(Request(base + route, data=json.dumps(payload or {}).encode(),
+                             headers={"Authorization": f"Bearer {key}"}), timeout=3) as response:
+            return json.loads(data) if (data := response.read()) else response.status
+
+    try:
+        assert not detection.chrome_connected()
+        with pytest.raises(HTTPError) as forbidden:
+            post("/status", key="different")
+        assert forbidden.value.code == 403 and not detection.chrome_connected()
+        assert post("/status") == 204 and detection.chrome_connected()
+        assert post("/state", {"tab": tab}) == {"state": "waiting"}
+        with pytest.raises(HTTPError) as not_joined:
+            post("/open", {"tab": tab})
+        assert not_joined.value.code == 409 and not events
+        entered = {"tab": tab, "url": "https://meet.google.com/abc-defg-hij", "active": True}
+        assert post("", entered) == 204
+        signals = {"browser:Google Meet:/abc-defg-hij": ("Google Meet", "/abc-defg-hij", True)}
+        detection.sample(signals, time.monotonic(), source="browser:")
+        call = detection.snapshot()[0]["id"]
+        assert post("/open", {"tab": tab}) == {"state": "ready"}
+        assert events[-1] == ("browserCallRequested", {"id": call, "recording": False})
+        detection.browser_capture(id=call, active=True)
+        assert post("/open", {"tab": tab}) == {"state": "recording"}
+        assert events[-1] == ("browserCallRequested", {"id": call, "recording": True})
+        detection.browser_capture(active=True)
+        assert post("/state", {"tab": tab}) == {"state": "busy"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_native_and_browser_scans_leave_each_others_calls_active():
+    detection = Detection(dict, lambda *_: None)
+    browser = {"browser:meet": ("Google Meet", "abc-defg-hij", True)}
+    native = {"native:zoom": ("Zoom", "123456789", True)}
+    detection.sample(native, 1, source="native:")
+    detection.sample(browser, 2, source="browser:")
+    detection.sample(native, 6, source="native:")
+    detection.sample(browser, 7, source="browser:")
+    assert {call["client"]: call["state"] for call in detection.snapshot()} == {
+        "Zoom": "active", "Google Meet": "active",
+    }
+
+
+def test_call_calendar_match_respects_identity_time_and_manual_choice(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    start, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
+    match = {
+        "id": "daily", "account": "work", "calendar": "primary", "title": "Daily",
+        "start": start, "end": end, "meeting_url": "https://meet.google.com/abc-defg-hij?x=1",
+    }
+    other = {**match, "id": "other", "meeting_url": "https://meet.google.com/xyz-abcd-efg"}
+    yesterday = {**match, "id": "yesterday", "start": "2026-12-04T08:00:00Z",
+                 "end": "2026-12-04T09:00:00Z"}
+    call = {"id": "tab", "client": "Google Meet", "state": "active",
+            "started": "2026-12-05T08:20:00Z", "reference": "https://meet.google.com/abc-defg-hij"}
+    assert call_candidates(call, [match, other, yesterday]) == [match]
+    studio.detection.calls["tab"] = call
+    studio.preferences({"detectors": {"Google Meet": "auto"}})
+    studio.store.sync_events("work", "primary", start, end, [match, other])
+    assert studio.detected_recording("tab", "daily", True) == {
+        "event_key": "daily", "title": "Daily", "diarize": True,
+    }
+    studio.store.sync_events("work", "primary", start, end, [match, {**match, "id": "alias"}])
+    with pytest.raises(ValueError, match="matching calendar event"):
+        studio.detected_recording("tab", "daily", True)
+    assert studio.detected_recording("tab", "daily")["event_key"] == "daily"
+
+
+def test_zoom_web_id_matches_invite_and_time_only_offer_requires_confirmation(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    start, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
+    client, ref = conference_reference("https://app.zoom.us/wc/123456789/join")
+    call = {"id": "tab", "client": client, "state": "active", "reference": ref,
+            "started": "2026-12-05T08:20:00Z"}
+    studio.detection.calls["tab"] = call
+    studio.preferences({"detectors": {"Zoom": "auto"}})
+    event = {"id": "daily", "account": "a", "calendar": "calendar", "start": start, "end": end,
+             "title": "Daily", "meeting_url": "https://team.zoom.us/j/123456789?pwd=unused"}
+    studio.store.sync_events("a", "calendar", start, end, [event])
+    assert studio.detected_recording("tab", "daily", True)["event_key"] == "daily"
+    studio.store.sync_events("a", "calendar", start, end, [{**event, "meeting_url": ""}])
+    assert studio.detected_calls(studio.store.settings())[0]["time_match"]
+    with pytest.raises(ValueError, match="matching calendar event"):
+        studio.detected_recording("tab", "daily", True)
+    assert studio.detected_recording("tab", "daily")["event_key"] == "daily"
+    assert studio.detected_recording("tab", "") == {"title": "Zoom", "diarize": True}
+    assert studio.detected_recording("tab", "", True) == {"title": "Zoom", "diarize": True}
+
+
+def test_new_meet_link_arrives_after_capture_and_vacation_is_never_suggested(tmp_path, monkeypatch):
+    studio = Studio(tmp_path, lambda *_: None)
+    begin, end = "2026-12-08T20:15:00Z", "2026-12-08T20:45:00Z"
+    scope = {"account": "work", "calendar": "primary"}
+    event = {**scope, "id": "meet", "start": begin, "end": end, "title": "Test meeting",
+             "meeting_url": "https://meet.google.com/abc-defg-hij", "occurrence": "google/test"}
+    holiday = {**scope, "id": "vacation", "title": "Vacation", "start": "2026-11-22T21:00:00Z",
+               "end": "2026-12-09T21:00:00Z", "all_day": False}
+    studio.detection.calls["tab"] = {"id": "tab", "state": "active", "client": "Google Meet",
+                                     "reference": "/abc-defg-hij", "started": begin}
+    studio.preferences({"detectors": {"Google Meet": "auto"}})
+    studio.store.sync_events("work", "primary", begin, end, [holiday])
+    refresh = []
+    monkeypatch.setattr(studio.google, "refresh_for_call", refresh.append)
+    studio._detector_event("detected", {"id": "tab", "state": "active"})
+    assert refresh == [begin]
+    offer, = studio.detected_calls(studio.store.settings())
+    assert offer["meetings"] == [] and offer["auto_event"] == ""
+    assert studio.detected_recording("tab", "", True)["title"] == "Google Meet"
+    studio.store.sync_events("work", "primary", begin, end, [holiday, event])
+    studio.store.sync_events("shared", "primary", begin, end, [
+        {**event, "account": "shared", "id": "copy"},
+    ])
+    offer, = studio.detected_calls(studio.store.settings())
+    assert len(offer["meetings"]) == 1 and offer["auto_event"]
+    assert studio.detected_recording("tab", "", True)["event_key"] == offer["auto_event"]
+
+
+def test_meeting_marks_survive_restart_and_agenda_template_applies_to_series(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    begin, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
+    series = {"account": "work", "calendar": "primary", "start": begin, "end": end,
+              "series": "daily-series"}
+    studio.store.sync_events("work", "primary", begin, end, [
+        {**series, "id": "daily"}, {**series, "id": "future"},
+    ])
+    id = "a" * 32
+    agenda = [{"title": "Updates", "minutes": 5}, {"title": "Blockers", "minutes": 3}]
+    studio.meeting_annotation(id, "daily", 14, "agenda", agenda=agenda, save_series=True)
+    studio.meeting_annotation(id, "daily", 16.9, "mark")
+    studio.meeting_annotation(id, "daily", 50, "note", text="Check equipment")
+    studio.meeting_annotation(id, "daily", 60, "next")
+
+    restarted = Studio(tmp_path, lambda *_: None)
+    saved = restarted.meeting_panel(id, "daily")
+    assert [(row["offset"], row["text"]) for row in saved["entries"]] == [
+        (16.9, ""), (50, "Check equipment"),
+    ]
+    assert (saved["agenda_index"], saved["agenda_started"]) == (1, 60)
+    future = restarted.meeting_panel("b" * 32, "future")
+    assert future["agenda"] == agenda
+    assert future["entries"] == []
+
+
+def test_saved_meeting_agenda_outlives_calendar_changes_and_keeps_markers(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    begin, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
+    event = {"id": "daily", "account": "work", "calendar": "primary", "start": begin, "end": end,
+             "description": "Review", "description_html": '<p><a href="https://example.test">Review</a></p>'}
+    studio.store.sync_events("work", "primary", begin, end, [event])
+    capture_id = "c" * 32
+    source = studio.meeting_agenda_source(capture_id, "daily")
+    assert source["description_html"] == event["description_html"]
+    document = "## Review\n\n| Item | Owner |\n| --- | --- |\n| Check | Alex |\n\n- [x] Done"
+    studio.meeting_annotation(capture_id, "daily", 10, "document", markdown=document)
+    studio.meeting_annotation(capture_id, "daily", 11, "mark")
+    revised = {**event, "description_html": "<p>Changed</p>"}
+    studio.store.sync_events("work", "primary", begin, end, [revised])
+    restarted = Studio(tmp_path, lambda *_: None)
+    saved = restarted.meeting_agenda_source(capture_id, "daily")
+    assert saved["markdown"] == document
+    assert saved["entries"][0]["offset"] == 11
+    assert "description_html" not in saved
+    with pytest.raises(ValueError, match="64,000"):
+        restarted.meeting_annotation(capture_id, "daily", 15, "document", markdown="x" * 64001)
+    assert restarted.meeting_panel(capture_id)["markdown"] == document
 
 
 def test_obs_host_supports_ipv4_ipv6_and_localhost():
@@ -433,6 +772,54 @@ def test_native_capture_publishes_one_managed_job(archive):
     assert job["state"] == "queued"
     assert jobs.native_finished(id) == job
     assert len(emitted) == 1 and emitted[0][0] == "recorded"
+
+
+def test_calendar_permission_error_before_first_successful_sync(archive, monkeypatch):
+    store, _, _ = archive
+    store.put("accounts", {"id": "team", "name": "Team", "email": "team@example.test"})
+    client = google.Google(store, lambda *_: None)
+    interval = ("2026-12-01T00:00:00+00:00", "2026-12-06T00:00:00+00:00")
+    monkeypatch.setattr(client, "access", lambda _: "fixture")
+
+    def not_authorized(*_args):
+        raise google.GoogleError(403, "Permission denied", "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+
+    monkeypatch.setattr(client, "pages", not_authorized)
+    with pytest.raises(google.GoogleError):
+        client._sync_account("team", *interval)
+    assert store.records("calendars") == []
+    assert store.record("accounts", "team")["sync_error"] == "permission"
+    monkeypatch.setattr(client, "pages", lambda *_: [])
+    client._sync_account("team", *interval)
+    assert "sync_error" not in store.record("accounts", "team")
+
+
+def test_calendar_refresh_keeps_updating_other_calendars_after_a_permission_failure(
+    archive, monkeypatch,
+):
+    store, _, emitted = archive
+    store.put("accounts", {"id": "work", "email": "work@example.test"})
+    client = google.Google(store, lambda *args: emitted.append(args))
+    monkeypatch.setattr(client, "access", lambda _: "fixture")
+
+    def pages(url, *_args):
+        if url.endswith("calendarList"):
+            return [{"id": "restricted", "summary": "Private"}, {"id": "open", "summary": "Team"}]
+        if "/restricted/" in url:
+            raise google.GoogleError(403, "Insufficient authentication scopes")
+        return [{
+            "id": "updated", "start": {"dateTime": "2026-12-05T08:00:00Z"},
+            "end": {"dateTime": "2026-12-05T09:00:00Z"},
+        }]
+
+    monkeypatch.setattr(client, "pages", pages)
+    for _ in range(2):
+        client._sync_account("work", "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z")
+    assert [row["calendar"] for row in store.records("events")] == ["open"]
+    assert {row["id"]: row.get("sync_error") for row in store.records("calendars")} == {
+        "restricted": "permission", "open": None,
+    }
+    assert emitted == [("calendarSyncFailed", {"errorType": "GoogleError", "stage": "permission"})]
 
 
 def test_google_poll_rotates_calendars_and_preserves_imported_zone(archive, monkeypatch):
@@ -812,18 +1199,20 @@ def test_diarization_worker_writes_atomic_transcript_and_progress(tmp_path, monk
     transcript = Transcript(str(audio), "ru", 1, "test", [Segment(0, 1, "text", "SPEAKER_00")])
     speech.write_text(json.dumps(transcript_to_dict(transcript)), encoding="utf-8")
 
-    def fake_diarization(segments, audio_path, *, num_speakers, progress):
+    def fake_diarization(segments, audio_path, *, num_speakers, progress, on_turns):
         assert audio_path == audio and num_speakers == 2
         progress(0.4, "half")
         progress(0.4, "half again")
         progress(1, "done")
         for segment in segments:
             segment.speaker = "SPEAKER_01"
+        on_turns([(0.0, 1.0, "SPEAKER_01")])
 
     monkeypatch.setattr(diarization_runner, "apply_diarization", fake_diarization)
     diarization_runner.run_diarization_worker(audio, speech, output, 2)
     result = transcript_from_dict(json.loads(output.read_text(encoding="utf-8")))
     assert result.segments[0].speaker == "SPEAKER_01"
+    assert result.metadata["speaker_turns"] == [[0.0, 1.0, "SPEAKER_01"]]
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [row["progress"] for row in rows] == [0.4, 1]
 
@@ -965,7 +1354,8 @@ def test_model_catalog_and_task_rows_include_diarization(tmp_path):
 
 
 
-def test_local_export_moves_materials_and_materials_reports_full_paths(tmp_path):
+@pytest.mark.parametrize("move_original", [False, True])
+def test_local_export_only_moves_originals_when_requested(tmp_path, move_original):
     studio = Studio(tmp_path / "data", lambda *_: None)
     studio.paths.ensure()
     job_id = "7" * 32
@@ -992,29 +1382,38 @@ def test_local_export_moves_materials_and_materials_reports_full_paths(tmp_path)
         folder = tmp_path / kind
         folder.mkdir()
         destinations[kind] = studio._local_folder(str(folder), kind)["id"]
-        studio.export(job_id, destinations[kind])
+        if move_original:
+            studio.export(job_id, destinations[kind], move_original=True)
+        else:
+            studio.export(job_id, destinations[kind])
     for _ in range(100):
         if not studio.export_progress and not studio.uploading:
             break
         import time
         time.sleep(0.02)
-    assert not video.exists() and not transcript.exists() and not summary.exists()
-    assert (tmp_path / "video" / "Meeting.mp4").is_file()
-    assert (tmp_path / "transcript" / "Meeting.md").is_file()
-    assert (tmp_path / "summary" / "Meeting — Summary.md").is_file()
-    assert Path(studio.store.job(job_id)["source"]) == tmp_path / "video" / "Meeting.mp4"
+    video_copy = tmp_path / "video" / "Meeting.mp4"
+    transcript_copy = tmp_path / "transcript" / "Meeting.md"
+    summary_copy = tmp_path / "summary" / "Meeting — Summary.md"
+    originals_and_copies = (
+        (video, video_copy), (transcript, transcript_copy), (summary, summary_copy),
+    )
+    for original, exported in originals_and_copies:
+        assert exported.is_file()
+        assert original.exists() != move_original
+        if not move_original:
+            assert exported.read_bytes() == original.read_bytes()
+    assert Path(studio.store.job(job_id)["source"]) == (video_copy if move_original else video)
     assert Path(studio.store.job(job_id)["result"]) == (
-        tmp_path / "transcript" / "Meeting.md"
+        transcript_copy if move_original else transcript
     )
     assert Path(studio.store.record("meeting_summaries", job_id)["path"]) == (
-        tmp_path / "summary" / "Meeting — Summary.md"
+        summary_copy if move_original else summary
     )
     materials = studio.materials(job_id)
-    assert materials["video_path"] == str((tmp_path / "video" / "Meeting.mp4").resolve())
-    assert materials["transcript_path"] == str((tmp_path / "transcript" / "Meeting.md").resolve())
-    assert materials["summary_path"] == str(
-        (tmp_path / "summary" / "Meeting — Summary.md").resolve()
-    )
+    assert materials["video_path"] == str((video_copy if move_original else video).resolve())
+    published_transcript = transcript_copy if move_original else transcript
+    assert materials["transcript_path"] == str(published_transcript.resolve())
+    assert materials["summary_path"] == str((summary_copy if move_original else summary).resolve())
     opened = studio.transcript(job_id)["job"]
     assert opened["video_path"] == materials["video_path"]
     assert opened["transcript_path"] == materials["transcript_path"]
@@ -1135,6 +1534,57 @@ def test_title_only_link_meeting_renames_without_requeueing(tmp_path):
     assert stored["state"] == "failed"
 
 
+def test_link_queue_metadata_while_processing_and_name_files_afterward(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    id = "a" * 32
+    start, end = "2026-01-14T10:00:00+00:00", "2026-01-14T11:00:00+00:00"
+    source = studio.paths.recordings_dir / id / "source.webm"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"recording")
+    studio.store.add_job(id=id, title="Screen recording", source=str(source),
+                         started=start, ended=end, origin="native", state="running")
+    contacts = [{"email": "alex@example.test", "name": "Alex"}]
+    studio.store.sync_events("work", "team", start, end, [{
+        "id": "review", "account": "work", "calendar": "team", "start": start, "end": end,
+        "title": "Architecture review", "attendees": ["Alex"], "attendee_contacts": contacts,
+    }])
+    linked = studio.link_meeting(id, {"event_key": "review"})
+    assert (linked["state"], linked["title"], linked["event_key"]) == (
+        "running", "Architecture review", "review",
+    )
+    assert linked["attendees"] == ["Alex"] and linked["attendee_contacts"] == contacts
+    assert source.is_file()
+    assert studio.tasks()[0]["title"] == "Architecture review"
+
+    studio.store.patch(id, state="ready")
+    studio.jobs.emit("transcribed", {"id": id})
+    renamed = Path(studio.store.job(id)["source"])
+    assert renamed.name == "Architecture review.webm"
+    assert renamed.read_bytes() == b"recording"
+    assert not source.exists()
+
+
+def test_summary_task_survives_a_finished_transcription(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    id = "b" * 32
+    start = "2026-01-14T10:00:00+00:00"
+    path = studio.paths.outputs_dir / id / "transcript.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Example transcript", encoding="utf-8")
+    studio.store.add_job(id=id, title="Review", source="test.wav", started=start, ended=start,
+                         origin="file", state="ready", result=str(path))
+    task = studio.summaries.prepare(id, agent_id="cli:devin", prompt="List decisions")
+    assert [(item["kind"], item["state"]) for item in studio.tasks()] == [("summary", "running")]
+    studio.finish_summary(id, task["token"], error="Agent failed")
+    assert studio.tasks()[0]["action"] == "retry_summary"
+    retry = studio.summaries.prepare(id, agent_id="cli:devin", prompt="List decisions")
+    studio.finish_summary(id, retry["token"], markdown="# Decisions")
+    assert studio.tasks() == []
+    saved = studio.summaries.get(id)
+    assert saved["status"] == "ready" and saved["available"]
+    assert Path(saved["path"]).read_text(encoding="utf-8") == "# Decisions\n"
+
+
 def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
     studio = Studio(tmp_path / "data", lambda *_: None)
     start, end = "2026-01-14T10:00:00+00:00", "2026-01-14T11:00:00+00:00"
@@ -1156,11 +1606,11 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
     studio.link_meeting(first, {"event_key": "event"})
     assert studio.store.recording_tags()[first] == ["Release"]
     assert studio.update_recording_tags(first, ["release", "Offline", "Offline"]) == [
-        "release", "Offline"
+        "Release", "Offline"
     ]
     studio.update_recording_tags(second, ["Release"])
     studio.set_tag_color("Release", "lilac")
-    assert studio.snapshot()["tag_colors"] == {"Release": "lilac", "release": "lilac"}
+    assert studio.snapshot()["tag_colors"] == {"Release": "lilac"}
     result = studio.rename_recording_tag("release", "Launch")
     assert result == {"tag": "Launch", "count": 2}
     tags = studio.store.recording_tags()
@@ -1170,7 +1620,13 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
     reopened = Studio(studio.paths.data_dir, lambda *_: None)
     assert reopened.snapshot()["tag_colors"] == {"Launch": "lilac"}
     assert studio.update_recording_tags(first, []) == []
-    assert first not in studio.store.recording_tags()
+    reopened = Studio(studio.paths.data_dir, lambda *_: None)
+    assert reopened.store.recording_tags()[first] == []
+    assert reopened.snapshot()["tag_catalog"] == ["Launch", "Offline"]
+    assert reopened.rename_recording_tag("Offline", "Archive") == {"tag": "Archive", "count": 0}
+    with pytest.raises(ValueError, match="already exists"):
+        reopened.rename_recording_tag("Archive", "launch")
+    assert reopened.snapshot()["tag_catalog"] == ["Archive", "Launch"]
 
 
 def test_engine_recovery_keeps_live_owned_job_and_requeues_orphaned_job(tmp_path):

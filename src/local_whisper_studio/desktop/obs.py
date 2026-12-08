@@ -191,9 +191,11 @@ class OBS:
                 "and output folder."
             )
 
-    def stop(self, automatic: str | None = None) -> None:
+    def stop(self, automatic: str | None = None, capture_id: str | None = None) -> None:
         with self.control:
             if automatic is not None and self.mode != automatic:
+                return
+            if capture_id is not None and self.capture_id != capture_id:
                 return
             self.request("StopRecord")
 

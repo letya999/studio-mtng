@@ -1,34 +1,22 @@
 <script lang="ts">
-  import { Pencil } from '@lucide/svelte'
   import type { TagColor } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
-  import Button from '../../shared/ui/Button.svelte'
   import TagChip from './TagChip.svelte'
+  import TagPicker from './TagPicker.svelte'
+  import { tagKey } from './tagSelection'
 
-  let { tags, allTags, colors = {}, words, saveTags, renameTag, setColor }: {
+  let { tags, allTags, colors = {}, words, saveTags, renameTag, setColor, label }: {
     tags: string[]; allTags: string[]; colors?: Record<string, TagColor>; words: Words
     saveTags?: (tags: string[]) => Promise<void>; renameTag?: (oldTag: string, newTag: string) => Promise<void>
-    setColor?: (tag: string, color: TagColor) => Promise<void>
+    setColor?: (tag: string, color: TagColor) => Promise<void>; label?: string
   } = $props()
   const id = $props.id()
   const palette: [TagColor, keyof Words, string][] = [
     ['gray', 'tagGray', '#929aa9'], ['pink', 'tagPink', '#cc8ca6'], ['lilac', 'tagLilac', '#a68acc'],
     ['blue', 'tagBlue', '#78a6df'], ['sage', 'tagSage', '#82b29a'], ['sand', 'tagSand', '#c6ab77'],
   ]
-  let editing = $state(false)
-  let tagText = $state('')
-  let renameFrom = $state('')
-  let renameTo = $state('')
   let busy = $state(false)
   let error = $state('')
-
-  function editTags() {
-    tagText = tags.join(', ')
-    renameFrom = allTags[0] ?? ''
-    renameTo = ''
-    error = ''
-    editing = !editing
-  }
 
   async function perform(task: () => Promise<void>) {
     if (busy) return false
@@ -43,12 +31,11 @@
 {#if tags.length || saveTags}
   <div class="recording-tags">
     <div class="row wrap tag-line">
-      {#if tags.length}<span class="small muted">{words.recordingTags}</span>{/if}
-      {#each tags as tag, index (tag)}
+      {#each tags as tag, index (tagKey(tag))}
         {@const target = setColor ? 'tag-palette-' + id + '-' + index : undefined}
         <TagChip {tag} color={colors[tag]} palette={target} />
         {#if target && setColor}
-          <div id={target} popover="auto" role="dialog" aria-label={words.tagColor + ' · ' + tag} class="palette">
+          <div id={target} popover="auto" role="dialog" aria-label={words.tagColor + ' · ' + tag} tabindex="-1" class="palette">
             <span class="small">{words.tagColor}</span>
             <div class="row">
               {#each palette as [color, label, tint] (color)}
@@ -63,37 +50,11 @@
           </div>
         {/if}
       {/each}
-      {#if saveTags}<button type="button" class="text-link small row" onclick={editTags}><Pencil />{words.editRecordingTags}</button>{/if}
-    </div>
-    {#if editing && saveTags}
-      <form class="tag-edit" onsubmit={(event) => {
-        event.preventDefault()
-        void perform(() => saveTags(tagText.split(',').map((tag) => tag.trim()).filter(Boolean)))
-          .then((saved) => { if (saved) editing = false })
-      }}>
-        <label class="field">{words.recordingTags}<input bind:value={tagText} placeholder={words.meetingTagsHint} maxlength="400" /></label>
-        <div class="row wrap">
-          <Button type="submit" tone="primary" disabled={busy}>{words.save}</Button>
-          <Button disabled={busy} onclick={() => { editing = false }}>{words.cancel}</Button>
-        </div>
-      </form>
-      {#if renameTag && allTags.length}
-        <form class="tag-edit" onsubmit={(event) => {
-          event.preventDefault()
-          if (renameFrom && renameTo.trim()) void perform(() => renameTag(renameFrom, renameTo.trim()))
-            .then((saved) => { if (saved) { renameTo = ''; tagText = tags.join(', ') } })
-        }}>
-          <span class="small muted">{words.renameTagEverywhere}</span>
-          <div class="row wrap">
-            <select bind:value={renameFrom} aria-label={words.renameTagEverywhere}>
-              {#each allTags as tag}<option value={tag}>{tag}</option>{/each}
-            </select>
-            <input bind:value={renameTo} placeholder={words.newTagName} aria-label={words.newTagName} maxlength="50" />
-            <Button type="submit" disabled={busy || !renameFrom || !renameTo.trim()}>{words.renameTag}</Button>
-          </div>
-        </form>
+      {#if saveTags}
+        <TagPicker options={allTags} value={tags} {colors} {words} label={label ?? words.editRecordingTags}
+          save={saveTags} rename={renameTag} />
       {/if}
-    {/if}
+    </div>
     {#if error}<p class="small" role="alert">{error}</p>{/if}
   </div>
 {/if}
@@ -101,9 +62,6 @@
 <style>
   .recording-tags { display: grid; gap: 7px; }
   .tag-line { gap: 7px; }
-  .text-link { min-height: 26px; gap: 4px; }
-  .text-link :global(svg) { width: 13px; height: 13px; }
-  .tag-edit { display: grid; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; }
   .palette { position: fixed; position-area: bottom span-right; position-try-fallbacks: flip-inline, flip-block;
     inset: auto; margin: 4px 0; padding: 9px 10px; border: 1px solid var(--line-strong); border-radius: 8px;
     background: var(--surface); color: var(--ink); }

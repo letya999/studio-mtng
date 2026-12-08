@@ -11,8 +11,10 @@ type Capture = {
   owner: WebContents
   mode: CaptureMode
   started: string
+  clock: number
   bytes: number
   metadata: Record<string, unknown>
+  writeMetadata?: Promise<void>
 }
 
 export class NativeCapture {
@@ -22,7 +24,7 @@ export class NativeCapture {
 
   async start(
     owner: WebContents, directory: string, mode: CaptureMode, loopback: boolean,
-    metadata: Record<string, unknown> = {}, input = '',
+    metadata: Record<string, unknown> = {}, input = '', live = false,
   ) {
     if (this.current) return
     const id = randomUUID().replaceAll('-', '')
@@ -31,14 +33,17 @@ export class NativeCapture {
     await mkdir(folder, { recursive: true })
     await writeFile(join(folder, 'capture.json'), JSON.stringify({ started, mode, metadata }), { flag: 'wx' })
     const file = await open(join(folder, 'source.webm.part'), 'wx')
-    this.current = { id, folder, file, owner, mode, started: '', bytes: 0, metadata }
+    const capture: Capture = { id, folder, file, owner, mode, started: '', clock: 0, bytes: 0, metadata }
+    this.current = capture
     try {
-      await owner.executeJavaScript(
-        `window.studioRecorder.start(${JSON.stringify(mode)}, ${loopback}, ${JSON.stringify(input)})`, true,
+      const startedAt: number = await owner.executeJavaScript(
+        `window.studioRecorder.start(${JSON.stringify(mode)}, ${loopback}, ${JSON.stringify(input)}, ${live})`, true,
       )
-      this.current.started = started
+      capture.clock = performance.now() - Math.max(0, Date.now() - startedAt)
+      capture.started = new Date(startedAt).toISOString()
+      await this.updateMetadata({})
     } catch (error) {
-      await this.finish()
+      await this.stop().catch(() => {})
       throw error
     }
   }
@@ -57,9 +62,16 @@ export class NativeCapture {
     const capture = this.current
     if (!capture) return false
     capture.metadata = { ...capture.metadata, ...metadata }
-    await writeFile(join(capture.folder, 'capture.json'), JSON.stringify({
+    const file = join(capture.folder, 'capture.json')
+    const temporary = join(capture.folder, 'capture.json.next')
+    const data = JSON.stringify({
       started: capture.started || new Date().toISOString(), mode: capture.mode, metadata: capture.metadata,
-    }))
+    })
+    capture.writeMetadata = (capture.writeMetadata ?? Promise.resolve()).catch(() => {}).then(async () => {
+      await writeFile(temporary, data)
+      await rename(temporary, file)
+    })
+    await capture.writeMetadata
     return true
   }
 
@@ -77,6 +89,7 @@ export class NativeCapture {
     const capture = this.current
     if (!capture) return
     this.current = undefined
+    await capture.writeMetadata?.catch(() => {})
     try { if (capture.bytes) await capture.file.sync() }
     finally { await capture.file.close() }
     if (!capture.bytes) return

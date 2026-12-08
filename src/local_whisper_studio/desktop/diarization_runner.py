@@ -53,12 +53,15 @@ def run_diarization_worker(audio: Path, speech: Path, output: Path, speaker_coun
             last = percent
             print(json.dumps({"progress": percent / 100}), flush=True)
 
+    turns: list[tuple[float, float, str]] = []
     apply_diarization(
         transcript.segments,
         audio,
         num_speakers=speaker_count,
         progress=progress,
+        on_turns=turns.extend,
     )
+    transcript.metadata["speaker_turns"] = turns
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".part")
     temporary.write_text(

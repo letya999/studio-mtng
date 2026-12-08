@@ -4,7 +4,7 @@ import json
 import os
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,7 +110,9 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, started);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS people (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, is_self INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS person_names (
                     alias TEXT PRIMARY KEY, person_id TEXT NOT NULL
                 );
@@ -122,7 +124,12 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS voice_examples (
                     job_id TEXT NOT NULL, person_id TEXT NOT NULL, start REAL NOT NULL,
-                    end REAL NOT NULL, embedding TEXT,
+                    end REAL NOT NULL, embedding TEXT, quality REAL,
+                    PRIMARY KEY (job_id, person_id, start, end)
+                );
+                CREATE TABLE IF NOT EXISTS excluded_voice_examples (
+                    job_id TEXT NOT NULL, person_id TEXT NOT NULL,
+                    start REAL NOT NULL, end REAL NOT NULL,
                     PRIMARY KEY (job_id, person_id, start, end)
                 );
                 CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -136,9 +143,11 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS event_dates ON events(start, end);
                 CREATE TABLE IF NOT EXISTS meeting_files (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS meeting_panels (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS event_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS recording_tags (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tag_colors (tag TEXT PRIMARY KEY, color TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS tag_catalog (key TEXT PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS destinations (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS uploads (
                     id TEXT PRIMARY KEY, data TEXT NOT NULL
@@ -163,6 +172,12 @@ class Store:
                 SELECT jobs.id, event_tags.data FROM jobs
                 JOIN event_tags ON event_tags.id = jobs.event_key
             """)
+            stored_tags = conn.execute(
+                "SELECT data FROM recording_tags UNION SELECT data FROM event_tags"
+            )
+            self._remember_tags(
+                conn, (tag for row in stored_tags for tag in json.loads(row["data"]))
+            )
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
             migrations = {
                 "attendee_contacts": "ALTER TABLE jobs ADD COLUMN attendee_contacts TEXT "
@@ -187,6 +202,12 @@ class Store:
             for column, sql in migrations.items():
                 if column not in columns:
                     conn.execute(sql)
+            if "is_self" not in {row["name"] for row in conn.execute("PRAGMA table_info(people)")}:
+                conn.execute("ALTER TABLE people ADD COLUMN is_self INTEGER NOT NULL DEFAULT 0")
+            voice_info = conn.execute("PRAGMA table_info(voice_examples)")
+            voice_columns = {row["name"] for row in voice_info}
+            if "quality" not in voice_columns:
+                conn.execute("ALTER TABLE voice_examples ADD COLUMN quality REAL")
             conn.execute("CREATE INDEX IF NOT EXISTS jobs_fingerprint ON jobs(fingerprint)")
             conn.execute("CREATE INDEX IF NOT EXISTS jobs_batch ON jobs(batch_id, started)")
             conn.execute(
@@ -363,7 +384,7 @@ class Store:
     ) -> bool:
         allowed = {
             "diarization_state", "diarization_error", "diarization_progress", "state", "result",
-            "speaker_count", "diarize", "names", "overrides",
+            "speaker_count", "diarize", "names", "overrides", "stage",
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown diarization field")
@@ -392,14 +413,31 @@ class Store:
                 for row in conn.execute("SELECT id, data FROM event_tags")
             }
 
-    def set_event_tags(self, id: str, tags: list[str]) -> None:
+    @staticmethod
+    def _remember_tags(conn: sqlite3.Connection, tags: Iterable[str]) -> dict[str, str]:
+        conn.executemany(
+            "INSERT OR IGNORE INTO tag_catalog VALUES (?, ?)",
+            ((tag.casefold(), tag) for tag in tags),
+        )
+        rows = conn.execute("SELECT key, name FROM tag_catalog")
+        return {row["key"]: row["name"] for row in rows}
+
+    def tag_catalog(self) -> list[str]:
         with self.connection() as conn:
+            rows = conn.execute("SELECT name FROM tag_catalog ORDER BY key")
+            return [row["name"] for row in rows]
+
+    def set_event_tags(self, id: str, tags: list[str]) -> list[str]:
+        with self.connection() as conn:
+            catalog = self._remember_tags(conn, tags)
+            tags = [catalog[tag.casefold()] for tag in tags]
             if tags:
                 conn.execute(
                     "INSERT OR REPLACE INTO event_tags VALUES (?, ?)", (id, json.dumps(tags))
                 )
             else:
                 conn.execute("DELETE FROM event_tags WHERE id = ?", (id,))
+            return tags
 
     def recording_tags(self) -> dict[str, list[str]]:
         with self.connection() as conn:
@@ -408,14 +446,15 @@ class Store:
                 for row in conn.execute("SELECT id, data FROM recording_tags")
             }
 
-    def set_recording_tags(self, id: str, tags: list[str]) -> None:
+    def set_recording_tags(self, id: str, tags: list[str]) -> list[str]:
         with self.connection() as conn:
-            if tags:
-                conn.execute(
-                    "INSERT OR REPLACE INTO recording_tags VALUES (?, ?)", (id, json.dumps(tags))
-                )
-            else:
-                conn.execute("DELETE FROM recording_tags WHERE id = ?", (id,))
+            catalog = self._remember_tags(conn, tags)
+            tags = [catalog[tag.casefold()] for tag in tags]
+            # An empty selection overrides inherited calendar tags across restarts.
+            conn.execute(
+                "INSERT OR REPLACE INTO recording_tags VALUES (?, ?)", (id, json.dumps(tags))
+            )
+            return tags
 
     def tag_colors(self) -> Record:
         with self.connection() as conn:
@@ -434,9 +473,17 @@ class Store:
                 (id, event_key),
             )
 
-    def rename_recording_tag(self, old: str, new: str) -> int:
+    def rename_recording_tag(self, old: str, new: str) -> int | None:
         changed = 0
+        old_key, new_key = old.casefold(), new.casefold()
         with self.connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM tag_catalog WHERE key = ?", (old_key,)).fetchone():
+                return None
+            if old_key != new_key and conn.execute(
+                "SELECT 1 FROM tag_catalog WHERE key = ?", (new_key,)
+            ).fetchone():
+                raise ValueError("A tag with this name already exists.")
             for table in ("recording_tags", "event_tags"):
                 rows = conn.execute(f"SELECT id, data FROM {table}").fetchall()
                 for row in rows:
@@ -457,13 +504,16 @@ class Store:
                     )
                     if table == "recording_tags":
                         changed += 1
-            if changed and old.casefold() != new.casefold():
+            conn.execute(
+                "UPDATE tag_catalog SET key = ?, name = ? WHERE key = ?", (new_key, new, old_key)
+            )
+            if old_key != new_key:
                 conn.execute(
                     "INSERT OR IGNORE INTO tag_colors "
                     "SELECT ?, color FROM tag_colors WHERE tag = ?",
-                    (new.casefold(), old.casefold()),
+                    (new_key, old_key),
                 )
-                conn.execute("DELETE FROM tag_colors WHERE tag = ?", (old.casefold(),))
+                conn.execute("DELETE FROM tag_colors WHERE tag = ?", (old_key,))
         return changed
 
     def remove_transcript(self, job: Record, keep_recording: bool) -> None:
@@ -485,6 +535,7 @@ class Store:
             if not changed:
                 raise ValueError("The transcript changed. Refresh the library and try again.")
             conn.execute("DELETE FROM voice_examples WHERE job_id = ?", (job["id"],))
+            conn.execute("DELETE FROM excluded_voice_examples WHERE job_id = ?", (job["id"],))
             conn.execute("DELETE FROM recording_people WHERE job_id = ?", (job["id"],))
             conn.execute(
                 "DELETE FROM uploads WHERE json_extract(data, '$.job') = ? "
@@ -508,7 +559,7 @@ class Store:
 
     def record(self, table: str, key: str) -> Record:
         if table not in {
-            "accounts", "events", "destinations", "uploads", "meeting_files"
+            "accounts", "events", "destinations", "uploads", "meeting_files", "meeting_panels"
         } | _SUMMARY_TABLES:
             raise ValueError("Unknown collection")
         with self.connection() as conn:
@@ -518,7 +569,10 @@ class Store:
         return json.loads(row["data"])
 
     def put(self, table: str, data: Record) -> None:
-        if table not in {"accounts", "destinations", "uploads", "meeting_files", *_SUMMARY_TABLES}:
+        if table not in {
+            "accounts", "destinations", "uploads", "meeting_files", "meeting_panels",
+            *_SUMMARY_TABLES,
+        }:
             raise ValueError("Unknown collection")
         with self.connection() as conn:
             conn.execute(
@@ -575,6 +629,7 @@ class Store:
             conn.execute("DELETE FROM meeting_summaries WHERE id = ?", (job["id"],))
             conn.execute("DELETE FROM recording_tags WHERE id = ?", (job["id"],))
             conn.execute("DELETE FROM voice_examples WHERE job_id = ?", (job["id"],))
+            conn.execute("DELETE FROM excluded_voice_examples WHERE job_id = ?", (job["id"],))
             conn.execute("DELETE FROM recording_people WHERE job_id = ?", (job["id"],))
 
     def remove_summary_item(self, table: str, key: str) -> None:
@@ -590,6 +645,10 @@ class Store:
 
     def sync_calendars(self, account: str, calendars: list[Record]) -> None:
         with self.connection() as conn:
+            conn.execute(
+                "UPDATE accounts SET data = json_remove(data, '$.sync_error') WHERE id = ?",
+                (account,),
+            )
             previous = {
                 row["id"]: json.loads(row["data"])
                 for row in conn.execute(
@@ -614,6 +673,11 @@ class Store:
 
     def calendar_sync_error(self, account: str, reason: str, calendar: str | None = None) -> None:
         with self.connection() as conn:
+            if calendar is None:
+                conn.execute(
+                    "UPDATE accounts SET data = json_set(data, '$.sync_error', ?) WHERE id = ?",
+                    (reason, account),
+                )
             conn.execute(
                 "UPDATE calendars SET data = json_set(data, '$.sync_error', ?) "
                 "WHERE account = ? AND (? IS NULL OR id = ?)",
@@ -664,8 +728,8 @@ class Store:
             emails: dict[str, list[str]] = {}
             for row in conn.execute("SELECT email, person_id FROM person_emails ORDER BY email"):
                 emails.setdefault(row["person_id"], []).append(row["email"])
-            return [{**row, "emails": emails.get(row["id"], [])}
-                    for row in conn.execute("SELECT id, name FROM people ORDER BY name")]
+            return [{**row, "is_self": bool(row["is_self"]), "emails": emails.get(row["id"], [])}
+                    for row in conn.execute("SELECT id, name, is_self FROM people ORDER BY name")]
 
     def person_aliases(self) -> dict[str, str]:
         with self.connection() as conn:
@@ -688,33 +752,43 @@ class Store:
             id = self._person_id(conn, key)
             if email and conn.execute("SELECT 1 FROM people WHERE id = ?", (id,)).fetchone():
                 raise ValueError("Choose the existing person explicitly to link this email.")
-            conn.execute("INSERT OR IGNORE INTO people VALUES (?, ?)", (id, name))
+            conn.execute("INSERT OR IGNORE INTO people (id, name) VALUES (?, ?)", (id, name))
             if email:
                 self._link_person_email(conn, id, email)
             return dict(conn.execute("SELECT id, name FROM people WHERE id = ?", (id,)).fetchone())
 
     @staticmethod
-    def _link_person_email(conn: sqlite3.Connection, id: str, email: str) -> None:
+    def _link_person_email(
+        conn: sqlite3.Connection, id: str, email: str, previous: str | None = None,
+    ) -> None:
         owner = conn.execute(
             "SELECT p.id, p.name FROM person_emails e JOIN people p ON e.person_id = p.id "
             "WHERE email = ?",
             (email,),
         ).fetchone()
-        if owner and owner["id"] != id:
+        if previous is not None and (not owner or owner["id"] != previous):
+            raise ValueError("The email owner changed. Refresh People before transferring it.")
+        if owner and owner["id"] != id and previous is None:
             raise ValueError(
                 f"This email is already linked to {owner['name']}. "
                 "Remove it from that profile first."
             )
-        conn.execute("INSERT OR IGNORE INTO person_emails VALUES (?, ?)", (email, id))
+        conn.execute(
+            "INSERT INTO person_emails VALUES (?, ?) ON CONFLICT(email) "
+            "DO UPDATE SET person_id = excluded.person_id", (email, id),
+        )
 
-    def link_person_email(self, id: str, email: str) -> None:
+    def link_person_email(self, id: str, email: str, previous: str | None = None) -> None:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if not conn.execute("SELECT 1 FROM people WHERE id = ?", (id,)).fetchone():
                 raise ValueError("Choose a person from People.")
-            self._link_person_email(conn, id, email)
+            self._link_person_email(conn, id, email, previous)
 
-    def update_person(self, id: str, name: str, emails: list[str]) -> None:
+    def update_person(
+        self, id: str, name: str, emails: list[str], is_self: bool | None = None,
+        transfers: dict[str, str] | None = None,
+    ) -> None:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             old = conn.execute("SELECT name FROM people WHERE id = ?", (id,)).fetchone()
@@ -729,16 +803,20 @@ class Store:
             conn.executemany("INSERT OR IGNORE INTO person_names VALUES (?, ?)",
                              [(person_key(old["name"]), id), (key, id)])
             conn.execute("UPDATE people SET name = ? WHERE id = ?", (name, id))
+            if is_self is True:
+                conn.execute("UPDATE people SET is_self = 0 WHERE is_self = 1")
+            if is_self is not None:
+                conn.execute("UPDATE people SET is_self = ? WHERE id = ?", (is_self, id))
             conn.execute("DELETE FROM person_emails WHERE person_id = ?", (id,))
             for email in emails:
-                self._link_person_email(conn, id, email)
+                self._link_person_email(conn, id, email, (transfers or {}).get(email))
 
     def save_transcript_people(self, id: str, people: set[str], clips: list) -> None:
         with self.connection() as conn:
             conn.execute("DELETE FROM recording_people WHERE job_id = ?", (id,))
             conn.executemany("INSERT INTO recording_people VALUES (?, ?)",
                              [(id, person) for person in people])
-            self._save_voice_examples(conn, id, set(clips))
+            self._save_voice_examples(conn, id, clips)
 
     def recording_people(self) -> list[tuple[str, str]]:
         with self.connection() as conn:
@@ -753,42 +831,75 @@ class Store:
                 conn.execute("UPDATE meeting_summaries SET data = ? WHERE id = ?",
                              (json.dumps(summary, ensure_ascii=False), id))
 
-    def save_speaker_names(self, id: str, names: Record, overrides: Record, examples: list) -> None:
+    def save_speaker_names(self, id: str, names: Record, overrides: Record) -> None:
         with self.connection() as conn:
-            conn.executemany("INSERT OR IGNORE INTO people VALUES (?, ?)", [
+            conn.executemany("INSERT OR IGNORE INTO people (id, name) VALUES (?, ?)", [
                 (self._person_id(conn, person_key(name)), name)
                 for name in {*names.values(), *overrides.values()}
             ])
-            clips = {
-                (self._person_id(conn, person_key(name)), start, end)
-                for name, start, end in examples
-            }
-            self._save_voice_examples(conn, id, clips)
             self._patch(conn, id, dict(names=names, overrides=overrides, state="ready"))
 
     @staticmethod
-    def _save_voice_examples(conn: sqlite3.Connection, id: str, clips: set) -> None:
+    def _save_voice_examples(conn: sqlite3.Connection, id: str, clips: list) -> None:
+        current = {(person, start, end): quality for person, start, end, quality in clips}
         previous = {tuple(row) for row in conn.execute(
             "SELECT person_id, start, end FROM voice_examples WHERE job_id = ?", (id,)
         )}
         conn.executemany(
             "DELETE FROM voice_examples WHERE job_id = ? AND person_id = ? "
             "AND start = ? AND end = ?",
-            [(id, *clip) for clip in previous - clips],
+            [(id, *clip) for clip in previous - current.keys()],
         )
         conn.executemany(
-            "INSERT INTO voice_examples (job_id, person_id, start, end) VALUES (?, ?, ?, ?)",
-            [(id, *clip) for clip in clips - previous],
+            "INSERT INTO voice_examples (job_id, person_id, start, end, quality) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(job_id, person_id, start, end) DO UPDATE SET quality = excluded.quality",
+            [(id, *clip, quality) for clip, quality in current.items()],
         )
 
-    def voice_examples(self, *, exclude: str, limit: int) -> list[Record]:
+    def exclude_voice_example(self, id: str, person_id: str, start: float, end: float) -> None:
+        with self.connection() as conn:
+            clip = conn.execute(
+                "SELECT 1 FROM voice_examples WHERE job_id = ? AND person_id = ? "
+                "AND start = ? AND end = ?",
+                (id, person_id, start, end),
+            ).fetchone()
+            if not clip:
+                raise ValueError("This voice sample has changed. Open the profile again.")
+            conn.execute("INSERT OR IGNORE INTO excluded_voice_examples VALUES (?, ?, ?, ?)",
+                         (id, person_id, start, end))
+
+    def excluded_voice_examples(self, id: str) -> list[Record]:
+        with self.connection() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT person_id, start, end FROM excluded_voice_examples WHERE job_id = ?", (id,)
+            )]
+
+    def voice_examples(
+        self, *, exclude: str, limit: int, embedded_only: bool = False
+    ) -> list[Record]:
         with self.connection() as conn:
             rows = conn.execute("""
-                SELECT v.*, p.name FROM voice_examples v
-                JOIN people p ON p.id = v.person_id JOIN jobs j ON j.id = v.job_id
-                WHERE v.job_id != ? AND j.result IS NOT NULL
-                ORDER BY v.embedding IS NULL, j.started DESC, v.start LIMIT ?
-            """, (exclude, limit)).fetchall()
+                WITH samples AS (
+                  SELECT v.*, p.name, row_number() OVER (
+                    PARTITION BY v.person_id, v.job_id ORDER BY v.quality DESC, v.start
+                  ) AS sample_rank, j.started AS meeting_date
+                  FROM voice_examples v
+                  JOIN people p ON p.id = v.person_id JOIN jobs j ON j.id = v.job_id
+                  WHERE v.job_id != ? AND j.result IS NOT NULL
+                    AND (NOT ? OR v.embedding IS NOT NULL) AND NOT EXISTS (
+                    SELECT 1 FROM excluded_voice_examples e
+                    WHERE e.job_id = v.job_id AND e.person_id = v.person_id
+                      AND min(e.end, v.end) - max(e.start, v.start) >= (v.end - v.start) * 0.5
+                  )
+                ), balanced AS (
+                  SELECT *, row_number() OVER (
+                    PARTITION BY person_id ORDER BY sample_rank, quality DESC, meeting_date DESC
+                  ) AS person_rank FROM samples
+                )
+                SELECT * FROM balanced WHERE person_rank <= ?
+                ORDER BY person_id, person_rank
+            """, (exclude, embedded_only, limit)).fetchall()
         return [
             {**row, "embedding": json.loads(row["embedding"]) if row["embedding"] else None}
             for row in rows
@@ -797,8 +908,14 @@ class Store:
     def voice_example_times(self) -> list[Record]:
         with self.connection() as conn:
             return [dict(row) for row in conn.execute("""
-                SELECT v.job_id, v.person_id, v.start, v.end FROM voice_examples v
-                JOIN jobs j ON j.id = v.job_id WHERE j.result IS NOT NULL ORDER BY v.start
+                SELECT v.job_id, v.person_id, v.start, v.end, v.quality,
+                    v.embedding IS NOT NULL AS prepared, EXISTS (
+                  SELECT 1 FROM excluded_voice_examples e
+                  WHERE e.job_id = v.job_id AND e.person_id = v.person_id
+                    AND min(e.end, v.end) - max(e.start, v.start) >= (v.end - v.start) * 0.5
+                ) AS excluded FROM voice_examples v
+                JOIN jobs j ON j.id = v.job_id WHERE j.result IS NOT NULL
+                ORDER BY excluded, v.quality DESC, v.start
             """)]
 
     def cache_voice_example(self, reference: Record, embedding: list[float]) -> None:

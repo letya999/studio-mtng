@@ -6,6 +6,8 @@
   import { pcmFrame, pcmRate, streamPcm } from '../../shared/streamPcm'
   import { playAudioTest } from '../../shared/audioOutput'
   import Button from '../../shared/ui/Button.svelte'
+  import FloatingWidgetButton from '../../shared/ui/FloatingWidgetButton.svelte'
+  import { widgetGesture } from '../../shared/widgetGesture'
 
   let { api, words, autostart = false }: { api: Desktop; words: Words; autostart?: boolean } = $props()
   let confirmed = $state('')
@@ -17,8 +19,7 @@
   let size = $state<DictationSize>('button')
   let hiding = $state(false)
   let dragging = $state(false)
-  let dragOrigin: { id: number; x: number; y: number } | undefined
-  let dragged = false
+  const drag = widgetGesture((phase) => api.dictation('drag', phase), (active) => { dragging = active })
   const targetStatus = $derived(target === 'ready' ? words.dictationFieldReady
     : target === 'noField' ? words.dictationNoField : target === 'paused' ? words.dictationPaused
       : target === 'blocked' ? words.dictationBlocked : '')
@@ -237,34 +238,8 @@
     else stop()
   }
 
-  function endDrag(event?: PointerEvent) {
-    if (!dragOrigin || (event && event.pointerId !== dragOrigin.id)) return
-    dragOrigin = undefined
-    dragging = false
-    void api.dictation('drag', 'stop').catch(() => {})
-  }
-
-  const dragHandlers = {
-    onpointerdown(event: PointerEvent) {
-      if (event.button !== 0 || !event.isPrimary || dragOrigin) return
-      const handle = event.currentTarget as HTMLElement
-      handle.setPointerCapture(event.pointerId)
-      dragOrigin = { id: event.pointerId, x: event.screenX, y: event.screenY }
-      dragged = false
-      void api.dictation('drag', 'start').catch(() => endDrag())
-    },
-    onpointermove(event: PointerEvent) {
-      if (!dragOrigin || event.pointerId !== dragOrigin.id || dragging) return
-      if (Math.hypot(event.screenX - dragOrigin.x, event.screenY - dragOrigin.y) < 4) return
-      dragging = dragged = true
-    },
-    onpointerup: endDrag,
-    onpointercancel: endDrag,
-    onlostpointercapture: endDrag,
-  }
-
   async function resize(next: DictationSize) {
-    endDrag()
+    drag.end()
     if (editing) await edit(false)
     try {
       await api.dictation('resize', next)
@@ -334,7 +309,7 @@
     const timer = setInterval(() => void probe(), 850)
     return () => {
       destroyed = true
-      endDrag()
+      drag.end()
       if (capture.kind !== 'idle') capture.controller.abort()
       clearTimeout(finishTimer)
       clearInterval(timer)
@@ -347,23 +322,21 @@
   <button class="microphone" class:active class:problem={Boolean(problem)}
     type="button" aria-label={ending ? words.cancel : active ? words.stopRecording : words.dictation}
     aria-pressed={active} title={problem || hint || words.dictation}
-    disabled={hiding} {...(size === 'button' ? dragHandlers : {})}
-    onclick={(event) => { if (size !== 'button' || !event.detail || !dragged) toggle() }}>
+    disabled={hiding} {...(size === 'button' ? drag.handlers : {})}
+    onclick={(event) => { if (size !== 'button' || !event.detail || !drag.wasDragged()) toggle() }}>
     {#if active}<Square />{:else}<Mic />{/if}
   </button>
 {/snippet}
 
 <main class="widget" data-size={size} class:dragging class:compact={size === 'button'} class:expanded={size === 'large'}>
   {#if size === 'button'}
-    <div class="row compact-tools">
-      <div class="grip" title={words.dictationDrag} {...dragHandlers}><GripHorizontal size={14} /></div>
-      <Button tone="icon" label={words.dictationExpand} onclick={() => void resize('medium')}><ChevronUp /></Button>
-      <Button tone="icon" label={words.close} onclick={close}><X /></Button>
-    </div>
-    {@render microphone()}
+    <FloatingWidgetButton {dragging} drag={drag.handlers} dragLabel={words.dictationDrag}
+      expandLabel={words.dictationExpand} closeLabel={words.close} expand={() => void resize('medium')} {close}>
+      {@render microphone()}
+    </FloatingWidgetButton>
   {:else}
     <header class="row spread">
-      <div class="row grip" title={words.dictationDrag} {...dragHandlers}><GripHorizontal /><strong>{words.dictation}</strong></div>
+      <div class="row grip" title={words.dictationDrag} {...drag.handlers}><GripHorizontal /><strong>{words.dictation}</strong></div>
       <div class="row controls">
         {#if language}
           <Button tone="icon" label={words.dictationSpeechLanguage} onclick={() => {
@@ -432,13 +405,9 @@
   .expanded .hint { white-space: normal; }
   textarea { min-height: 0; resize: none; padding: 6px; font: inherit; color: inherit; }
   meter { width: 86px; }
-  .compact { position: relative; padding: 0 0 4px; border: 0; background: transparent; place-items: end center; grid-template-rows: 1fr; }
+  .compact { position: relative; padding: 0; border: 0; background: transparent; grid-template-rows: 1fr; }
   .compact .microphone { width: 44px; height: 44px; border-radius: 50%; border-color: var(--line-strong); background: var(--surface); touch-action: none; }
   .compact .microphone:hover { background: var(--hover); }
   .compact .microphone.active { border-color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, var(--surface)); }
-  .compact-tools { position: absolute; top: 1px; left: 6px; right: 6px; height: 25px; gap: 1px; padding: 0 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; visibility: hidden; }
-  .compact:hover .compact-tools, .compact:has(:focus-visible) .compact-tools, .compact.dragging .compact-tools { visibility: visible; }
-  .compact-tools .grip { display: grid; place-items: center; }
-  .compact-tools :global(button) { width: 23px; min-width: 23px; height: 23px; min-height: 23px; }
   .screen-reader { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

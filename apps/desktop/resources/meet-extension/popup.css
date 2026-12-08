@@ -1,0 +1,57 @@
+:root {
+  color-scheme: light dark;
+  --surface: #fff;
+  --section: #f3f6fa;
+  --line: #d3deeb;
+  --ink: #15263b;
+  --muted: #485e75;
+  --accent: #18395f;
+  --on-accent: #fff;
+  --focus: #1969bf;
+  --success: #167547;
+  --danger: #a52d38;
+  font: 14px/1.4 system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #171f2b;
+    --section: #202c3b;
+    --line: #34475d;
+    --ink: #edf4ff;
+    --muted: #adc0d5;
+    --accent: #b9d5f8;
+    --on-accent: #15283f;
+    --focus: #91beff;
+    --success: #77d5a3;
+    --danger: #ffadb5;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { width: 354px; max-width: 100%; margin: 0; background: var(--surface); color: var(--ink); }
+header { display: flex; align-items: center; gap: 9px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+header img { flex: none; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 16px; font-weight: 700; }
+h2 { font-size: 17px; font-weight: 680; }
+main { display: grid; padding: 14px 16px 16px; gap: 12px; }
+.connection { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.connection[data-connected='true'] { color: var(--success); }
+section, form { display: grid; gap: 8px; min-width: 0; }
+section { padding: 13px; background: var(--section); border: 1px solid var(--line); border-radius: 12px; }
+section p, form p { color: var(--muted); }
+button, input { min-height: 36px; border-radius: 7px; font: inherit; }
+button { border: 1px solid transparent; cursor: pointer; font-weight: 650; padding: 6px 10px; }
+.quiet { background: transparent; color: var(--muted); border-color: var(--line); margin-inline-start: auto; }
+.quiet:hover { color: var(--ink); background: var(--section); }
+.primary { background: var(--accent); color: var(--on-accent); width: 100%; margin-top: 4px; min-height: 40px; }
+.primary:hover { filter: brightness(1.08); }
+button:disabled { cursor: default; opacity: .65; }
+input { background: var(--surface); color: var(--ink); border: 1px solid var(--line); width: 100%; padding: 6px 9px; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#setup-help { font-size: 13px; }
+#folder { color: var(--muted); overflow-wrap: anywhere; }
+#problem { color: var(--danger); }

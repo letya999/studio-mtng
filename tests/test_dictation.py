@@ -6,7 +6,13 @@ import numpy as np
 import pytest
 
 from local_whisper_studio.desktop import dictation_models, dictation_stream
-from local_whisper_studio.desktop.dictation_input import DictationInput, FocusedField, WindowsInput
+from local_whisper_studio.desktop.dictation_input import (
+    DictationGlossary,
+    DictationInput,
+    FocusedField,
+    WindowsInput,
+    dictation_terms,
+)
 from local_whisper_studio.desktop.dictation_models import (
     MANIFEST,
     DictationModel,
@@ -267,6 +273,74 @@ def test_notepad_native_edit_requires_an_enabled_writable_field(monkeypatch):
     assert backend.focused_field() is None
 
 
+def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    control = SimpleNamespace(
+        ControlType=1, ClassName="TermControl", HasKeyboardFocus=True, IsEnabled=True,
+        IsPassword=False, GetRuntimeId=lambda: [42, 12, 4, 2],
+    )
+    read_only = SimpleNamespace(GetAttributeValue=lambda _: False)
+    def pattern_value(pattern):
+        return SimpleNamespace(DocumentRange=read_only) if pattern == 2 else None
+
+    control.GetPattern = pattern_value
+    ui = SimpleNamespace(
+        GetFocusedControl=lambda: control,
+        ControlType=SimpleNamespace(TextControl=1, EditControl=2, DocumentControl=3),
+        PatternId=SimpleNamespace(ValuePattern=1, TextPattern=2),
+        TextAttributeId=SimpleNamespace(IsReadOnlyAttribute=1),
+    )
+    monkeypatch.setitem(sys.modules, "uiautomation", ui)
+    monkeypatch.setitem(sys.modules, "comtypes", SimpleNamespace(COMError=OSError))
+    backend = WindowsInput.__new__(WindowsInput)
+    monkeypatch.setattr(backend, "native_focus", lambda: (20, 40))
+    monkeypatch.setattr(backend, "window_class", lambda _: "CASCADIA_HOSTING_WINDOW_CLASS")
+    monkeypatch.setattr(backend, "window_app", lambda _: "WindowsTerminal.exe")
+    target = backend.focused_field()
+    assert target == FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
+    control.GetRuntimeId = lambda: [42, 12, 5, 2]
+    assert backend.focused_field() != target
+    control.ClassName = "TextBlock"
+    assert backend.focused_field() is None
+    control.ClassName = "TermControl"
+    monkeypatch.setattr(backend, "window_app", lambda _: "notepad.exe")
+    assert backend.focused_field() is None
+    control.ClassName = "xterm-helper-textarea"
+    control.ControlType = ui.ControlType.EditControl
+    monkeypatch.setattr(backend, "window_app", lambda _: "Code.exe")
+    assert backend.focused_field().terminal
+    control.ClassName = "monaco-editor"
+    assert not backend.focused_field().terminal
+
+
+def test_terminal_pastes_one_line_without_delivering_to_another_pane():
+    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
+    other = FocusedField(20, 40, (42, 12, 5, 2), terminal=True)
+    pasted = []
+
+    class Terminal:
+        active = original
+
+        def focused_field(self):
+            return self.active
+
+        def paste(self, text, target, cancelled, method):
+            if self.active != target or cancelled():
+                return "paused"
+            pasted.append((method, text))
+            return "ready"
+
+    backend = Terminal()
+    turn = DictationInput(backend)
+    assert turn.deliver("Тест\r\nnext\x1b") == "ready"
+    assert pasted == [("ctrl-v", "Тест  next ")]
+    backend.active = other
+    assert turn.deliver("Тест\r\nnext\x1b again") == "paused"
+    assert len(pasted) == 1
+
+
 def test_notepad_rich_edit_inserts_directly_and_never_retries_an_uncertain_write(monkeypatch):
     field = FocusedField(20, 40, (12, 100))
     writes = []
@@ -406,3 +480,12 @@ def test_paste_restores_all_formats_only_if_user_did_not_copy_again(monkeypatch,
 
     assert board.paste("spoken", deliver) == "ready"
     assert current == ({13: b"new clipboard"} if user_copies else original)
+def test_dictionary_holds_a_partially_recognized_term_before_insertion():
+    rules = dictation_terms("ю ай = UI\nстудия митинг = Studio Meeting\nартьом = Артём")
+    glossary = DictationGlossary(rules)
+    assert glossary.split("Проверим студия ми", False, 0) == ("Проверим ", "студия ми")
+    assert glossary.split("Проверим студия митинг", False, 0) == ("Проверим ", "Studio Meeting")
+    assert glossary.split("Проверим студия митинг сегодня", False, 0) == (
+        "Проверим Studio Meeting", " сегодня",
+    )
+    assert glossary.split("Ю ай от артьом", True, 0) == ("UI от Артём", "")

@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from local_whisper_studio.models import Segment, Transcript
+from local_whisper_studio.models import Segment, Transcript, Word
 from local_whisper_studio.storage import (
     render_markdown,
     render_txt,
@@ -26,6 +26,17 @@ def test_transcript_roundtrip():
     restored = transcript_from_dict(payload)
     assert restored.segments[0].text == "Привет"
     assert restored.segments[0].speaker == "SPEAKER_01"
+
+
+def test_legacy_onnx_word_timestamps_are_shifted_once():
+    old = Transcript("/tmp/audio.wav", "ru", 38, "gigaam", [
+        Segment(35, 38, "Привет", words=[Word(0.25, 0.8, "Привет")]),
+    ], {"engine": "onnx-asr"})
+    saved = transcript_to_dict(old)
+    restored = transcript_from_dict(saved)
+    assert restored.segments[0].words == [Word(35.25, 35.8, "Привет")]
+    assert saved["segments"][0]["words"][0]["start"] == 0.25
+    assert transcript_from_dict(transcript_to_dict(restored)) == restored
 
 
 def test_render_outputs():

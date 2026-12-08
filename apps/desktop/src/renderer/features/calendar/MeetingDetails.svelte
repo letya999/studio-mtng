@@ -1,24 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ArrowUpRight, Captions, Circle, FileText, FolderOpen, Link2, PanelRight, Pencil, SquareArrowOutUpRight, Video, X } from '@lucide/svelte'
+  import { ArrowUpRight, Captions, Circle, FileText, FolderOpen, Link2, PanelRight, SquareArrowOutUpRight, Video, X } from '@lucide/svelte'
   import type { Desktop, Job, Locale, Meeting, MeetingFile, MeetingSummary, SuggestedMeetingFile, TagColor } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { meetingTime, shortDate } from '../../shared/dates'
   import ActionMenu from '../../shared/ui/ActionMenu.svelte'
   import Button from '../../shared/ui/Button.svelte'
   import MeetingAbout from '../../entities/meeting/MeetingAbout.svelte'
-  import TagChip from '../../entities/recording/TagChip.svelte'
+  import RecordingTags from '../../entities/recording/RecordingTags.svelte'
   import MeetingMaterials from './MeetingMaterials.svelte'
   import { eventLabel, joinLabel, webLink } from '../../entities/meeting/meetingLinks'
 
   let { meeting, calendar, account, zone, locale, words, api, folder, alternate, switchView, close,
-    importRecording, recordMeeting, tags, saveTags, tagColors = {}, recordings = [], summaries = {},
+    importRecording, recordMeeting, tags, saveTags, tagColors = {}, allTags = [], renameTag, setTagColor,
+    recordings = [], summaries = {},
     openRecording, transcribe, summarize }: {
     meeting: Meeting; calendar: string; account?: string; zone: string; locale: Locale; words: Words
     api?: Pick<Desktop, 'call' | 'choose' | 'openLink' | 'openMeetingFile'>
     folder?: string; alternate: 'dialog' | 'side'; switchView: () => void; close: () => void
     importRecording: (path: string) => Promise<void>; recordMeeting?: (meeting: Meeting) => Promise<void>
     tags: string[]; saveTags: (tags: string[]) => Promise<void>; tagColors?: Record<string, TagColor>; recordings?: Job[]
+    allTags?: string[]; renameTag?: (old: string, next: string) => Promise<void>
+    setTagColor?: (tag: string, color: TagColor) => Promise<void>
     summaries?: Record<string, MeetingSummary>
     openRecording?: (job: Job, destination: 'library' | 'recording' | 'transcript' | 'summary') => void
     transcribe?: (job: Job) => void; summarize?: (job: Job) => void
@@ -31,8 +34,7 @@
   let busy = $state(false)
   let error = $state('')
   let notice = $state('')
-  let editing = $state<'tags' | 'link'>()
-  let tagText = $state('')
+  let editing = $state<'link'>()
   let link = $state('')
   const folderToScan = $derived(sourceFolder || folder)
   const conference = $derived(webLink(meeting.meeting_url))
@@ -95,7 +97,7 @@
         {#if alternate === 'side'}<PanelRight />{words.meetingInPanel}
         {:else}<SquareArrowOutUpRight />{words.meetingInDialog}{/if}
       </Button>
-      {#if api}
+      {#if api && (event && event.href !== conference?.href || conference || attached)}
         <ActionMenu id={'event-menu-' + id} label={words.meetingActions} log="calendar.meeting-actions">
           {#if event && eventAction && event.href !== conference?.href}
             <button type="button" role="menuitem" tabindex="-1" onclick={() => open(event)}>
@@ -108,10 +110,6 @@
               notice = words.meetingLinkCopied
             })}><Link2 />{words.copyMeetingLink}</button>
           {/if}
-          <button type="button" role="menuitem" tabindex="-1"
-            onclick={() => { tagText = tags.join(', '); editing = 'tags' }}>
-            <Pencil />{words.editMeetingTags}
-          </button>
           {#if attached}
             <button type="button" role="menuitem" tabindex="-1" disabled={busy}
               onclick={() => void perform(() => attach({}))}><X />{words.removeTranscriptAttachment}</button>
@@ -134,21 +132,11 @@
       {/if}
     </div>
   {/if}
-  {#if tags.length}
-    <div class="row wrap tags">{#each tags as tag}<TagChip {tag} color={tagColors[tag]} />{/each}</div>
-  {/if}
-  {#if editing === 'tags'}
-    <form class="edit-form" onsubmit={(event) => {
-      event.preventDefault()
-      void perform(async () => {
-        await saveTags(tagText.split(',').map((tag) => tag.trim()).filter(Boolean))
-        editing = undefined
-      })
-    }}>
-      <label class="field">{words.meetingTags}<input bind:value={tagText} placeholder={words.meetingTagsHint} /></label>
-      <Button type="submit" disabled={busy}>{words.save}</Button>
-      <Button onclick={() => { editing = undefined }}>{words.cancel}</Button>
-    </form>
+  {#if tags.length || api}
+    <div class="tags">
+      <RecordingTags {tags} {allTags} colors={tagColors} {words} label={words.editMeetingTags}
+        saveTags={api ? saveTags : undefined} {renameTag} setColor={setTagColor} />
+    </div>
   {/if}
 
   <div class="details-grid" class:with-about={showAbout}>

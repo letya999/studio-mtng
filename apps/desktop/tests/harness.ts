@@ -1,7 +1,7 @@
 import { createRawSnippet, mount, type Component } from 'svelte'
 import { FileText } from '@lucide/svelte'
 import { messages } from '../src/shared/i18n'
-import { api, calls, dictationAudio, dictationModel, finished, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
+import { agendaMarkdown, api, calls, detectedCall, driveFolder, dictationAudio, dictationModel, finished, finishRecognition, finishSummary, emitStudioEvent, fixtureLive, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
 import '../src/renderer/theme.css'
 
 const modules = import.meta.glob<{ default: Component<Record<string, unknown>> }>('../src/renderer/**/*.svelte')
@@ -14,6 +14,8 @@ const emit = (name: string) => (value?: unknown) => { calls.push({ name, fields:
 const noOp = () => {}
 const act = async (fn: () => Promise<unknown>) => { await fn() }
 const content = (html: string) => createRawSnippet(() => ({ render: () => html }))
+const profile = { id: 'maria', name: 'Мария Волкова', emails: ['maria@example.test', 'maria@work.test'],
+  recordings: [{ id: job.id, title: job.title, started: job.started, examples: [{ start: 12, end: 26 }] }] }
 const props: Record<string, Record<string, unknown>> = {
   Button: { children: content('<span>Run</span>'), onclick: emit('clicked') },
   StoryButton: { label: 'Unavailable', tone: 'plain', disabled: true },
@@ -24,11 +26,23 @@ const props: Record<string, Record<string, unknown>> = {
     text: markdown + '\n\n[Open](https://docs.example.test/page) [Invalid](javascript:alert%281%29)\n\n<script>window.unsafe=1</script>\n\n![Remote](https://docs.example.test/beacon)',
   },
   MarkdownEditor: { text: '## Existing markup' },
+  RichMarkdownEditor: { text: agendaMarkdown, label: messages.editAgenda, changed: emit('richEdit') },
+  FloatingWidgetButton: { children: content('<button type="button">Floating action</button>'),
+    expand: emit('floatingExpand'), close: emit('floatingClose'), drag: {},
+    dragLabel: 'Move floating widget', expandLabel: 'Expand floating widget', closeLabel: 'Close floating widget' },
+  AgendaDocument: { initial: agendaMarkdown, save: async (value: string) => emit('agendaSave')(value),
+    download: async () => emit('agendaDownload')(), collapse: emit('agendaCollapse') },
+  LiveTranscript: { live: fixtureLive, elapsed: 65, collapse: emit('liveCollapse') },
   AudioPlayer: { src: '/missing.wav', onError: emit('audio-error') },
   AudioPreview: { id: pendingJob.id, track: 2 },
   CalendarGrid: {
     events: [meeting], jobs: [], view: 'timeGridWeek', date: new Date(meeting.start), timeZone: 'UTC',
     changed: noOp, select: emit('select'),
+  },
+  CalendarSyncStatus: {
+    accounts: [{ id: '1', name: 'Work', email: 'work@example.test', full_drive: false, sync_error: 'permission' }],
+    calendars: [{ ...snapshot.calendars[0], sync_error: 'permission', last_synced_at: meeting.start }],
+    retry: emit('retrySync'), signIn: emit('signIn'), cancelSignIn: noOp,
   },
   WorkspaceActions: { importFile: emit('file'), openDictation: emit('dictation'), sync: emit('syncCalendars') },
   CalendarOverlapList: {
@@ -53,19 +67,35 @@ const props: Record<string, Record<string, unknown>> = {
     switchView: emit('switch'), close: noOp, importRecording: noOp, saveTags: async () => {},
     recordings: [job], openRecording: emit('openRecording'),
   },
-  RecordingActions: { job, api, words: messages, act, showMeeting: emit('meeting'),
-    summarize: emit('summarize'), remove: emit('remove'), transcribe: emit('transcribe'), rename: emit('rename') },
+  RecordingActions: { job, linked: meeting, api, words: messages, act, showMeeting: emit('meeting'),
+    exportFiles: emit('exportFiles'), remove: emit('remove'), transcribe: emit('transcribe'),
+    rename: emit('rename'), editAssociation: emit('editAssociation') },
   RecordingMeta: { job, snapshot, showMeeting: emit('meeting'), reveal: emit('reveal'), saveTags: async () => {}, renameTag: async () => {} },
   RecordingRow: { item: job, section: 'library', linked: meeting, active: true, act, select: emit('selected'),
-    tags: ['Release'], showMeeting: noOp, summarize: emit('summarize'), remove: noOp, transcribe: noOp, rename: emit('rename') },
+    tags: ['Release'], showMeeting: noOp, exportFiles: emit('exportFiles'), remove: noOp, transcribe: noOp, rename: emit('rename') },
   InboxDetails: { selected: { ...pendingJob, diarization_state: 'running', diarization_progress: 0.42 }, snapshot, act, showMeeting: noOp, transcribe: emit('transcribe'), remove: noOp, rename: emit('rename') },
   RecordingCard: {
     job: pendingJob, candidates: [meeting], models: snapshot.models, defaultModel: snapshot.default_model,
     accounts: snapshot.accounts, accept: emit('accept'), match: noOp, close: noOp,
   },
+  CallStatus: { calls: [detectedCall, { ...detectedCall, id: 'unlinked', client: 'Zoom',
+    meetings: [], without_event: true }], zone: 'UTC',
+    start: (call: string, event: string) => emit('startCall')({ call, event }) },
+  MeetingTimeline: { entries: [{ id: 'mark', offset: 61, kind: 'mark', text: '' }], seek: emit('seekMark') },
+  MeetingPanel: {
+    title: meeting.title, source: messages.captureMicrophone,
+    panel: { id: job.id, series: 'series', entries: [], agenda: [{ title: 'Updates', minutes: 5 },
+      { title: 'Blockers', minutes: 3 }], agenda_index: 0, agenda_started: 0 }, elapsed: 61,
+    live: fixtureLive,
+    save: async (action: string, fields: unknown) => emit('savePanel')({ action, fields }),
+  },
+  CalendarDriveSettings: { destinations: [driveFolder],
+    accounts: [{ id: driveFolder.account, email: 'other@example.test', name: 'QA', full_drive: false }],
+    save: (folder: string, kinds: string[]) => emit('calendarDrive')({ folder, kinds }) },
   SummaryCard: { summary: finished, load: async () => markdown, open: emit('open') },
   SummaryDialog: { job, close: noOp, started: emit('started'), configure: noOp },
   TagChip: { tag: 'Release', color: 'sage' },
+  TagPicker: { options: ['Offline', 'Release'], value: ['Offline'], label: messages.filterByTags, change: emit('filterTags') },
   RecordingTags: { tags: ['Release'], allTags: ['Release'], setColor: emit('tagColor'), saveTags: emit('saveTags') },
   RecordingTabs: { id: 'story', active: 'details', select: emit('tab') },
   FileLocationRow: { label: 'Recording · raw.webm', detail: '/demo/raw.webm', kind: 'video', open: emit('fileFolder') },
@@ -87,8 +117,13 @@ const props: Record<string, Record<string, unknown>> = {
   },
   TranscriptPane: {
     segments: [...transcript.segments, { ...transcript.segments[0],
-      text: 'Check the schedule. '.repeat(50) + 'Unique ending.', start: 30, end: 42, speaker: 'Speaker 2', speaker_id: 'SPEAKER_01' }],
-    speakers: [], people: [], speakerName: (line: { speaker: string }) => line.speaker,
+      text: 'Check the schedule. '.repeat(50) + 'Unique ending.', start: 30, end: 42, speaker: 'SPEAKER_01', speaker_id: 'SPEAKER_01' },
+      { ...transcript.segments[0], text: 'Unassigned words', start: 42, end: 43, speaker: 'UNKNOWN' },
+      { ...transcript.segments[0], text: '', start: 43, end: 43.2, speaker: 'SPEAKER_02' }],
+    speakers: [], people: [], speakerName: (line: { speaker: string }) => line.speaker === 'SPEAKER_01'
+      ? 'Speaker 2' : line.speaker === 'UNKNOWN' ? messages.unknown : line.speaker,
+    profiles: { SPEAKER_01: { id: 'maria', name: 'Maria', reference: { job_id: job.id, start: 4, end: 8 } } },
+    assignGroup: async (_: unknown, choice: unknown) => emit('assignReview')(choice),
     canPlay: true, editable: true, play: (_: unknown, index: number) => emit('segmentIndex')(index), download: emit('download'),
   },
   TranscriptView: {
@@ -101,6 +136,10 @@ const props: Record<string, Record<string, unknown>> = {
   ModelCatalog: { snapshot, act, refresh: async () => {} },
   DictationWidget: { autostart: true },
   PeopleView: { openRecording: emit('openRecording') },
+  PersonAvatar: { name: profile.name },
+  PersonCard: { person: profile, email: profile.emails[1], open: emit('openProfile') },
+  PeopleProfile: { person: profile, back: emit('back'), edit: emit('editPerson'),
+    openRecording: emit('openRecording'), exclude: emit('excludeVoiceExample'), report: noOp },
   Diagnostics: {},
   PromptEditor: { prompt: options.prompts[0], changed: emit('changed') },
   PromptWorkspace: {},
@@ -121,6 +160,7 @@ const harness = {
   snapshot,
   transcript,
   mediaSelection,
+  finishRecognition, finishSummary, emitStudioEvent,
   files: Object.keys(modules).map(componentName).sort(),
   disconnectMic: noOp,
   audioDevices() {

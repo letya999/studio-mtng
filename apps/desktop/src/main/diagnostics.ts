@@ -49,6 +49,7 @@ export class Diagnostics {
 
 export function safeError(message: string) {
   return message.replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\b[^\s<>"']+@[^\s<>"']+\.[^\s<>"']+/g, '[email]')
     .replace(/(?:[a-z]:[\\/]|\\\\)[^\r\n"']+/gi, '[path]')
     .replace(/(^|\s)\/(?:[^\s"']+\/)[^\s"']*/g, '$1[path]')
     .trim().slice(0, 400)

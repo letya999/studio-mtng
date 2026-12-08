@@ -40,12 +40,13 @@ def transcribe_audio(
 
     segments: list[Segment] = []
     for raw in model.recognize(str(audio_path)):
+        start = float(raw.start)
         words = [
-            Word(start=float(ts), end=float(ts), word=token)
+            Word(start=start + float(ts), end=start + float(ts), word=token)
             for token, ts in zip(raw.tokens, raw.timestamps, strict=False)
         ]
         segments.append(
-            Segment(start=float(raw.start), end=float(raw.end), text=raw.text.strip(), words=words)
+            Segment(start=start, end=float(raw.end), text=raw.text.strip(), words=words)
         )
         if audio_progress:
             audio_progress(float(raw.end))
@@ -68,6 +69,7 @@ def transcribe_audio(
         segments=segments,
         metadata={
             "engine": "onnx-asr",
+            "word_timestamps": "recording",
             "quantization": quantization,
         },
     )

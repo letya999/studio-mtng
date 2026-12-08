@@ -1,11 +1,150 @@
 import { expect, test } from '@playwright/test'
 import { messages as words } from '../src/shared/i18n'
-import { finished, job, meeting, pendingJob } from './desktopFixture'
+import { detectedCall, driveFolder, finished, job, meeting, pendingJob } from './desktopFixture'
 import type {} from './harness'
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/tests/harness.html')
   await page.evaluate(() => window.testHarness.render('App'))
+})
+
+test('Advanced settings display Chrome connection status and copy the full setup', async ({ page }) => {
+  await page.evaluate(() => {
+    window.testHarness.snapshot.extension_path = 'C:\\Studio\\resources\\meet-extension'
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  })
+  await page.getByRole('navigation', { name: words.workspace }).getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.advancedSettings, exact: true }).click()
+  await expect(page.getByRole('status').filter({ hasText: words.chromeWaiting })).toBeVisible()
+  await expect(page.getByText('C:\\Studio\\resources\\meet-extension', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.copyKey, exact: true }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'extension')?.fields))
+    .toEqual({ action: 'setup' })
+  await page.evaluate(() => {
+    window.testHarness.snapshot.chrome_connected = true
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  })
+  await expect(page.getByRole('status').filter({ hasText: words.chromeConnected })).toBeVisible()
+})
+
+test('a new calendar match updates the open call dialog and dismiss stays dismissed', async ({ page }) => {
+  await page.evaluate((call) => {
+    window.testHarness.snapshot.calls = [{ ...call, meetings: [], without_event: true }]
+    window.testHarness.emitStudioEvent({ event: 'detected', data: { id: call.id, state: 'active' } })
+  }, detectedCall)
+  const prompt = page.getByRole('dialog', { name: words.callRecordTitle })
+  await expect(prompt.getByText(words.callNoMeeting)).toBeVisible()
+  await page.evaluate((call) => {
+    window.testHarness.snapshot.calls = [{ ...call, exact_match: true, meetings: [call.meetings[0]] }]
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, detectedCall)
+  await expect(prompt.getByRole('combobox', { name: words.callPickMeeting })).toHaveValue(meeting.id)
+  await prompt.getByRole('button', { name: words.cancel, exact: true }).click()
+  await page.evaluate(() => window.testHarness.emitStudioEvent({ event: 'sync', data: {} }))
+  await expect(prompt).toBeHidden()
+  expect(await page.evaluate(() => window.testHarness.calls.some(({ name }) => name === 'recordDetected'))).toBe(false)
+  await page.evaluate(() => window.testHarness.emitStudioEvent({
+    event: 'browserCallRequested', data: { id: 'call-one' },
+  }))
+  await expect(prompt).toBeVisible()
+  await expect(prompt.getByRole('combobox', { name: words.callPickMeeting })).toHaveValue(meeting.id)
+})
+
+test('choose a detected calendar event, see active audio, and send its materials to the chosen account', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(({ call, folder }) => {
+    const { snapshot } = window.testHarness
+    snapshot.calls = [call]
+    snapshot.destinations.push(folder)
+    snapshot.accounts.push({ id: folder.account, email: 'other@example.test', name: 'QA', full_drive: false })
+    const event = snapshot.events[0]
+    snapshot.settings.calendar_drive = { [event.account + '/' + event.calendar]: {
+      folder: folder.id, destinations: { transcript: folder.id },
+    } }
+    return window.testHarness.render('App')
+  }, { call: detectedCall, folder: driveFolder })
+  const prompt = page.getByRole('dialog', { name: words.callRecordTitle })
+  await prompt.getByRole('combobox', { name: words.callPickMeeting }).selectOption(meeting.id)
+  await prompt.getByRole('button', { name: words.startRecording, exact: true }).click()
+  await expect(prompt).toBeHidden()
+  await expect(page.getByText('Fixture draft text')).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(({ name }) => name === 'widget.open'))).toBe(true)
+  await page.evaluate(() => window.testHarness.render('MeetingWidget'))
+  const widget = page.getByRole('region', { name: words.meetingPanel, exact: true })
+  await expect(widget).toContainText(meeting.title)
+  await expect(page.getByText('Fixture draft text')).toBeVisible()
+  await expect(widget.getByRole('link', { name: 'Release link' })).toBeVisible()
+  await widget.getByRole('button', { name: 'Markdown', exact: true }).click()
+  await widget.getByRole('textbox', { name: words.editAgenda }).fill('## Launch agenda\n\n- [ ] Check audio before export')
+  await widget.getByRole('button', { name: words.agendaRich }).click()
+  await widget.getByRole('checkbox', { name: 'Check audio before export' }).click()
+  await widget.getByRole('button', { name: words.downloadAgenda }).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'widget.file')?.fields?.markdown))
+    .toContain('- [x] Check audio before export')
+  await widget.getByRole('button', { name: words.meetingNotes, exact: true }).click()
+  await widget.getByRole('button', { name: words.markMoment }).click()
+  await widget.getByRole('button', { name: words.meetingNotes, exact: true }).last().click()
+  await page.getByLabel(words.meetingNote).fill('Check the audio at this point')
+  await page.getByRole('button', { name: words.saveNote }).click()
+  await expect(widget.getByText('Check the audio at this point', { exact: true })).toBeVisible()
+  await widget.getByRole('button', { name: words.stopRecording, exact: true }).click()
+  await expect(widget.getByRole('status').filter({ hasText: words.meetingRecordingEnded })).toBeVisible()
+  await expect(widget.getByRole('button', { name: words.downloadAgenda })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'recordStop')?.fields))
+    .toEqual({ id: job.id })
+  await widget.getByRole('button', { name: words.close, exact: true }).click()
+  await expect(widget).toBeHidden()
+  await page.getByRole('navigation', { name: words.workspace }).getByRole('button', { name: words.library }).click()
+  await page.getByText(job.title, { exact: true }).first().click()
+  const archived = page.getByRole('tabpanel', { name: words.meetingDetailsTab })
+  await expect(archived.getByText('Check the audio at this point', { exact: true })).toBeVisible()
+  await archived.locator('summary').filter({ hasText: words.meetingAgenda }).click()
+  await expect(archived.getByRole('heading', { name: 'Launch agenda' })).toBeVisible()
+  await expect(archived.getByText('Check audio before export')).toBeVisible()
+  await page.getByRole('tab', { name: 'Files', exact: true }).click()
+  const control = page.getByRole('button', { name: words.calendarDriveUpload })
+  const confirmation = page.getByRole('checkbox', { name: /other@example.test/ })
+  await expect(control).toBeDisabled()
+  await confirmation.check()
+  await confirmation.uncheck()
+  await expect(control).toBeDisabled()
+  await confirmation.check()
+  await control.click()
+  await expect(page.getByRole('button', { name: words.openInDrive })).toBeVisible()
+  await expect(page.getByRole('region', { name: words.drive }).getByText('Synthetic QA · other@example.test').last()).toBeVisible()
+})
+
+test('meeting panel can start a recording and close while capture continues', async ({ page }) => {
+  await page.evaluate(() => {
+    window.testHarness.snapshot.recording = { active: false, backend: 'native', started: '' }
+    return window.testHarness.render('MeetingWidget')
+  })
+  await page.getByRole('button', { name: words.meetingPanel, exact: true }).click()
+  const widget = page.getByRole('region', { name: words.meetingPanel, exact: true })
+  await expect(widget.getByRole('status')).toHaveText(words.meetingRecordingIdle)
+  await widget.getByRole('button', { name: words.startRecording, exact: true }).click()
+  await expect(widget.getByRole('button', { name: words.stopRecording, exact: true })).toBeVisible()
+  await widget.getByRole('button', { name: words.close, exact: true }).click()
+  await expect(widget).toBeHidden()
+  expect(await page.evaluate(() => window.testHarness.snapshot.recording?.active)).toBe(true)
+})
+
+test('calendar keeps cached meetings visible and groups failed calendars under one retry', async ({ page }) => {
+  await page.goto('/tests/harness.html')
+  await page.evaluate(() => {
+    const { snapshot } = window.testHarness
+    const older = new Date(Date.now() - 100 * 60_000).toISOString()
+    snapshot.calendars = snapshot.calendars.map((calendar, index) => ({ ...calendar, last_synced_at: older,
+      ...(index <= 1 ? { sync_error: 'network' as const } : {}) }))
+    return window.testHarness.render('App')
+  })
+  const banner = page.getByRole('region', { name: words.refreshCalendar })
+  await expect(banner.getByRole('status')).toHaveText(words.calendarNetworkError)
+  await expect(banner.getByText(words.calendarLastSynced)).toHaveCount(2)
+  await expect(banner.getByText(words.calendarLastSynced).first()).toBeHidden()
+  await expect(page.getByText(meeting.title, { exact: true })).toBeVisible()
+  await banner.getByRole('button', { name: words.retry }).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(({ name }) => name === 'sync'))).toBe(true)
 })
 
 test('workspace screens keep recording and the same overflow menu in the header', async ({ page }) => {
@@ -44,8 +183,10 @@ test('calendar groups actual overlaps and retains meeting details across present
     const at = (clock: string) => day + 'T' + clock + ':00Z'
     const { snapshot } = window.testHarness
     snapshot.events = [
-      { ...original, start: at('11:00'), end: at('12:00'),
+      { ...original, id: 'shared-copy', account: '2', calendar: 'line', occurrence: 'launch-occurrence',
+        start: at('11:00'), end: at('12:00'),
         meeting_url: 'https://telemost.yandex.ru/j/123456789', attendees: ['Alex', 'Dana', 'Pat', 'Fourth attendee'] },
+      { ...original, start: at('11:00'), end: at('12:00'), occurrence: 'launch-occurrence' },
       { ...original, id: 'parallel', title: 'Parallel meeting', start: at('11:30'), end: at('12:30') },
       { ...original, id: 'adjacent', title: 'Later, separate meeting', start: at('12:30'), end: at('13:00') },
     ]
@@ -101,6 +242,12 @@ test('empty meeting exposes only applicable actions and keeps its calendar provi
   const dialog = page.getByRole('dialog', { name: meeting.title })
   await expect(dialog.getByRole('heading', { name: words.attendees })).toHaveCount(0)
   await expect(dialog.getByRole('heading', { name: words.description })).toHaveCount(0)
+  await dialog.getByRole('button', { name: words.editMeetingTags }).click()
+  const tags = dialog.getByRole('dialog', { name: words.editMeetingTags })
+  await tags.getByRole('searchbox', { name: words.findTag }).fill('Planning')
+  await tags.getByRole('button', { name: words.createTag + ' «Planning»' }).click()
+  await tags.getByRole('button', { name: words.save }).click()
+  await expect(dialog.getByRole('button', { name: 'Planning', exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: words.joinTeams })).toBeVisible()
   await expect(dialog.getByText(/· Outlook$/)).toBeVisible()
   await dialog.getByRole('button', { name: words.meetingActions }).click()
@@ -267,17 +414,63 @@ test('choose and download dictation models from the catalog without changing the
     .toEqual({ id: 'voice-three' })
 })
 
-test('send a recording to an agent and read the resulting Markdown table', async ({ page }) => {
+test('follow a Devin summary in Tasks from running through failure, retry and completion', async ({ page }) => {
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByRole('button', { name: /Launch recording/ }).click()
-  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
-  await page.getByRole('menuitem', { name: words.sendSummary }).click()
+  await page.getByRole('tab', { name: words.summaryTask, exact: true }).click()
+  await page.getByRole('button', { name: words.sendSummary }).click()
+  await page.getByLabel(words.chooseAgent).selectOption('cli:devin')
   await page.getByLabel(words.summaryComment).fill('Show owners')
   await page.getByRole('button', { name: words.summarySend }).click()
   await expect(page.getByRole('dialog')).toBeHidden()
+  const detail = page.locator('.item-detail')
+  await expect(detail.getByText(words.summaryRunning)).toBeVisible()
+  await expect(page.getByRole('button', { name: words.inbox + ' 1', exact: true })).toBeVisible()
+  await page.evaluate(() => window.testHarness.finishSummary('failed'))
+  await expect(detail.getByText('Devin CLI rejected the model.')).toBeVisible()
+  await detail.getByRole('button', { name: words.rowActions }).click()
+  await detail.getByRole('menuitem', { name: words.retry }).click()
+  await expect(page.getByLabel(words.chooseAgent)).toHaveValue('cli:devin')
+  await page.getByRole('button', { name: words.summarySend }).click()
+  await expect(detail.getByText(words.summaryRunning)).toBeVisible()
+  await page.evaluate(() => window.testHarness.finishSummary('ready'))
+  await expect(page.locator('.record-entry')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: words.inbox, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
   await page.getByRole('tab', { name: words.summaryTask, exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Launch decisions' })).toBeVisible()
   await expect(page.getByRole('row', { name: 'Ship on Tuesday Alex' })).toBeVisible()
+})
+
+test('save calendar details for an automatically queued recording and relink it from Library', async ({ page }) => {
+  await page.evaluate(({ id, actual }) => {
+    const { snapshot, emitStudioEvent } = window.testHarness
+    snapshot.jobs = snapshot.jobs.map((item) => item.id === id
+      ? { ...item, state: 'running', origin: 'native', title: 'Screen recording' } : item)
+    snapshot.events.push({ ...actual, id: 'rescheduled-review', title: 'Review meeting', attendees: ['Dana'] })
+    emitStudioEvent({ event: 'recorded', data: { id } })
+  }, { id: pendingJob.id, actual: meeting })
+  const card = page.getByRole('dialog', { name: words.editMeeting })
+  await card.getByLabel(words.pickEvent).selectOption(meeting.id)
+  await card.getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByRole('heading', { name: meeting.title })).toBeVisible()
+  await expect(page.locator('.item-detail')).toContainText('Alex')
+  expect(await page.evaluate(() => window.testHarness.calls.filter((call) => call.name === 'queue'))).toEqual([])
+
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: job.title })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await row.getByRole('menuitem', { name: words.changeCalendarEvent }).click()
+  const relink = page.getByRole('dialog', { name: words.changeCalendarEvent })
+  await relink.getByLabel(words.pickEvent).selectOption('rescheduled-review')
+  await relink.getByRole('button', { name: words.save, exact: true }).click()
+  await expect(relink).toBeHidden()
+  await row.getByRole('button', { name: /Launch recording/ }).click()
+  await expect(page.locator('.item-detail')).toContainText('Dana')
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await row.getByRole('menuitem', { name: words.showLinkedMeeting }).click()
+  await expect(page.getByRole('dialog', { name: 'Review meeting' })).toBeVisible()
 })
 
 test('edit a prompt in source, preview its table and restore a saved revision', async ({ page }) => {
@@ -326,17 +519,26 @@ test('submit several recordings as one batch and keep a file error isolated', as
   await expect(page.getByRole('button', { name: /two\.wav/ })).toBeVisible()
 })
 
-test('move a transcript Markdown file into a folder chosen in Explorer', async ({ page }) => {
+test('export a copy by default and require a separate confirmation to move the original', async ({ page }) => {
   await page.evaluate(() => { window.studio!.choose = async () => '/target/transcripts' })
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByRole('button', { name: /Launch recording/ }).click()
   await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
   await page.getByRole('menuitem', { name: words.exportFiles }).click()
-  await page.locator('[data-export-kind=transcript]').getByRole('button', { name: words.moveToFolder }).click()
+  await page.locator('[data-export-kind=transcript]').getByRole('button', { name: words.chooseFolder }).click()
   await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'export')?.fields))
-    .toMatchObject({ id: 'a'.repeat(32), destination: 'local-transcript', remove_video: false })
+    .toMatchObject({ id: 'a'.repeat(32), destination: 'local-transcript', move_original: false })
   expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'localFolder')?.fields))
     .toEqual({ path: '/target/transcripts', kind: 'transcript' })
+  await page.getByRole('dialog', { name: words.exportFiles }).getByRole('button', { name: words.later }).click()
+  await page.getByRole('tab', { name: words.libraryFiles }).click()
+  const transcript = page.locator('.file').filter({ hasText: '/test/launch.md' })
+  await transcript.getByRole('button', { name: words.moveOriginal }).click()
+  const confirm = page.getByRole('dialog', { name: words.moveOriginal })
+  await expect(confirm).toContainText(words.moveOriginalDetail)
+  await confirm.getByRole('button', { name: words.chooseFolder }).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.filter((call) => call.name === 'export').at(-1)?.fields))
+    .toMatchObject({ id: job.id, destination: 'local-transcript', move_original: true })
 })
 
 test('open the export dialog from library row actions', async ({ page }) => {
@@ -387,8 +589,9 @@ test('name a voice, link a calendar email, and reopen the transcript from People
   await link.getByLabel(words.personName).fill('Alexandra')
   await link.getByRole('button', { name: words.save }).click()
   await expect(article.getByRole('button', { name: 'Alexandra' })).toBeVisible()
-  await article.locator('.heading').getByRole('button', { name: words.rowActions }).click()
-  await page.getByRole('menuitem', { name: words.review }).click()
+  await article.getByRole('tab', { name: words.transcript, exact: true }).click()
+  await article.getByRole('button', { name: words.transcriptBySpeaker }).click()
+  await article.getByRole('button', { name: words.speakerGroupsMode }).click()
   await article.getByRole('heading', { name: /Speaker 1/ }).getByRole('button').click()
   await article.getByRole('button', { name: new RegExp(words.assignGroup) }).click()
   const assign = article.getByRole('dialog', { name: new RegExp(words.assignGroup) })
@@ -396,6 +599,8 @@ test('name a voice, link a calendar email, and reopen the transcript from People
   await assign.getByRole('button', { name: /Alexandra/ }).click()
   await expect(article.getByRole('heading', { name: /Alexandra/ })).toBeVisible()
   await page.getByRole('button', { name: words.people, exact: true }).click()
+  await page.getByRole('searchbox', { name: words.personSearch }).fill('ALEXANDRA  example.test')
+  await page.getByRole('button', { name: 'Alexandra', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Alexandra' })).toBeVisible()
   await expect(page.getByText('alex@example.test')).toBeVisible()
   await page.getByRole('region', { name: 'Alexandra' }).getByRole('button', { name: job.title }).click()
@@ -409,6 +614,36 @@ test('name a voice, link a calendar email, and reopen the transcript from People
   await expect(dialog).toBeHidden()
   expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'rediarize')?.fields))
     .toMatchObject({ id: job.id, speaker_count: 2 })
+})
+
+test('finish voice recognition in place and copy the resolved speaker', async ({ page }) => {
+  await page.evaluate(() => {
+    const app = window.testHarness
+    app.transcript.job.diarization_state = 'ready'
+    app.snapshot.people = [{ id: 'alex', name: 'Alex Alexander' }]
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true, value: async (text: string) => { app.calls.push({ name: 'clipboard', fields: { text } }) },
+    })
+  })
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await page.getByRole('tab', { name: words.transcript, exact: true }).click()
+  await page.getByRole('button', { name: words.copyUtterances, exact: true }).click()
+  const clipboard = () => page.evaluate(() =>
+    window.testHarness.calls.filter((entry) => entry.name === 'clipboard').at(-1)?.fields?.text)
+  await expect.poll(clipboard).toBe('Ship on Tuesday.')
+  await page.getByRole('button', { name: words.transcriptBySpeaker }).click()
+  await page.getByRole('button', { name: words.recognizeSpeakers }).click()
+  await expect(page.getByText(words.recognizingSpeakers, { exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    window.testHarness.transcript.job.overrides = { 0: 'Old name' }
+    window.testHarness.transcript.segments[0].person_id = 'alex'
+    window.testHarness.finishRecognition()
+  })
+  await expect(page.getByText(words.recognizingSpeakers, { exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Alex Alexander' })).toBeVisible()
+  await page.getByRole('button', { name: words.copyTimedUtterances }).click()
+  await expect.poll(clipboard).toBe('[00:00 – 00:30] Alex Alexander: Ship on Tuesday.')
 })
 
 test('delete a failed transcription task after confirmation', async ({ page }) => {
@@ -485,7 +720,8 @@ test('edit a searched transcript chunk and keep local files separate from Drive 
   const article = page.locator('article.transcript')
   await article.getByRole('button', { name: 'Release', exact: true }).click()
   await article.getByRole('button', { name: words.tagSage }).click()
-  await expect(page.locator('.items').getByText('Release', { exact: true })).toHaveAttribute('data-color', 'sage')
+  const recordingRow = page.locator('.record-entry').filter({ hasText: job.title })
+  await expect(recordingRow.getByText('Release', { exact: true })).toHaveAttribute('data-color', 'sage')
   await article.getByRole('tab', { name: words.transcript, exact: true }).click()
   const search = article.getByRole('searchbox', { name: words.findTranscript })
   await search.fill('schedule')
@@ -527,12 +763,24 @@ test('edit a searched transcript chunk and keep local files separate from Drive 
   expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'openLink')?.fields?.url)).toBe(drive)
 })
 
-test('search library recordings by tags', async ({ page }) => {
-  await page.evaluate((id) => { window.testHarness.snapshot.recording_tags = { [id]: ['Release'] } }, job.id)
+test('filter library recordings by several exact tags', async ({ page }) => {
+  await page.evaluate(({ first, second }) => {
+    const data = window.testHarness.snapshot
+    data.jobs = [first, { ...first, id: second.id, title: 'Operations recording' }]
+    data.recording_tags = { [first.id]: ['Release'], [second.id]: ['Release', 'Ops'] }
+  }, { first: job, second: pendingJob })
   await page.getByRole('button', { name: words.library, exact: true }).click()
-  await page.getByLabel(words.searchRecordingTags).fill('Release')
+  await page.getByRole('button', { name: words.filterByTags, exact: true }).click()
+  const filter = page.getByRole('dialog', { name: words.filterByTags })
+  await filter.getByRole('checkbox', { name: 'Release' }).check()
   await expect(page.getByRole('button', { name: /Launch recording/ })).toBeVisible()
-  await page.getByLabel(words.searchRecordingTags).fill('Missing')
+  await filter.getByRole('checkbox', { name: 'Ops' }).check()
+  await expect(page.getByRole('button', { name: /Operations recording/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Launch recording/ })).toHaveCount(0)
+  await filter.getByRole('button', { name: words.close }).click()
+  await page.getByRole('button', { name: words.removeTagFilter + ' · Ops' }).click()
+  await expect(page.getByRole('button', { name: /Launch recording/ })).toBeVisible()
+  await page.getByLabel(words.searchTitle).fill('Missing')
   await expect(page.getByText(words.noRecordingTagMatches)).toBeVisible()
 })
 
@@ -540,21 +788,36 @@ test('search library recordings by tags', async ({ page }) => {
 test('edit recording tags and rename a tag across recordings', async ({ page }) => {
   await page.evaluate(({ first, second }) => {
     window.testHarness.snapshot.recording_tags = { [first]: ['Release'], [second]: ['Release', 'Ops'] }
+    window.testHarness.snapshot.tag_catalog = ['Release', 'Ops']
   }, { first: job.id, second: pendingJob.id })
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByRole('button', { name: /Launch recording/ }).click()
   const editor = page.locator('.recording-tags')
   await editor.getByRole('button', { name: words.editRecordingTags }).click()
-  await editor.getByLabel(words.recordingTags).fill('Release, Offline')
-  await editor.getByRole('button', { name: words.save }).click()
-  await expect(editor.getByText('Offline')).toBeVisible()
-  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'setRecordingTags')?.fields?.tags)).toEqual(['Release', 'Offline'])
-
+  const picker = editor.getByRole('dialog', { name: words.editRecordingTags })
+  await picker.getByRole('searchbox', { name: words.findTag }).fill('Discard')
+  await picker.getByRole('button', { name: words.createTag + ' «Discard»' }).click()
+  await picker.getByRole('button', { name: words.cancel }).click()
   await editor.getByRole('button', { name: words.editRecordingTags }).click()
-  await editor.getByLabel(words.renameTagEverywhere).selectOption('Release')
+  await expect(picker.getByRole('checkbox', { name: 'Discard' })).toHaveCount(0)
+  await picker.getByRole('searchbox', { name: words.findTag }).fill('Offline')
+  await picker.getByRole('button', { name: words.createTag + ' «Offline»' }).click()
+  await picker.getByRole('checkbox', { name: 'Ops' }).check()
+  await picker.getByRole('button', { name: words.save }).click()
+  await expect(editor.getByRole('button', { name: 'Offline', exact: true })).toBeVisible()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'setRecordingTags')?.fields?.tags)).toEqual(['Release', 'Offline', 'Ops'])
+
+  await page.getByRole('button', { name: words.filterByTags, exact: true }).click()
+  const filter = page.getByRole('dialog', { name: words.filterByTags })
+  await filter.getByRole('checkbox', { name: 'Release' }).check()
+  await filter.getByRole('button', { name: words.close }).click()
+  await editor.getByRole('button', { name: words.editRecordingTags }).click()
+  await picker.getByRole('button', { name: words.editTag + ' · Release' }).click()
   await editor.getByLabel(words.newTagName).fill('Launch')
   await editor.getByRole('button', { name: words.renameTag }).click()
+  await picker.getByRole('button', { name: words.close }).click()
   await expect(editor.getByRole('button', { name: 'Launch', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: words.removeTagFilter + ' · Launch' })).toBeVisible()
   await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'renameRecordingTag')?.fields)).toEqual({ old: 'Release', new: 'Launch' })
   await expect.poll(async () => page.evaluate((id) => window.testHarness.snapshot.recording_tags?.[id], pendingJob.id)).toEqual(['Launch', 'Ops'])
 })

@@ -1,12 +1,33 @@
 <!doctype html>
 <html lang="en">
-  <head><meta charset="UTF-8"><title>studio-mtng</title></head>
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Studio</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
   <body>
-    <form style="display:grid;gap:8px;padding:8px;min-width:240px">
-      <label for="pairing">studio-mtng · Meet key</label>
-      <input type="password" id="pairing" required>
-      <button>Save</button><output></output>
-    </form>
+    <header>
+      <img src="icon.png" width="28" height="28" alt="">
+      <h1>Studio</h1>
+      <button type="button" id="configure" class="quiet" hidden></button>
+    </header>
+    <main>
+      <p class="connection" role="status"><span class="dot" aria-hidden="true"></span><span id="connection"></span></p>
+      <section id="call" aria-label="Studio" hidden>
+        <h2 id="provider"></h2>
+        <p id="call-status"></p>
+        <button type="button" id="record" class="primary" hidden></button>
+      </section>
+      <form id="setup" hidden>
+        <label for="pairing" id="setup-label"></label>
+        <input id="pairing" type="password" required autocomplete="off" spellcheck="false" aria-describedby="setup-help">
+        <p id="setup-help"></p>
+        <code id="folder" hidden></code>
+        <button class="primary" id="connect" type="submit"></button>
+      </form>
+      <p id="problem" role="alert" hidden></p>
+    </main>
     <script src="popup.js"></script>
   </body>
 </html>

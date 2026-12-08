@@ -20,6 +20,7 @@ test('logs keep only the active and previous batches across restarts', () => {
     expect(detail).toContain('[url]')
     expect(detail).not.toContain('Alice')
     expect(detail).not.toContain('token')
+    expect(safeError('Account alice@example.test was denied')).toBe('Account [email] was denied')
     expect(persistentEvent('sync', 'info')).toBe(false)
     expect(persistentEvent('sync', 'error')).toBe(true)
     expect(persistentEvent('jobStage', 'info')).toBe(true)

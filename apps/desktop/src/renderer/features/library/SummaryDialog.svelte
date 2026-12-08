@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { Desktop, Job, SummarySettings } from '../../../shared/contracts'
+  import type { Desktop, Job, MeetingSummary, SummarySettings } from '../../../shared/contracts'
   import { modelLabel, reasoningLabel } from '../../../shared/agentLabels'
   import type { Words } from '../../../shared/i18n'
   import Modal from '../../shared/ui/Modal.svelte'
   import Button from '../../shared/ui/Button.svelte'
   import MarkdownEditor from '../../shared/ui/MarkdownEditor.svelte'
-  let { job, api, words, close, started, configure }: {
+  let { job, previous, api, words, close, started, configure }: {
     job: Job; api: Desktop; words: Words; close: () => void; started: () => void; configure: () => void
+    previous?: MeetingSummary
   } = $props()
   let options = $state<SummarySettings>()
   let selectedPrompt = $state('')
@@ -18,9 +19,10 @@
   let busy = $state(false)
   onMount(() => { void api.call<SummarySettings>('summarySettings').then((settings) => {
     options = settings
-    selectedPrompt = settings.prompts.some((item) => item.id === settings.default_prompt && !item.problem)
-      ? settings.default_prompt : 'custom'
-    selectedAgent = settings.agents.some((item) => item.id === settings.default_agent) ? settings.default_agent : ''
+    const prompt = previous?.prompt_id ?? settings.default_prompt
+    const agent = previous?.agent_id ?? settings.default_agent
+    selectedPrompt = settings.prompts.some((item) => item.id === prompt && !item.problem) ? prompt : 'custom'
+    selectedAgent = settings.agents.some((item) => item.id === agent) ? agent : ''
   }).catch((reason: Error) => { error = reason.message }) })
 
   async function send(event: SubmitEvent) {

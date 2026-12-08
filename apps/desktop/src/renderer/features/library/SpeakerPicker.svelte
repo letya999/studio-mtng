@@ -5,9 +5,10 @@
   import Button from '../../shared/ui/Button.svelte'
   import type { SpeakerChoice, SpeakerOption } from './speakerChoices'
 
-  let { words, label, scope, options, choose, description, pill = false }: {
+  let { words, label, scope, options, choose, description, pill = false, canCreate = true }: {
     words: Words; label: string; scope: string; options: SpeakerOption[]
     choose: (choice: SpeakerChoice) => Promise<void>; description?: string; pill?: boolean
+    canCreate?: boolean
   } = $props()
   const id = $props.id()
   let menu = $state<HTMLDivElement>()
@@ -108,7 +109,7 @@
       {/each}
       {#if sections.every((section) => !section.rows.length)}<p class="muted small">{words.noPeopleMatches}</p>{/if}
     </div>
-    <button type="button" class="choice create" disabled={busy} onclick={() => void create()}><Plus />{words.addPerson}</button>
+    {#if canCreate}<button type="button" class="choice create" disabled={busy} onclick={() => void create()}><Plus />{words.addPerson}</button>{/if}
   {/if}
   {#if error}<p class="small" role="alert">{error}</p>{/if}
 </div>

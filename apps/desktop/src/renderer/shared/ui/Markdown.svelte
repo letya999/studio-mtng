@@ -1,21 +1,10 @@
 <script lang="ts">
-  import DOMPurify from 'dompurify'
-  import { Marked } from 'marked'
   import { onMount } from 'svelte'
+  import { renderMarkdown } from '../markdown'
 
   let { text, openLink }: { text: string; openLink?: (url: string) => void } = $props()
   let content = $state<HTMLDivElement>()
-  const parser = new Marked({ gfm: true, async: false })
-  parser.use({ renderer: { html: () => '', image: () => '' } })
-  const html = $derived(DOMPurify.sanitize(parser.parse(text, { async: false }), {
-    ALLOWED_TAGS: [
-      'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ol', 'ul', 'li', 'blockquote', 'pre', 'code',
-      'b', 'strong', 'em', 'del', 'hr', 'br', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input',
-    ],
-    ALLOWED_ATTR: ['href', 'title', 'start', 'align', 'type', 'checked', 'disabled'],
-    ALLOWED_URI_REGEXP: /^https?:\/\//i,
-    ALLOW_DATA_ATTR: false,
-  }))
+  const html = $derived(renderMarkdown(text))
 
   function follow(event: MouseEvent) {
     const link = event.target instanceof Element ? event.target.closest('a') : null

@@ -6,10 +6,12 @@
   import Modal from '../../shared/ui/Modal.svelte'
   import { dateLabel, time } from '../../shared/dates'
   import AudioPreview from './AudioPreview.svelte'
-  let { job, api, locale, words, models, accounts, defaultModel, candidates, match, accept, close }: {
+  let { job, api, locale, words, models, accounts, defaultModel, candidates, match, accept, close,
+    associationOnly = false }: {
     job: Job; locale: Locale; words: Words; models: Model[]; defaultModel: string
-    candidates: Meeting[]; match: (url: string) => void; accept: (metadata: Record<string, unknown>) => void
-    close: () => void; accounts: Account[]; api: Desktop
+    candidates: Meeting[]; match: (url: string) => void
+    accept: (metadata: Record<string, unknown>) => void | Promise<void>
+    close: () => void; accounts: Account[]; api: Desktop; associationOnly?: boolean
   } = $props()
   let chosen = $state('')
   let title = $state('')
@@ -21,6 +23,8 @@
   let count = $state<number>()
   let track = $state<number>()
   let summarize = $state(false)
+  let saving = $state(false)
+  const metadataOnly = $derived(associationOnly || ['queued', 'running', 'ready', 'review'].includes(job.state))
   let initialized = ''
 
   $effect(() => {
@@ -35,31 +39,41 @@
     count = job.speaker_count ?? undefined
     track = job.track === null ? undefined : job.track + 1
     chosen = job.event_key ?? ''
-    if (!chosen && job.origin !== 'file' && candidates.length === 1) fill(candidates[0].id)
+    if (!associationOnly && !chosen && job.origin !== 'file' && candidates.length === 1) fill(candidates[0].id)
   })
 
   function fill(id: string) {
     chosen = id
     const event = candidates.find((row) => row.id === id)
-    if (!event) return
-    title = event.title || title
+    if (!event) {
+      if (associationOnly && !id) { description = ''; attendees = ''; link = '' }
+      return
+    }
+    if (!associationOnly) title = event.title || title
     description = event.description
     attendees = event.attendees.join('\n')
-    link = event.meeting_url || link
+    link = associationOnly ? event.meeting_url : event.meeting_url || link
   }
 
-  function submit(event: SubmitEvent) {
+  async function submit(event: SubmitEvent) {
     event.preventDefault()
-    accept({
-      title: title.trim(), description: description.trim(), meeting_url: link.trim(),
-      attendees: attendees.split(/[\n;]+/).map((value) => value.trim()).filter(Boolean),
-      event_key: chosen || null, model, diarize, speaker_count: count ?? null,
-      track: track == null ? null : track - 1, summarize,
-    })
+    if (saving) return
+    saving = true
+    try {
+      await accept({
+        title: title.trim(), description: description.trim(), meeting_url: link.trim(),
+        attendees: attendees.split(/[\n;]+/).map((value) => value.trim()).filter(Boolean),
+        event_key: chosen || null, ...(metadataOnly ? {} : {
+          model, diarize, speaker_count: count ?? null,
+          track: track == null ? null : track - 1, summarize,
+        }),
+      })
+    } finally { saving = false }
   }
 </script>
 
-<Modal title={job.origin === 'file' || job.state === 'failed' ? words.reviewRecording : words.editMeeting}
+<Modal title={associationOnly ? (job.event_key ? words.changeCalendarEvent : words.assignCalendarEvent) :
+  job.origin === 'file' || job.state === 'failed' ? words.reviewRecording : words.editMeeting}
   label={words.close} {close}>
   <form class="form" onsubmit={submit}>
     <div class="row wrap record-meta">
@@ -69,9 +83,9 @@
       <span class="pill">{job.origin === 'obs' ? words.obsSource : job.origin === 'file' ? words.imported
         : job.origin === 'native' ? words.nativeSource : job.origin}</span>
     </div>
-    {#key track}
+    {#if !metadataOnly}{#key track}
       <AudioPreview {api} id={job.id} track={track == null ? undefined : track - 1} {words} />
-    {/key}
+    {/key}{/if}
     <label class="field">{words.pickEvent}
       <select value={chosen} onchange={(event) => fill(event.currentTarget.value)}>
         <option value="">{words.noMatch}</option>
@@ -86,11 +100,12 @@
       <label class="field">{words.meetingLink}<input bind:value={link} placeholder="https://" /></label>
       <Button onclick={() => match(link)} disabled={!link.trim()}><Link2 />{words.findMeeting}</Button>
     </div>
-    <label class="field">{words.title}<input bind:value={title} required maxlength="160" /></label>
+    {#if !associationOnly}<label class="field">{words.title}<input bind:value={title} required maxlength="160" /></label>{/if}
     <div class="form-grid">
       <label class="field">{words.description}<textarea bind:value={description} rows="3"></textarea></label>
       <label class="field">{words.attendees}<textarea bind:value={attendees} rows="3"></textarea></label>
     </div>
+    {#if !metadataOnly}
     <label class="check"><input type="checkbox" bind:checked={summarize} />{words.prepareSummary}</label>
     <label class="field">{words.model}<select bind:value={model}>
       {#each models.filter((item) => item.role !== 'dictation' && (item.quantization || item.id === defaultModel)) as item}
@@ -106,9 +121,12 @@
         <input type="number" min="1" max="30" bind:value={count} placeholder={words.automatic} />
       </label>{/if}
     </div>
+    {/if}
     <div class="modal-footer">
       <Button onclick={close}>{words.later}</Button>
-      <Button type="submit" tone="primary" disabled={!title.trim()}><Captions />{words.transcribe}</Button>
+      <Button type="submit" tone="primary" disabled={saving || !title.trim()}>
+        {#if metadataOnly}{words.save}{:else}<Captions />{words.transcribe}{/if}
+      </Button>
     </div>
   </form>
 </Modal>

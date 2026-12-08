@@ -13,7 +13,14 @@ from queue import Queue
 from threading import Event, Thread
 from typing import TYPE_CHECKING
 
-from .dictation_input import DictationInput, StreamingDelivery, windows_input
+from .dictation_input import (
+    DictationGlossary,
+    DictationInput,
+    StreamingDelivery,
+    dictation_terms,
+    partition_text,
+    windows_input,
+)
 from .dictation_models import DictationModel, catalog, model_path
 
 if TYPE_CHECKING:
@@ -22,7 +29,9 @@ if TYPE_CHECKING:
 
 
 class CpuModel:
-    def __init__(self, path: Path, model: DictationModel, *, from_bytes: bool = False):
+    def __init__(
+        self, path: Path, model: DictationModel, *, from_bytes: bool = False, threads: int = 4
+    ):
         import onnxruntime as ort
         from onnx_asr.preprocessors.numpy_preprocessor import GigaamPreprocessorNumpy
 
@@ -39,7 +48,7 @@ class CpuModel:
         self.vocab = {int(index): token for token, index in pieces}
         self.blank = next(index for index, token in self.vocab.items() if token == "<blk>")
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 4
+        options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
         self.sessions = {
             key: ort.InferenceSession(
@@ -352,6 +361,8 @@ def serve(models_dir: Path) -> None:
     delivery: StreamingDelivery | None = None
     previous_target = None
     detector: LanguageDetector | None = None
+    meeting_model: CpuModel | None = None
+    meeting_streams: dict[str, Utterances] = {}
 
     def load(key: str, available: dict[str, DictationModel]) -> Future[CpuModel]:
         nonlocal model_id, loading
@@ -395,15 +406,20 @@ def serve(models_dir: Path) -> None:
         try:
             method, args = request["method"], request.get("args", {})
             result = None
-            if method in {"start", "warm"}:
+            if method in {"start", "warm", "meetingStart"}:
                 name = args["model"]
                 available = catalog(models_dir)
                 if name not in available or available[name].role != "dictation":
                     raise ValueError("Choose a dictation model from the catalog.")
                 if method == "warm":
                     load(name, available)
+                elif method == "meetingStart":
+                    meeting_model = load(name, available).result()
+                    meeting_streams.clear()
                 else:
                     delivery = delivery or pin(cancelled)
+                    terms = dictation_terms(args.get("dictionary", ""))
+                    delivery.glossary = DictationGlossary(terms)
                     supported = {
                         lang: key for key in [name, *available]
                         if available[key].role == "dictation"
@@ -436,6 +452,24 @@ def serve(models_dir: Path) -> None:
                     stream = Recognition(model, language, choices, identify, select)
                     result = {"confirmed": "", "draft": "", "target": delivery.status,
                               "model": model.label, "language": stream.language}
+            elif method == "meetingAudio" and meeting_model is not None:
+                channel = args["track"]
+                pcm = np.frombuffer(base64.b64decode(args["pcm"], validate=True), dtype="<f4")
+                if channel not in {"microphone", "call"} or not 0 < len(pcm) <= 8192:
+                    raise ValueError("Invalid meeting audio packet.")
+                if not np.isfinite(pcm).all():
+                    raise ValueError("Invalid meeting audio packet.")
+                if args.get("reset") is True or channel not in meeting_streams:
+                    meeting_streams[channel] = Utterances(meeting_model)
+                speaker = meeting_streams[channel]
+                text, stable = speaker.feed(pcm)
+                confirmed, draft = partition_text(text, final=False, stable=stable)
+                result = {
+                    "confirmed": confirmed, "draft": draft, "boundary": speaker.stream is None,
+                }
+            elif method == "meetingStop":
+                meeting_streams.clear()
+                meeting_model = None
             elif method == "pin":
                 delivery = pin(
                     cancelled, args.get("draftOnly") is True, method=args.get("method", "direct"),

@@ -120,25 +120,34 @@ def transcript_to_dict(transcript: Transcript, chunks: list[Chunk] | None = None
 
 
 def transcript_from_dict(data: dict) -> Transcript:
+    metadata = dict(data.get("metadata", {}))
+    legacy_timing = metadata.get("engine") == "onnx-asr" and "word_timestamps" not in metadata
     segments = []
     for raw in data.get("segments", []):
+        start = float(raw["start"])
         words = [Word(**word) for word in raw.get("words", [])]
+        if legacy_timing:
+            for word in words:
+                word.start += start
+                word.end += start
         segments.append(
             Segment(
-                start=float(raw["start"]),
+                start=start,
                 end=float(raw["end"]),
                 speaker=raw.get("speaker", "SPEAKER_00"),
                 text=raw.get("text", ""),
                 words=words,
             )
         )
+    if legacy_timing:
+        metadata["word_timestamps"] = "recording"
     return Transcript(
         source_path=data.get("source_path", ""),
         language=data.get("language", ""),
         duration=data.get("duration"),
         model_name=data.get("model_name", ""),
         segments=segments,
-        metadata=data.get("metadata", {}),
+        metadata=metadata,
     )
 
 

@@ -165,7 +165,8 @@
     const inputs: EventInput[] = singles.map((event) => ({
       id: event.id, title: event.title, start: event.start_date ?? event.start,
       end: event.end_date ?? event.end, allDay: event.all_day,
-      color: 'transparent', extendedProps: { meeting: event, hasText: linked.has(event.id),
+      color: 'transparent', extendedProps: { meeting: event,
+        hasText: (event.copy_ids ?? [event.id]).some((id) => linked.has(id)),
         clock: event.all_day ? '' : meetingTime(event.start, event.end, zones[event.account + '/' + event.calendar] ?? timeZone) },
     }))
     for (const overlap of overlaps) {

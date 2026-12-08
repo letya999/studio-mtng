@@ -107,8 +107,9 @@ export function cliArguments(agent: SummaryAgent, files: Files, instruction: str
 
 function childOutput(path: string, args: string[], cwd: string, input: string, adapter?: Harness) {
   return new Promise<string>((resolve, reject) => {
+    const isDevin = adapter === 'devin'
     const child = spawn(path, args, {
-      cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+      cwd, windowsHide: true, stdio: ['pipe', 'pipe', isDevin ? 'pipe' : 'ignore'],
       env: {
         ...process.env, NO_COLOR: '1',
         ...(adapter === 'opencode' ? {
@@ -118,25 +119,45 @@ function childOutput(path: string, args: string[], cwd: string, input: string, a
     })
     const chunks: Buffer[] = []
     let size = 0
+    let stderr = ''
     const fail = (message: string) => { child.kill('SIGKILL'); reject(new Error(message)) }
-    const timer = setTimeout(() => fail('The CLI agent took too long to respond.'), timeLimit)
+    const timer = setTimeout(() => fail(isDevin
+      ? 'Devin CLI did not respond within five minutes.'
+      : 'The CLI agent took too long to respond.'), isDevin ? 300_000 : timeLimit)
     child.on('error', () => {
       clearTimeout(timer)
       reject(new Error('Could not start the CLI agent. Check its executable and parameters.'))
     })
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       size += chunk.length
       if (size > 8 * maxSummary) fail('The CLI agent produced too much output.')
       else chunks.push(chunk)
     })
+    child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-8000) })
     child.on('close', (code) => {
       clearTimeout(timer)
-      if (code === 0) resolve(Buffer.concat(chunks).toString('utf8'))
+      const stdout = Buffer.concat(chunks).toString('utf8')
+      if (isDevin && (code !== 0 || !stdout.trim())) reject(new Error(devinFailure(code, stderr)))
+      else if (code === 0) resolve(stdout)
       else reject(new Error('The CLI agent failed (exit ' + (code ?? 'signal') + '). Check its login and parameters.'))
     })
-    child.stdin.on('error', () => { /* Some agents only read the input file. */ })
-    child.stdin.end(input)
+    child.stdin?.on('error', () => { /* Some agents only read the input file. */ })
+    child.stdin?.end(input)
   })
+}
+
+export function devinFailure(code: number | null, stderr: string) {
+  if (/not logged in|authentication required|auth login|unauthori[sz]ed/i.test(stderr)) {
+    return 'Devin CLI needs you to sign in. Run devin auth login, then retry.'
+  }
+  if (/unknown model|invalid model|model (?:not found|is not available)/i.test(stderr)) {
+    return 'Devin CLI rejected the model. Check the model in AI Agents or use the Devin default.'
+  }
+  if (/rate.limit|resource.exhausted|quota exceeded/i.test(stderr)) {
+    return 'Devin CLI reached a usage limit. Check your Devin account and retry.'
+  }
+  return code === 0 ? 'Devin CLI returned no Markdown.'
+    : 'Devin CLI failed (exit ' + (code ?? 'signal') + '). Check its login and parameters in AI Agents.'
 }
 
 function openCodeMarkdown(stdout: string) {
@@ -279,6 +300,8 @@ export class SummaryCommands {
   async auto(id: string) {
     const settings = await this.settings()
     if (!settings.default_agent) return undefined
+    const existing = await this.engine.call<MeetingSummary | null>('getSummary', { id })
+    if (existing) return existing
     return this.summarize({ id, agent_id: settings.default_agent }, false)
   }
 
