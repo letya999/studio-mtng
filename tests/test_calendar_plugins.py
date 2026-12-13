@@ -437,6 +437,183 @@ def test_bitrix_caldav_uses_the_user_portal(tmp_path, monkeypatch):
     assert event["title"] == "CalDAV meeting"
 
 
+@pytest.mark.skipif(not (PACKAGES / "bitrix24-calendar.stplug").is_file(),
+                    reason="build calendar plugin packages first")
+def test_bitrix_caldav_reports_auth_failure_and_accepts_direct_calendar(tmp_path, monkeypatch):
+    studio = Studio(tmp_path, lambda *_: None)
+    client = studio.calendars
+    install(client.plugins, PACKAGES / "bitrix24-calendar.stplug")
+    saved = {}
+    monkeypatch.setattr(client, "sync", lambda: None)
+    monkeypatch.setattr(calendar_sync, "save_secret", saved.__setitem__)
+    root = "https://office.bitrix24.test"
+    direct = root + "/bitrix/groupdav.php/calendar/42/"
+    requests = []
+
+    def send(method, url, headers, body):
+        requests.append(url)
+        assert method == "PROPFIND" and headers["Authorization"].startswith("Basic ")
+        if url == root + "/bitrix/groupdav.php/":
+            return {"status": 401, "body": ""}
+        if url == direct:
+            return dav("/bitrix/groupdav.php/calendar/42/",
+                       "<d:displayname>Work</d:displayname>"
+                       "<d:resourcetype><c:calendar/></d:resourcetype>")
+        return {"status": 404, "body": ""}
+
+    monkeypatch.setattr(calendar_plugins, "network_request", send)
+    fields = {"login": "account", "password": "fixture-password", "connection": "caldav"}
+    with pytest.raises(calendar_plugins.CalendarHTTPError, match="CalDAV rejected"):
+        client.connect_calendar_plugin(BITRIX_PLUGIN, portal=root, **fields)
+    assert not saved and studio.store.records("accounts") == []
+    requests.clear()
+    client.connect_calendar_plugin(BITRIX_PLUGIN, portal=direct, **fields)
+    assert requests == [direct]
+    account, = studio.store.records("accounts")
+    assert account["calendar_portal"] == direct
+
+
+@pytest.mark.skipif(not (PACKAGES / "bitrix24-calendar.stplug").is_file(),
+                    reason="build calendar plugin packages first")
+def test_bitrix_can_reconnect_with_an_unlisted_exchange_calendar(tmp_path, monkeypatch):
+    studio = Studio(tmp_path, lambda *_: None)
+    client = studio.calendars
+    install(client.plugins, PACKAGES / "bitrix24-calendar.stplug")
+    saved = {}
+    monkeypatch.setattr(client, "sync", lambda: None)
+    monkeypatch.setattr(calendar_sync, "secret", saved.get)
+    monkeypatch.setattr(calendar_sync, "save_secret", saved.__setitem__)
+    origin = "https://office.bitrix24.test"
+    home = "/bitrix/groupdav.php/s1/account/calendar/"
+    personal, exchange = home + "50/", home + "48/"
+    calendar_properties = "<d:resourcetype><c:calendar/></d:resourcetype>"
+
+    def send(method, url, headers, body):
+        assert headers["Authorization"].startswith("Basic ")
+        assert url.startswith(origin + "/")
+        path = url.removeprefix(origin)
+        if method == "PROPFIND" and path == "/bitrix/groupdav.php/":
+            return dav(path, f"<c:calendar-home-set><d:href>{home}</d:href></c:calendar-home-set>")
+        if method == "PROPFIND" and path in {home, exchange}:
+            href, name = (personal, "Personal") if path == home else (exchange, "Exchange")
+            return dav(href, calendar_properties + f"<d:displayname>{name}</d:displayname>")
+        if method == "REPORT" and path == personal:
+            return {"status": 207, "body": "", "xml": xml_tree(b"<d:multistatus xmlns:d='DAV:'/>")}
+        assert method == "REPORT" and path == exchange
+        return dav(exchange + "meeting.ics", "<c:calendar-data>"
+                   "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:exchange-meeting\n"
+                   "SUMMARY:Exchange meeting\nDTSTART:20260615T120000Z\nDTEND:20260615T130000Z\n"
+                   "END:VEVENT\nEND:VCALENDAR</c:calendar-data>")
+
+    monkeypatch.setattr(calendar_plugins, "network_request", send)
+    fields = {"login": "account", "password": "fixture-password", "connection": "caldav"}
+    client.connect_calendar_plugin(BITRIX_PLUGIN, portal=origin, **fields)
+    account, = studio.store.records("accounts")
+    client._sync_account(account["id"], START, END)
+    assert [item["id"] for item in studio.store.records("calendars")] == [personal]
+    assert studio.calendar_events() == []
+
+    client.connect_calendar_plugin(
+        BITRIX_PLUGIN, portal=origin + exchange, expected_account=account["id"], **fields,
+    )
+    client._sync_account(account["id"], START, END)
+    reconnected, = studio.store.records("accounts")
+    assert reconnected["id"] == account["id"]
+    assert {item["id"] for item in studio.store.records("calendars")} == {personal, exchange}
+    meeting, = studio.calendar_events()
+    assert meeting["title"] == "Exchange meeting" and meeting["calendar"] == exchange
+
+    monkeypatch.setattr(calendar_sync, "remove_secret", lambda key: saved.pop(key, None))
+    client.remove_connection(account["id"])
+    assert not saved and studio.store.records("calendars") == []
+    client.connect_calendar_plugin(BITRIX_PLUGIN, portal=origin, **fields)
+    client._sync_account(account["id"], START, END)
+    restored, = studio.store.records("accounts")
+    assert restored["id"] == account["id"] and restored["calendar_portal"] == origin + exchange
+    assert {item["id"] for item in studio.store.records("calendars")} == {personal, exchange}
+    restored_meeting, = studio.calendar_events()
+    assert restored_meeting["id"] == meeting["id"]
+
+
+@pytest.mark.skipif(not (PACKAGES / "bitrix24-calendar.stplug").is_file(),
+                    reason="build calendar plugin packages first")
+def test_bitrix_ical_link_loads_distinct_events_and_keeps_cache_on_invalid_export(
+    tmp_path, monkeypatch,
+):
+    studio = Studio(tmp_path, lambda *_: None)
+    client = studio.calendars
+    install(client.plugins, PACKAGES / "bitrix24-calendar.stplug")
+    saved = {}
+    monkeypatch.setattr(client, "sync", lambda: None)
+    monkeypatch.setattr(calendar_sync, "secret", saved.get)
+    monkeypatch.setattr(calendar_sync, "save_secret", saved.__setitem__)
+    url = "https://office.bitrix24.test/calendar/?action=export&sign=fixture-private-link"
+    data = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Work calendar\r\n"
+        "BEGIN:VEVENT\r\nUID:work-one\r\nSUMMARY:First appointment\r\n"
+        "DTSTART:20260615T120000Z\r\nDTEND:20260615T130000Z\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:work-two\r\nSUMMARY:Second appointment\r\n"
+        "DTSTART:20260616T120000Z\r\nDTEND:20260616T130000Z\r\nEND:VEVENT\r\n"
+        "BEGIN:VEVENT\r\nUID:work-past\r\nSUMMARY:Past appointment\r\n"
+        "DTSTART:20260515T120000Z\r\nDTEND:20260515T130000Z\r\nEND:VEVENT\r\n"
+        "END:VCALENDAR\r\n"
+    )
+    calls = []
+
+    def send(method, endpoint, headers, body):
+        assert (method, endpoint, headers, body) == ("GET", url, {"Accept": "text/calendar"}, None)
+        calls.append(endpoint)
+        return {"status": 200, "body": data}
+
+    monkeypatch.setattr(calendar_plugins, "network_request", send)
+    run = calendar_plugins.run_wasm
+
+    def inspect_guest(module, command, http=None):
+        assert "fixture-private-link" not in json.dumps(command)
+        return run(module, command, http)
+
+    monkeypatch.setattr(calendar_plugins, "run_wasm", inspect_guest)
+    client.connect_calendar_plugin(BITRIX_PLUGIN, connection="ical", token=url)
+    account, = studio.store.records("accounts")
+    assert account["calendar_portal"] == "https://office.bitrix24.test"
+    assert "fixture-private-link" not in json.dumps(account)
+    assert saved == {"calendar:" + account["id"]: url}
+
+    client._sync_account(account["id"], START, END)
+    calendar, = studio.store.records("calendars")
+    assert calendar["name"] == "Work calendar" and not calendar["writable"]
+    assert calendar["sync_event_count"] == 2
+    assert {row["title"] for row in studio.calendar_events()} == {
+        "First appointment", "Second appointment",
+    }
+    assert len(calls) == 3
+
+    data = "<html>Sign in</html>"
+    with pytest.raises(RuntimeError, match="did not return an iCal calendar"):
+        client._sync_calendar(calendar, START, END)
+    assert len(studio.calendar_events()) == 2
+
+
+def test_ical_link_broker_does_not_follow_redirects_or_expose_signed_url(monkeypatch):
+    origin = "https://office.example.test"
+    link = origin + "/calendar?sign=fixture"
+    calls = []
+
+    def send(method, url, headers, body):
+        calls.append((method, url, headers, body))
+        return {"status": 302, "location": "https://unapproved.example.test/?sign=fixture",
+                "body": ""}
+
+    monkeypatch.setattr(calendar_plugins, "network_request", send)
+    request = PluginRequest(origin, "", False, False, ical_feed=link)
+    assert request({"url": origin}) == {"status": 302, "body": ""}
+    with pytest.raises(ValueError, match="supplied iCal link"):
+        request({"url": origin + "/other"})
+    with pytest.raises(ValueError, match="supplied iCal link"):
+        request({"url": origin, "method": "POST"})
+    assert calls == [("GET", link, {"Accept": "text/calendar"}, None)]
+
+
 def dav(href, properties):
     return {"status": 207, "body": "", "xml": xml_tree(f"""
       <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">

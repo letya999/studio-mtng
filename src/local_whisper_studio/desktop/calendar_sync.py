@@ -7,18 +7,22 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from threading import Event, Lock, Thread
 from uuid import NAMESPACE_URL, uuid5
 
 from .calendar import calendar_event, moment, utc
 from .calendar_oauth import CalendarOAuth, renew
 from .calendar_plugins import (
+    BITRIX_PLUGIN,
     GOOGLE_PLUGIN,
     YANDEX_PLUGIN,
     CalendarHTTPError,
     CalendarPluginManifest,
     bitrix_webhook,
     calendar_update,
+    dav_address,
+    ical_address,
     origin_of,
 )
 from .google import (
@@ -240,6 +244,8 @@ class CalendarSync:
             return "Basic " + base64.b64encode(f"{login}:{value}".encode()).decode()
         if kind == "browser":
             value = json.loads(value)["access_token"]
+        if kind == "ical":
+            return value
         return "Bearer " + value
 
     def connect_method(
@@ -248,14 +254,31 @@ class CalendarSync:
     ) -> None:
         method = manifest.connection(connection)
         login, portal, credential = login.strip(), portal.strip(), credential.strip()
+        service = method.endpoint or connection
+        account = ""
         if method.kind == "basic":
             if not login or ":" in login or len(login) > 254 or not login.isprintable():
                 raise ValueError("Enter the calendar account login.")
-            if "://" not in portal:
-                portal = "https://" + portal
-            if len(portal) > 255 or portal.rstrip("/") != origin_of(portal):
-                raise ValueError("Enter only the HTTPS address of your calendar portal.")
-            portal = origin_of(portal)
+            portal = dav_address(portal)
+            site = origin_of(portal)
+            account_key = f"{site}/{login.casefold()}"
+            account = uuid5(NAMESPACE_URL, f"calendar/{manifest.id}/{service}/{account_key}").hex
+            name = f"{login} · {site.removeprefix('https://')}"
+            if expected_account and expected_account != account:
+                raise ValueError("Sign in to the same calendar account when reconnecting.")
+            if manifest.id == BITRIX_PLUGIN and portal.rstrip("/") in {
+                site, site + "/bitrix/groupdav.php",
+            }:
+                with contextlib.suppress(ValueError):
+                    previous = self.store.record("accounts", account)
+                    saved_address = dav_address(previous.get("calendar_portal") or "")
+                    if (calendar_provider(previous) == manifest.id
+                            and previous.get("calendar_connection") == connection
+                            and origin_of(saved_address) == site):
+                        portal = saved_address
+        elif method.kind == "ical":
+            credential = ical_address(credential)
+            portal = origin_of(credential)
         elif method.kind != "browser" and (not credential.isascii()
                                           or any(ch.isspace() for ch in credential)):
             raise ValueError("Enter a valid calendar access token.")
@@ -267,16 +290,23 @@ class CalendarSync:
         )
         if not isinstance(response.get("items"), list):
             raise ValueError("The calendar service did not return a calendar list.")
-        if method.kind == "basic":
-            account_key = f"{portal}/{login.casefold()}"
-            name = f"{login} · {portal.removeprefix('https://')}"
-        else:
+        if method.kind == "ical":
+            account_key = sha256(credential.encode()).hexdigest()
+            first = next(iter(response["items"]), {})
+            name = first.get("summary") or portal.removeprefix("https://")
+        elif method.kind != "basic":
             account_key, name = response.get("account_id"), response.get("account")
             if not all(isinstance(value, str) and value.strip() and len(value) <= 254
                        for value in (account_key, name)):
                 raise ValueError("The calendar service did not identify the signed-in account.")
-        service = method.endpoint or connection
-        account = uuid5(NAMESPACE_URL, f"calendar/{manifest.id}/{service}/{account_key}").hex
+        if not account:
+            account = uuid5(NAMESPACE_URL, f"calendar/{manifest.id}/{service}/{account_key}").hex
+        if method.kind == "ical" and expected_account:
+            previous = self.store.record("accounts", expected_account)
+            if (calendar_provider(previous) == manifest.id
+                    and previous.get("calendar_connection") == connection
+                    and previous.get("calendar_portal") == portal):
+                account = expected_account
         if expected_account and expected_account != account:
             raise ValueError("Sign in to the same calendar account when reconnecting.")
         with self.lock, self.refresh_lock:

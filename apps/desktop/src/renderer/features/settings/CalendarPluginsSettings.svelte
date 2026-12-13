@@ -105,12 +105,12 @@
 
   function methodAuth(method: CalendarConnectionMethod | undefined, legacy: CalendarConnector['auth']) {
     return !method ? legacy : method.kind === 'basic' ? 'password' :
-      method.kind === 'browser' ? 'none' : method.kind
+      method.kind === 'browser' ? 'none' : method.kind === 'ical' ? 'token' : method.kind
   }
 
   function signInHost(form: Extract<Flow, { kind: 'credentials' }>) {
     const portal = form.portal.trim()
-    const address = form.auth === 'webhook' ? form.credential.trim() :
+    const address = form.auth === 'webhook' || form.method?.kind === 'ical' ? form.credential.trim() :
       form.method?.kind === 'basic' ? (portal.includes('://') ? portal : 'https://' + portal) :
       form.method?.endpoint || form.plugin.oauth_url
     if (!address) return ''
@@ -299,6 +299,10 @@
         <div class="calendar-list">
           {@render calendarOptions(calendars, state !== 'paused' && state !== 'missing')}
         </div>
+        {#if state === 'active' && syncing && calendars.filter((item) => item.connected !== false)
+          .every((item) => item.sync_event_count === 0 && !item.sync_error)}
+          <small class="muted" role="status">{words.calendarNoSyncedEvents}</small>
+        {/if}
       {/if}
       <div class="row wrap spread account-controls">
         {#if plugin}
@@ -381,12 +385,13 @@
             <small class="muted">{words.calendarWebhookHelp}</small>
           {:else if !form.method || form.method.kind === 'basic'}
             {#if form.method?.kind === 'basic'}
-              <label class="field">{words.calendarPortal}<input bind:value={form.portal} required readonly={Boolean(form.account)} /></label>
+              <label class="field">{words.calendarPortal}<input bind:value={form.portal} required /></label>
             {/if}
             <label class="field">{words.calendarAccountName}<input bind:value={form.login} required autocomplete="username" readonly={Boolean(form.account)} /></label>
           {/if}
           {#if form.auth !== 'none'}
-            <label class="field">{form.auth === 'webhook' ? words.calendarWebhookUrl :
+            <label class="field">{form.method?.kind === 'ical' ? words.calendarIcalLink
+              : form.auth === 'webhook' ? words.calendarWebhookUrl :
               form.auth === 'password' ? words.calendarAppPassword : words.calendarAccessToken}
               <input type="password" bind:value={form.credential} required autocomplete="new-password" />
             </label>

@@ -286,6 +286,8 @@ export const messages = {
   calendarAccountName: "Account login",
   calendarAppPassword: "App password",
   calendarAccessToken: "Access token",
+  calendarIcalLink: "iCal export link",
+  calendarNoSyncedEvents: "The server returned no events for the last synced dates.",
   calendarBrowserSignIn: "Sign in in your browser",
   calendarPasteToken: "After granting access in your browser, paste the token shown by the provider.",
   calendarOAuthSite: "Sign-in site",

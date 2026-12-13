@@ -369,8 +369,15 @@ async function userCommand(method: string, parameters?: Record<string, unknown>)
     }
     return result
   } catch (cause) {
+    const calendarProblem = method === 'calendarPluginConnect' && cause instanceof Error ? cause.message : ''
+    const calendarReason = calendarProblem.startsWith('CalDAV rejected') ? 'credentials'
+      : calendarProblem.includes('not allowed to access CalDAV') ? 'permission'
+      : calendarProblem.startsWith('CalDAV discovery failed') ? 'discovery'
+      : calendarProblem.includes('calendar tools') ? 'capabilities'
+      : calendarProblem.includes('Sign in to the calendar again') ? 'authentication' : undefined
     if (!['snapshot', 'liveSnapshot'].includes(method)) diagnostics.write('system', method, {
       job: jobId(parameters?.id), errorType: (cause as Error).name,
+      reason: calendarReason,
       message: ['authorize', 'obsTest', 'linkMeeting'].includes(method) && cause instanceof Error
         ? safeError(cause.message) : undefined,
     }, 'error')

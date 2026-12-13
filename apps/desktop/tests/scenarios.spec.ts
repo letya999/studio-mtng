@@ -132,6 +132,41 @@ test('a plugin declares browser sign-in and a CalDAV fallback', async ({ page })
       login: 'person', password: 'fixture-dav' })
 })
 
+test('explain an empty sync and connect a separate iCal export from a plugin', async ({ page }) => {
+  const plugin = { ...calendarPlugin, name: 'Bitrix fixture', auth: 'webhook' as const,
+    oauth_url: null, connections: [
+      { id: 'caldav', kind: 'basic' as const, label: 'CalDAV' },
+      { id: 'ical', kind: 'ical' as const, label: 'iCal export' },
+    ] }
+  await page.evaluate((connector) => {
+    const { snapshot } = window.testHarness
+    const account = snapshot.accounts[0]
+    snapshot.calendar_plugins = [connector]
+    snapshot.calendar_accounts = [{ ...account, calendar_plugin: connector.id }]
+    snapshot.calendars = snapshot.calendars.filter((item) => item.account === account.id)
+      .map((item) => ({ ...item, sync_event_count: 0 }))
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, plugin)
+  await page.getByRole('navigation', { name: words.workspace })
+    .getByRole('button', { name: words.settings }).click()
+  await page.locator('details.account > summary').click()
+  await expect(page.getByText(words.calendarNoSyncedEvents)).toBeVisible()
+  await page.getByRole('button', { name: words.calendarAddAccount + ' · ' + plugin.name }).click()
+  await page.getByLabel(words.calendarConnectionMethod).selectOption('ical')
+  const field = page.getByLabel(words.calendarIcalLink)
+  await expect(field).toHaveAttribute('type', 'password')
+  await expect(page.getByLabel(words.calendarAccountName)).toHaveCount(0)
+  const link = 'https://office.example.test/calendar?sign=fixture'
+  await field.fill(link)
+  await expect(page.getByText(words.pluginNetwork + ' · office.example.test')).toBeVisible()
+  await page.locator('form').getByRole('button', { name: words.connect, exact: true }).click()
+  await expect(page.getByText('person@example.test', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) =>
+    name === 'calendarPluginConnect')?.fields)).toEqual({
+    plugin: plugin.id, connection: 'ical', login: '', token: link,
+  })
+})
+
 test('calendar sync can pause and resume while preserving the recording attached to its meeting', async ({ page }) => {
   await page.evaluate((googlePlugin) => {
     const { snapshot } = window.testHarness

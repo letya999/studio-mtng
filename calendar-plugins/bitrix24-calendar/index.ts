@@ -1,5 +1,5 @@
 import { http, run, type Moment } from '../protocol'
-import { calendars as davCalendars, events as davEvents } from '../caldav'
+import { calendars as davCalendars, DavDiscoveryError, events as davEvents, feed, url } from '../caldav'
 import { argumentsFor, makeClient, toEvent, toolPayload, unpack, type Scope, type Tool } from '../mcp'
 
 declare const module: { exports: unknown }
@@ -169,10 +169,40 @@ function event(row: Event) {
     start, end, recurringEventId, originalStartTime }
 }
 
-module.exports = run(({ action, origin, webhook_user, calendar, start, end, connection_kind, mcp_url }) => {
+function listDavCalendars(origin: string, selected?: string) {
+  const defaults = ['/bitrix/groupdav.php/', '/.well-known/caldav', '/bitrix/groupdav.php', '/']
+  if (!selected) return davCalendars(origin, defaults)
+  const explicit = davCalendars(origin, [selected])
+  if (!/^\/bitrix\/groupdav\.php\/[^/]+\/[^/]+\/calendar\/\d+\/?$/.test(selected.slice(origin.length))) {
+    return explicit
+  }
+
+  // Some Bitrix portals serve the requested Exchange section but omit it from discovery.
+  try {
+    const automatic = davCalendars(origin, defaults)
+    const sections = new Set(explicit.items.map((item) => url(origin, item.id).replace(/\/$/, '')))
+    return { ...automatic, items: [
+      ...automatic.items.filter((item) => !sections.has(url(origin, item.id).replace(/\/$/, ''))),
+      ...explicit.items,
+    ] }
+  } catch (error) {
+    if (error instanceof DavDiscoveryError) return explicit
+    throw error
+  }
+}
+
+module.exports = run(({ action, origin, webhook_user, calendar, start, end, connection_kind, mcp_url, dav_url }) => {
   if (mcp_url) return mcpCalendar(mcp_url, action, { calendar, start, end })
+  if (connection_kind === 'ical') return feed(origin, action, start, end)
   if (connection_kind === 'basic') {
-    if (action === 'calendars') return davCalendars(origin, ['/.well-known/caldav', '/bitrix/groupdav.php/', '/'])
+    if (action === 'calendars') {
+      try {
+        return listDavCalendars(origin, dav_url)
+      } catch (error) {
+        if (error instanceof DavDiscoveryError) return { error: error.code }
+        throw error
+      }
+    }
     if (action === 'events') return davEvents(origin, calendar, start, end)
   }
   if (action === 'calendars') {

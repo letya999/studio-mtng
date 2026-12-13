@@ -286,6 +286,8 @@ export const russianMessages: Words = {
   calendarAccountName: "Логин аккаунта",
   calendarAppPassword: "Пароль приложения",
   calendarAccessToken: "Токен доступа",
+  calendarIcalLink: "Ссылка экспорта iCal",
+  calendarNoSyncedEvents: "За последний обновлённый период сервер вернул 0 событий.",
   calendarBrowserSignIn: "Войти в браузере",
   calendarPasteToken: "Подтвердите доступ в браузере и вставьте токен, который покажет сервис.",
   calendarOAuthSite: "Сайт входа",

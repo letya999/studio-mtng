@@ -4,8 +4,8 @@ type Moment = { date?: string; dateTime?: string; timeZone?: string }
 type EventData = { summary: string; description: string; location: string; start: Moment; end: Moment }
 type Command = {
   action: 'describe' | 'calendars' | 'events' | 'create' | 'update' | 'delete'
-  origin: string; mcp_url?: string; webhook_user?: string
-  connection?: string; connection_kind?: 'basic' | 'token' | 'browser' | 'webhook'
+  origin: string; mcp_url?: string; webhook_user?: string; dav_url?: string
+  connection?: string; connection_kind?: 'basic' | 'token' | 'browser' | 'webhook' | 'ical'
   calendar: string; start: string; end: string; event: EventData; id: string; version?: string
 }
 declare const Host: {

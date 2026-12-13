@@ -763,10 +763,10 @@ class Store:
         with self.connection() as conn:
             updated = conn.execute(
                 "UPDATE calendars SET data = json_set(json_remove(data, '$.sync_error'), "
-                "'$.last_synced_at', ?) WHERE account = ? AND id = ? "
+                "'$.last_synced_at', ?, '$.sync_event_count', ?) WHERE account = ? AND id = ? "
                 "AND (? = 0 OR NOT EXISTS (SELECT 1 FROM disconnected_calendars "
                 "WHERE account = calendars.account AND calendar IN ('', calendars.id)))",
-                (datetime.now(UTC).isoformat(), account, calendar, require_calendar),
+                (datetime.now(UTC).isoformat(), len(events), account, calendar, require_calendar),
             )
             if require_calendar and not updated.rowcount:
                 return

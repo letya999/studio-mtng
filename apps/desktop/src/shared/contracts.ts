@@ -141,10 +141,10 @@ export type WorkCalendar = {
   plugin?: string; writable?: boolean; connected?: boolean
   id: string; account: string; name: string; color: string; primary: boolean
   selected?: boolean
-  timeZone?: string; last_synced_at?: string; sync_error?: CalendarSyncError
+  timeZone?: string; last_synced_at?: string; sync_error?: CalendarSyncError; sync_event_count?: number
 }
 export type CalendarConnectionMethod = {
-  id: string; kind: 'basic' | 'token' | 'browser' | 'webhook'; label: string
+  id: string; kind: 'basic' | 'token' | 'browser' | 'webhook' | 'ical'; label: string
   label_ru?: string | null; help?: string | null; help_ru?: string | null
   endpoint?: string | null
 }

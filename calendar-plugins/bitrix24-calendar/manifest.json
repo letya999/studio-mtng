@@ -2,7 +2,7 @@
   "api": 1,
   "id": "studio.bitrix24-calendar",
   "name": "Bitrix24 Calendar",
-  "version": "1.1.0",
+  "version": "1.3.1",
   "origin": "https://bitrix24.com",
   "auth": "webhook",
   "write": false,
@@ -29,16 +29,16 @@
       "kind": "basic",
       "label": "Portal address (CalDAV)",
       "label_ru": "По адресу портала (CalDAV)",
-      "help": "Create a Calendar app password in your Bitrix24 profile under Security.",
-      "help_ru": "Создайте пароль приложения для календаря в разделе «Безопасность» вашего профиля Битрикс24."
+      "help": "Use your portal address or a full Bitrix24 calendar address to include a calendar missing from automatic discovery. In Profile → Security → App passwords, create a Calendar password.",
+      "help_ru": "Введите адрес портала. Чтобы добавить календарь, пропущенный при поиске, укажите его полный адрес CalDAV. Пароль календаря создаётся в разделе «Профиль → Безопасность → Пароли приложений»."
     },
     {
       "id": "mcp-token",
       "kind": "token",
       "label": "MCP connection token",
       "label_ru": "Токен MCP-подключения",
-      "help": "In Bitrix24, open Applications → MCP connections → Get connection token.",
-      "help_ru": "В Битрикс24 откройте «Приложения» → «MCP-подключения» → «Получить токен подключения».",
+      "help": "Open Applications → MCP connections → Get connection token. If the menu is missing, ask the portal administrator to enable external MCP access.",
+      "help_ru": "Откройте «Приложения → MCP-подключения → Получить токен подключения». Если раздела нет, доступ должен разрешить администратор портала.",
       "endpoint": "https://mcp.bitrix24.tech/mcp/",
       "read_tools": [
         "profile", "get_current_user", "user.current", "user_current", "get_profile",
@@ -47,6 +47,14 @@
         "calendar.list_events", "calendar.search_events", "calendar.event.get", "calendar_event_get",
         "list_calendar_events", "get_calendar_events", "search_calendar_events", "calendar_get_events"
       ]
+    },
+    {
+      "id": "ical",
+      "kind": "ical",
+      "label": "Calendar export link (iCal)",
+      "label_ru": "Ссылка экспорта календаря (iCal)",
+      "help": "In Bitrix24, open the calendar list. Choose Export (iCal) in the menu of the calendar that contains your events. Paste the export link for read-only access.",
+      "help_ru": "В списке календарей Битрикс24 откройте меню календаря, где видны встречи, и выберите «Экспорт (iCal)». Вставьте ссылку для чтения событий."
     },
     {
       "id": "webhook",

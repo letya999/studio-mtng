@@ -13,7 +13,7 @@ function properties(row: Xml) {
     .map((state) => child(state, 'prop')).filter((prop): prop is Xml => !!prop)
 }
 export function url(origin: string, path: string) { return path.startsWith('/') ? origin + path : path }
-function propfind(origin: string, path: string, properties: string, depth = '0', probe = false) {
+function propfind(origin: string, path: string, properties: string, depth = '0', probe?: (status: number) => void) {
   const redirects = [301, 302, 307, 308]
   const allowed = probe ? [...redirects, 401, 403, 404, 405, 501] : redirects
   const request = (address: string) => http(address, 'PROPFIND',
@@ -25,7 +25,10 @@ function propfind(origin: string, path: string, properties: string, depth = '0',
     if (!target.startsWith(origin + '/')) throw Error('Calendar discovery redirected to a different site')
     response = request(target)
   }
-  if (probe && !response.xml) return []
+  if (probe) {
+    probe(response.status)
+    if (response.status >= 300 || !response.xml) return []
+  }
   if (!response.xml) throw Error('Calendar discovery returned no XML')
   return children(response.xml, 'response')
 }
@@ -36,26 +39,44 @@ function href(rows: Xml[], property: string) {
   }
   return ''
 }
+export class DavDiscoveryError extends Error {
+  constructor(readonly code: string) { super(code) }
+}
+
 export function calendars(origin: string, entrypoints?: string[]) {
-  let principal = ''
+  let principal = '', home = ''
+  let denied = 0
+  const collectionProperties = '<d:displayname/><d:resourcetype/><d:current-user-privilege-set/>'
+  const remember = (status: number) => { if (status === 401 || status === 403) denied ||= status }
+  const itemsFrom = (rows: Xml[]) => rows.flatMap((row) => properties(row).flatMap((props) => {
+    if (!child(child(props, 'resourcetype'), 'calendar')) return []
+    const privileges = children(child(props, 'current-user-privilege-set'), 'privilege')
+      .flatMap((item) => item[2].map((entry) => entry[0]))
+    const id = value(row, 'href')
+    return id ? [{ id, summary: value(props, 'displayname') || id,
+      accessRole: privileges.some((item) => ['write', 'write-content', 'all'].includes(item))
+        ? 'writer' : 'reader' }] : []
+  }))
   for (const path of entrypoints ?? ['/']) {
-    principal = href(propfind(origin, path, '<d:current-user-principal/>', '0', Boolean(entrypoints)),
-      'current-user-principal')
-    if (principal) break
+    const rows = propfind(origin, path,
+      '<d:current-user-principal/><c:calendar-home-set/>' + collectionProperties,
+      '0', entrypoints ? remember : undefined)
+    const direct = itemsFrom(rows)
+    if (direct.length) return { items: direct, account: '' }
+    principal = href(rows, 'current-user-principal')
+    home = href(rows, 'calendar-home-set')
+    if (principal || home) break
+    if (entrypoints && rows.some((row) => properties(row)
+      .some((props) => child(child(props, 'resourcetype'), 'collection')))) {
+      const contents = itemsFrom(propfind(origin, path, collectionProperties, '1', remember))
+      if (contents.length) return { items: contents, account: '' }
+    }
   }
-  if (!principal) throw Error('Calendar principal not found')
-  const home = href(propfind(origin, principal, '<c:calendar-home-set/>'), 'calendar-home-set')
-  if (!home) throw Error('Calendar collection not found')
-  const items = propfind(origin, home, '<d:displayname/><d:resourcetype/><d:current-user-privilege-set/>', '1')
-    .flatMap((row) => properties(row).flatMap((props) => {
-      if (!child(child(props, 'resourcetype'), 'calendar')) return []
-      const privileges = children(child(props, 'current-user-privilege-set'), 'privilege')
-        .flatMap((item) => item[2].map((entry) => entry[0]))
-      const id = value(row, 'href')
-      return id ? [{ id, summary: value(props, 'displayname') || id,
-        accessRole: privileges.some((item) => ['write', 'write-content', 'all'].includes(item))
-          ? 'writer' : 'reader' }] : []
-    }))
+  if (!principal && !home) throw new DavDiscoveryError(denied === 401 ? 'caldav_credentials' :
+    denied === 403 ? 'caldav_forbidden' : 'caldav_endpoint')
+  if (!home) home = href(propfind(origin, principal, '<c:calendar-home-set/>'), 'calendar-home-set')
+  if (!home) throw new DavDiscoveryError('caldav_endpoint')
+  const items = itemsFrom(propfind(origin, home, collectionProperties, '1'))
   const account = decodeURIComponent(/\/principals\/users\/([^/?#]+)/.exec(principal)?.[1] ?? '')
   return { items, account }
 }
@@ -80,7 +101,26 @@ export function events(origin: string, calendar: string, start: string, end: str
   })) }
 }
 export function decode(data: string, id: string, etag: string, start?: string, end?: string) {
-  const root = new ICAL.Component(ICAL.parse(data))
+  return decodeCalendar(new ICAL.Component(ICAL.parse(data)), id, etag, start, end)
+}
+
+export function feed(origin: string, action: string, start: string, end: string) {
+  const data = http(origin, 'GET').body.replace(/^\uFEFF/, '').trim()
+  try {
+    const root = new ICAL.Component(ICAL.parse(data))
+    if (root.name !== 'vcalendar') return { error: 'invalid_ical_feed' }
+    if (action === 'calendars') {
+      const title = root.getFirstPropertyValue('x-wr-calname')
+      return { items: [{ id: 'ical', summary: typeof title === 'string' && title.trim() || 'Bitrix24 iCal',
+        accessRole: 'reader' }] }
+    }
+    return { items: decodeCalendar(root, '', '', start, end) }
+  } catch {
+    return { error: 'invalid_ical_feed' }
+  }
+}
+
+function decodeCalendar(root: ICAL.Component, id: string, etag: string, start?: string, end?: string) {
   for (const zone of root.getAllSubcomponents('vtimezone')) {
     ICAL.TimezoneService.register(new ICAL.Timezone(zone))
   }
@@ -90,12 +130,13 @@ export function decode(data: string, id: string, etag: string, start?: string, e
   const items = []
   for (const component of components) {
     const event = new ICAL.Event(component)
+    if (!id && (!event.uid || !event.startDate)) continue
     if (event.isRecurrenceException() && components.some((main) => main !== component &&
       main.getFirstPropertyValue('uid') === event.uid && main.hasProperty('rrule'))) continue
     function append(item: ICAL.Event, from: ICAL.Time, to: ICAL.Time, occurrence?: ICAL.Time) {
       if (upper && from.compare(upper) >= 0 || lower && to.compare(lower) <= 0) return
       items.push({
-        id, etag, iCalUID: item.uid,
+        id: id || item.uid, etag, iCalUID: item.uid,
         status: String(item.component.getFirstPropertyValue('status') ?? '').toLowerCase(),
         recurringEventId: occurrence ? item.uid : undefined,
         originalStartTime: occurrence ? minutes(occurrence) : undefined,

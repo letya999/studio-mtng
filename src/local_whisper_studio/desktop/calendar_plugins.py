@@ -32,7 +32,7 @@ MAX_RESPONSE = 4 * 1024 * 1024
 class CalendarConnectionMethod(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")
-    kind: str = Field(pattern=r"^(basic|token|browser|webhook)$")
+    kind: str = Field(pattern=r"^(basic|token|browser|webhook|ical)$")
     label: str = Field(min_length=1, max_length=100)
     label_ru: str | None = Field(default=None, max_length=100)
     help: str | None = Field(default=None, max_length=400)
@@ -80,6 +80,27 @@ def origin_of(url: str) -> str:
     return "https://" + parts.hostname
 
 
+def dav_address(value: str) -> str:
+    value = value.strip()
+    if "://" not in value:
+        value = "https://" + value
+    parts = urlsplit(value)
+    if (len(value) > 800 or not value.isascii() or not value.isprintable()
+            or any(char.isspace() for char in value) or parts.query or "\\" in value):
+        raise ValueError("Enter the HTTPS portal or CalDAV address without a query.")
+    return origin_of(value) + (parts.path if parts.path != "/" else "")
+
+
+def ical_address(value: str) -> str:
+    if (not value or len(value) > 4096 or not value.isascii()
+            or not value.isprintable() or any(char.isspace() for char in value)
+            or "\\" in value):
+        raise ValueError("Enter a valid HTTPS iCal export link.")
+    origin = origin_of(value)
+    parts = urlsplit(value)
+    return origin + (parts.path or "/") + ("?" + parts.query if parts.query else "")
+
+
 def calendar_access(manifest: CalendarPluginManifest) -> Record:
     def public_url(url: str) -> str:
         return urlunsplit(urlsplit(url)._replace(query="", fragment=""))
@@ -107,7 +128,7 @@ def calendar_access(manifest: CalendarPluginManifest) -> Record:
             endpoint = {"url": public_url(method.endpoint), "kind": "calendar"}
             if endpoint not in network:
                 network.append(endpoint)
-        dynamic |= method.kind in {"basic", "browser", "webhook"}
+        dynamic |= method.kind in {"basic", "browser", "webhook", "ical"}
     return {"network": network, "dynamic": dynamic,
             "write": manifest.write and not manifest.oauth_api}
 
@@ -240,14 +261,14 @@ _host_http = None
 
 
 class CalendarHTTPError(RuntimeError):
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, detail: str = "") -> None:
         self.status = status
         message = {
             401: "Sign in to the calendar again.",
             403: "Check access permissions for this calendar.",
             412: "The event changed in the calendar. Refresh it before trying again.",
         }.get(status, f"The calendar server rejected the request (HTTP {status}).")
-        super().__init__(message)
+        super().__init__(detail or message)
 
 
 def run_wasm(module: bytes, command: Record, http=None) -> Record:
@@ -293,9 +314,21 @@ def run_wasm(module: bytes, command: Record, http=None) -> Record:
     if http is not None and http.failure is not None:
         raise http.failure
     if isinstance(result, dict) and "error" in result:
+        error = result["error"]
+        if error == "caldav_credentials":
+            raise CalendarHTTPError(
+                401, "CalDAV rejected the portal login or calendar app password."
+            )
+        if error == "caldav_forbidden":
+            raise CalendarHTTPError(
+                403, "This account is not allowed to access CalDAV on the portal."
+            )
+        if error == "caldav_endpoint":
+            raise ValueError(
+                "CalDAV discovery failed. Enter the full CalDAV address from the portal."
+            )
         if http is not None and http.status >= 300:
             raise CalendarHTTPError(http.status)
-        error = result["error"]
         if error == "bitrix_calendar_permission":
             raise CalendarHTTPError(403)
         if isinstance(error, str) and (message := {
@@ -304,6 +337,7 @@ def run_wasm(module: bytes, command: Record, http=None) -> Record:
             "yandex_calendar_format": "Yandex Calendar returned an unsupported response format.",
             "yandex_calendar_identity": "Studio could not identify the signed-in Yandex account.",
             "bitrix_calendar_response": "Bitrix24 did not return readable calendar data.",
+            "invalid_ical_feed": "The export link did not return an iCal calendar.",
             "calendar_mcp_tools": "This portal did not provide the calendar tools. Try CalDAV.",
             "calendar_mcp_identity": "The calendar service did not identify the signed-in account.",
         }.get(error)):
@@ -317,11 +351,12 @@ class PluginRequest:
     def __init__(
         self, origin: str, credential: str, write: bool, google: bool, *,
         yandex_mcp: bool = False, bitrix_base: str = "",
-        mcp_endpoint: str = "", read_tools: tuple[str, ...] = (),
+        mcp_endpoint: str = "", read_tools: tuple[str, ...] = (), ical_feed: str = "",
     ) -> None:
         self.origin, self.credential, self.write, self.google = origin, credential, write, google
         self.yandex_mcp = yandex_mcp
         self.bitrix_base = bitrix_base
+        self.ical_feed = ical_feed
         self.mcp_endpoint = YANDEX_MCP if yandex_mcp else mcp_endpoint
         self.read_tools = YANDEX_READ_TOOLS if yandex_mcp else frozenset(read_tools)
         self.failure: Exception | None = None
@@ -336,6 +371,12 @@ class PluginRequest:
         url = request["url"]
         method = request.get("method", "GET")
         body = request.get("body")
+        if self.ical_feed:
+            if url != self.origin or method != "GET" or body is not None:
+                raise ValueError("This connection permits reading only the supplied iCal link.")
+            response = network_request("GET", self.ical_feed, {"Accept": "text/calendar"}, None)
+            self.status = response["status"]
+            return {"status": self.status, "body": response["body"]}
         if self.bitrix_base:
             endpoint = url.removeprefix(self.origin + "/rest/")
             if (url != self.origin + "/rest/" + endpoint or endpoint not in BITRIX_READ_METHODS
@@ -552,10 +593,14 @@ class CalendarPlugins:
         origin, owner, bitrix_base = manifest.origin, None, ""
         selected = manifest.connection(connection) if connection else None
         mcp_endpoint = selected.endpoint if selected else None
+        ical_feed = ""
         if mcp_endpoint:
             origin = origin_of(mcp_endpoint)
         elif selected and selected.kind == "basic":
             origin = origin_of(portal)
+        elif selected and selected.kind == "ical":
+            ical_feed = ical_address(credential)
+            origin, credential = origin_of(ical_feed), ""
         elif manifest.auth == "webhook":
             origin, owner, bitrix_base = bitrix_webhook(credential)
             credential = ""
@@ -563,9 +608,13 @@ class CalendarPlugins:
             origin, credential, write, manifest.auth == "google",
             yandex_mcp=yandex_mcp, bitrix_base=bitrix_base,
             mcp_endpoint=mcp_endpoint or "", read_tools=selected.read_tools if selected else (),
+            ical_feed=ical_feed,
         )
         return run_wasm(module, {
             **values, "action": action, "origin": origin, "webhook_user": owner,
             "connection": connection, "connection_kind": selected.kind if selected else None,
+            "dav_url": (
+                portal if selected and selected.kind == "basic" and portal != origin else None
+            ),
             "mcp_url": YANDEX_MCP if yandex_mcp else mcp_endpoint,
         }, http)

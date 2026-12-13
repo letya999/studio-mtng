@@ -26,7 +26,7 @@
   function credentials(manifest: CalendarConnector) {
     if (manifest.connections?.length) return [...new Set(manifest.connections.map((method) => ({
       basic: words.pluginBasicAuth, token: words.calendarAccessToken, browser: words.pluginOAuthBrowser,
-      webhook: words.calendarWebhookUrl,
+      webhook: words.calendarWebhookUrl, ical: words.calendarIcalLink,
     })[method.kind]))]
     return [{
       google: words.pluginGoogleOAuth, token: manifest.oauth_url ? words.pluginOAuthToken : words.calendarAccessToken,
