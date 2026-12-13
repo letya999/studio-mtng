@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "studio-mtng Call detection",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Tell the local studio-mtng app when you join or leave Meet, Zoom, Telemost, or Slack.",
   "permissions": ["storage", "alarms"],
   "minimum_chrome_version": "120",

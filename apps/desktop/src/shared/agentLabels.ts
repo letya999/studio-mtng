@@ -1,5 +1,4 @@
 import type { Words } from './i18n'
-import type { Harness } from './contracts'
 
 const names = {
   'gpt-5.4': 'GPT-5.4',
@@ -11,35 +10,26 @@ const names = {
   'claude-haiku-4-5': 'Claude Haiku 4.5',
 } as const
 
-const devinNames = {
-  ...names,
-  'claude-opus-4.6': names['claude-opus-4-6'],
-  'claude-sonnet-4.6': names['claude-sonnet-4-6'],
-  'claude-haiku-4.5': names['claude-haiku-4-5'],
-  opus: 'Claude Opus', sonnet: 'Claude Sonnet', codex: 'OpenAI Codex', gemini: 'Gemini',
-} as const
-
-export function modelOptions(adapter?: Harness): Record<string, string> {
-  return adapter === 'devin' ? devinNames : names
+export function modelLabel(value: string, options: Record<string, string> = {}) {
+  if (Object.hasOwn(options, value)) return options[value]
+  return Object.hasOwn(names, value) ? names[value as keyof typeof names] : value
 }
 
-export function modelLabel(value: string, adapter?: Harness) {
-  const options = modelOptions(adapter)
-  return Object.hasOwn(options, value) ? options[value] : value
-}
-
-export function modelValue(name: string, original = '', adapter?: Harness) {
+export function modelValue(name: string, original = '', options: Record<string, string> = {}) {
   const next = name.trim()
-  if (next === modelLabel(original, adapter)) return original
-  return Object.entries(modelOptions(adapter)).findLast(([, label]) => label.toLowerCase() === next.toLowerCase())?.[0] ?? next
+  if (next === modelLabel(original, options)) return original
+  return Object.entries(options).find(([, label]) => label.toLowerCase() === next.toLowerCase())?.[0] ?? next
 }
 
-export function reasoningOptions(words: Words): Record<string, string> {
-  return {
+export function reasoningOptions(words: Words, levels?: string[]): Record<string, string> {
+  const options: Record<string, string> = {
     '': words.agentReasoningDefault, auto: words.reasoningAuto, off: words.reasoningOff,
     minimal: words.reasoningMinimal, low: words.reasoningLow, medium: words.reasoningMedium,
     high: words.reasoningHigh, xhigh: words.reasoningExtraHigh, max: words.reasoningMax,
   }
+  if (!levels?.length) return options
+  return Object.fromEntries(['', ...levels].map((value) =>
+    [value, Object.hasOwn(options, value) ? options[value] : value]))
 }
 
 export function reasoningLabel(value: string, words: Words) {

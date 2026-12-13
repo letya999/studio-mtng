@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { Bold, CheckSquare, Heading, Link2, Table2 } from '@lucide/svelte'
+  import { Bold, CheckSquare, Columns2, Heading, Link2, List, ListOrdered, Rows2, Table2 } from '@lucide/svelte'
   import type { Words } from '../../../shared/i18n'
   import { documentMarkdown, renderMarkdown } from '../markdown'
   import Button from './Button.svelte'
@@ -12,6 +12,7 @@
   let source = $state(false)
   let linking = $state(false)
   let url = $state('')
+  let inTable = $state(false)
   let selection: Range | undefined
 
   function enableTasks() {
@@ -20,6 +21,7 @@
       const item = box.closest('li')
       if (item) {
         item.classList.add('task')
+        box.contentEditable = 'false'
         box.setAttribute('aria-label', item.textContent?.trim() || words.agendaItem)
       }
     }
@@ -43,7 +45,22 @@
     document.execCommand('insertText', false, event.clipboardData?.getData('text/plain') ?? '')
   }
 
-  function format(action: 'bold' | 'heading' | 'table' | 'task') {
+  function selectedElement(current = document.getSelection()) {
+    const node = current?.anchorNode
+    if (!node || !editor?.contains(node)) return
+    return node instanceof Element ? node : node.parentElement
+  }
+
+  function placeCaret(element: Element, atStart = true) {
+    const current = document.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    range.collapse(atStart)
+    current?.removeAllRanges()
+    current?.addRange(range)
+  }
+
+  function format(action: 'bold' | 'heading' | 'table' | 'row' | 'column' | 'task' | 'bullets' | 'numbered') {
     const current = document.getSelection()
     const inside = current?.anchorNode && editor?.contains(current.anchorNode)
     editor?.focus()
@@ -52,22 +69,91 @@
       current?.collapseToEnd()
     }
     if (action === 'bold') document.execCommand('bold')
+    else if (action === 'bullets' || action === 'numbered') {
+      document.execCommand(action === 'bullets' ? 'insertUnorderedList' : 'insertOrderedList')
+    }
     else if (action === 'heading') {
-      const heading = current?.anchorNode?.parentElement?.closest('h1,h2,h3')?.tagName
+      const heading = selectedElement(current)?.closest('h1,h2,h3')?.tagName
       document.execCommand('formatBlock', false, ({ H1: 'h2', H2: 'h3', H3: 'p' } as Record<string, string>)[heading ?? ''] ?? 'h1')
     } else if (action === 'table') {
-      const cell = current?.anchorNode?.parentElement?.closest('td,th')
-      const table = cell?.closest('table')
-      if (table instanceof HTMLTableElement && table.tBodies[0]) {
-        const row = table.tBodies[0].insertRow()
-        for (let i = 0; i < table.rows[0].cells.length; i++) row.insertCell().append(document.createElement('br'))
-        current?.selectAllChildren(row.cells[0])
-        current?.collapseToStart()
+      document.execCommand('insertHTML', false, '<table><thead><tr><th><br></th><th><br></th></tr></thead><tbody><tr><td><br></td><td><br></td></tr></tbody></table><p><br></p>')
+    } else if (action === 'row' || action === 'column') {
+      const cell = selectedElement(current)?.closest('td,th')
+      if (!(cell instanceof HTMLTableCellElement)) return
+      const row = cell.parentElement as HTMLTableRowElement
+      const table = cell.closest('table')!
+      if (action === 'row') {
+        const body = table.tBodies[0] ?? table.createTBody()
+        const next = body.insertRow(row.parentElement === body ? row.sectionRowIndex + 1 : 0)
+        for (let index = 0; index < table.rows[0].cells.length; index++) next.insertCell().append(document.createElement('br'))
+        placeCaret(next.cells[cell.cellIndex])
       } else {
-        document.execCommand('insertHTML', false, '<table><thead><tr><th><br></th><th><br></th></tr></thead><tbody><tr><td><br></td><td><br></td></tr></tbody></table><p><br></p>')
+        const column = cell.cellIndex
+        for (const entry of table.rows) {
+          const previous = entry.cells[column]
+          const next = document.createElement(previous?.tagName === 'TH' ? 'th' : 'td')
+          next.append(document.createElement('br'))
+          if (previous) previous.after(next)
+          else entry.append(next)
+          if (entry === row) placeCaret(next)
+        }
       }
     } else {
-      document.execCommand('insertHTML', false, '<ul><li><input type="checkbox"> <br></li></ul><p><br></p>')
+      document.execCommand('insertHTML', false, '<ul><li><input data-new-task type="checkbox"> <br></li></ul><p><br></p>')
+      const box = editor?.querySelector('[data-new-task]')
+      if (box) {
+        box.removeAttribute('data-new-task')
+        const caret = document.createRange()
+        caret.setStartAfter(box.nextSibling?.nodeType === Node.TEXT_NODE ? box.nextSibling : box)
+        caret.collapse(true)
+        current?.removeAllRanges()
+        current?.addRange(caret)
+      }
+    }
+    update()
+  }
+
+  function enter(event: KeyboardEvent) {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+    const target = event.target
+    if (target instanceof HTMLAnchorElement) { event.preventDefault(); openLink(target.href); return }
+    const current = document.getSelection()
+    const item = selectedElement(current)?.closest('li')
+    const range = current?.rangeCount ? current.getRangeAt(0) : undefined
+    if (!item?.classList.contains('task') || !range || !item.contains(range.endContainer)) return
+    const list = item.parentElement!
+    event.preventDefault()
+    if (!(item.textContent?.trim()) && !item.querySelector('ul,ol')) {
+      const paragraph = document.createElement('p')
+      paragraph.append(document.createElement('br'))
+      if (item.nextElementSibling) {
+        const tail = list.cloneNode(false)
+        while (item.nextElementSibling) tail.appendChild(item.nextElementSibling)
+        list.after(paragraph, tail)
+      } else list.after(paragraph)
+      item.remove()
+      if (!list.childElementCount) list.remove()
+      placeCaret(paragraph)
+    } else {
+      range.deleteContents()
+      range.setEnd(item, item.childNodes.length)
+      const tail = range.extractContents()
+      const previousBox = tail.querySelector('input[type=checkbox]')
+      if (previousBox && previousBox.closest('li') === null) {
+        item.prepend(previousBox)
+      }
+      const next = document.createElement('li')
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      const spacing = document.createTextNode(' ')
+      next.append(box, spacing, tail)
+      if (!next.textContent?.trim()) next.append(document.createElement('br'))
+      item.after(next)
+      const caret = document.createRange()
+      caret.setStartAfter(spacing)
+      caret.collapse(true)
+      current?.removeAllRanges()
+      current?.addRange(caret)
     }
     update()
   }
@@ -102,6 +188,8 @@
   }
 </script>
 
+<svelte:document onselectionchange={() => { inTable = !!selectedElement()?.closest('td,th') }} />
+
 <div class="editor">
   <div class="row tools" role="group" aria-label={words.agendaFormat}
     onpointerdown={(event) => { if ((event.target as Element).closest('button')) event.preventDefault() }}>
@@ -109,7 +197,13 @@
       <Button tone="icon" label={words.insertHeading} onclick={() => format('heading')}><Heading /></Button>
       <Button tone="icon" label={words.insertBold} onclick={() => format('bold')}><Bold /></Button>
       <Button tone="icon" label={words.insertAgendaLink} onclick={startLink}><Link2 /></Button>
+      <Button tone="icon" label={words.insertBulletedList} onclick={() => format('bullets')}><List /></Button>
+      <Button tone="icon" label={words.insertNumberedList} onclick={() => format('numbered')}><ListOrdered /></Button>
       <Button tone="icon" label={words.insertTable} onclick={() => format('table')}><Table2 /></Button>
+      {#if inTable}
+        <Button tone="icon" label={words.addTableRow} onclick={() => format('row')}><Rows2 /></Button>
+        <Button tone="icon" label={words.addTableColumn} onclick={() => format('column')}><Columns2 /></Button>
+      {/if}
       <Button tone="icon" label={words.insertAgendaTask} onclick={() => format('task')}><CheckSquare /></Button>
     {/if}
     <button type="button" class="text-link source" aria-pressed={source} onclick={() => { linking = false; source = !source }}>
@@ -117,11 +211,16 @@
     </button>
   </div>
   {#if linking}
-    <form class="row link" onsubmit={(event) => { event.preventDefault(); insertLink() }}>
-      <input type="url" bind:value={url} aria-label={words.insertAgendaLink} placeholder="https://" required />
-      <Button type="submit">{words.insertAgendaLink}</Button>
+    <div class="row link">
+      <input type="url" bind:value={url} aria-label={words.insertAgendaLink} placeholder="https://"
+        onkeydown={(event) => {
+          if (event.key !== 'Enter') return
+          event.preventDefault()
+          insertLink()
+        }} />
+      <Button onclick={insertLink}>{words.insertAgendaLink}</Button>
       <Button onclick={() => { linking = false }}>{words.cancel}</Button>
-    </form>
+    </div>
   {/if}
   {#if source}
     <textarea spellcheck="false" aria-label={label} maxlength="64000" value={text}
@@ -130,10 +229,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (contenteditable is a keyboard-operated textbox) -->
     <div class="rich" bind:this={editor} role="textbox" aria-multiline="true" aria-label={label}
       contenteditable="true" tabindex="0" oninput={update} onchange={update} onpaste={paste}
-      onkeydown={(event) => {
-        const target = event.target as HTMLElement
-        if (event.key === 'Enter' && target instanceof HTMLAnchorElement) { event.preventDefault(); openLink(target.href) }
-      }}
+      onkeydown={enter}
       onclick={(event) => {
         const link = (event.target as Element).closest('a[href]')
         if (!(link instanceof HTMLAnchorElement)) return
@@ -145,7 +241,7 @@
 
 <style>
   .editor { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-  .tools { gap: 3px; padding: 2px; margin: 0 16px; border-block: 1px solid var(--line); }
+  .tools { flex-wrap: wrap; gap: 3px; padding: 2px; margin: 0 16px; border-block: 1px solid var(--line); }
   .tools :global(.icon) { width: 28px; min-height: 29px; padding: 4px; }
   .source { margin-inline-start: auto; font-size: 12px; }
   .link { padding: 4px 16px; flex-wrap: wrap; }

@@ -198,7 +198,7 @@
       if (!current()) return
       update(finished)
       notice = !liveText ? words.dictationEmpty
-        : target === 'paused' || target === 'noField' ? words.dictationDraftSaved : ''
+        : target === 'paused' || target === 'noField' || target === 'blocked' ? words.dictationDraftSaved : ''
       const switching = capture.kind === 'switching'
       keepDraft()
       if (switching) void start()

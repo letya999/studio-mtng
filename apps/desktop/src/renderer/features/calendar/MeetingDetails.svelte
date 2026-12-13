@@ -14,7 +14,7 @@
   let { meeting, calendar, account, zone, locale, words, api, folder, alternate, switchView, close,
     importRecording, recordMeeting, tags, saveTags, tagColors = {}, allTags = [], renameTag, setTagColor,
     recordings = [], summaries = {},
-    openRecording, transcribe, summarize }: {
+    openRecording, transcribe, summarize, copyEvent, editEvent, deleteEvent, linkEvent }: {
     meeting: Meeting; calendar: string; account?: string; zone: string; locale: Locale; words: Words
     api?: Pick<Desktop, 'call' | 'choose' | 'openLink' | 'openMeetingFile'>
     folder?: string; alternate: 'dialog' | 'side'; switchView: () => void; close: () => void
@@ -25,6 +25,7 @@
     summaries?: Record<string, MeetingSummary>
     openRecording?: (job: Job, destination: 'library' | 'recording' | 'transcript' | 'summary') => void
     transcribe?: (job: Job) => void; summarize?: (job: Job) => void
+    copyEvent?: () => void; editEvent?: () => void; deleteEvent?: () => void; linkEvent?: () => void
   } = $props()
 
   const id = $props.id()
@@ -97,7 +98,7 @@
         {#if alternate === 'side'}<PanelRight />{words.meetingInPanel}
         {:else}<SquareArrowOutUpRight />{words.meetingInDialog}{/if}
       </Button>
-      {#if api && (event && event.href !== conference?.href || conference || attached)}
+      {#if api && (event && event.href !== conference?.href || conference || attached || copyEvent || editEvent || linkEvent)}
         <ActionMenu id={'event-menu-' + id} label={words.meetingActions} log="calendar.meeting-actions">
           {#if event && eventAction && event.href !== conference?.href}
             <button type="button" role="menuitem" tabindex="-1" onclick={() => open(event)}>
@@ -114,6 +115,10 @@
             <button type="button" role="menuitem" tabindex="-1" disabled={busy}
               onclick={() => void perform(() => attach({}))}><X />{words.removeTranscriptAttachment}</button>
           {/if}
+          {#if copyEvent}<button type="button" role="menuitem" tabindex="-1" onclick={copyEvent}>{words.copyCalendarEvent}</button>{/if}
+          {#if editEvent}<button type="button" role="menuitem" tabindex="-1" onclick={editEvent}>{words.editCalendarEvent}</button>{/if}
+          {#if linkEvent}<button type="button" role="menuitem" tabindex="-1" onclick={linkEvent}>{words.linkCalendarEvents}</button>{/if}
+          {#if deleteEvent}<button type="button" role="menuitem" tabindex="-1" onclick={deleteEvent}>{words.deleteCalendarEvent}</button>{/if}
         </ActionMenu>
       {/if}
       <Button tone="icon" label={words.close} onclick={close}><X /></Button>

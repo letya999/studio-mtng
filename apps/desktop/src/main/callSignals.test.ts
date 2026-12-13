@@ -10,11 +10,14 @@ function callPage(hostname: string, labels: string[]) {
   let scan = () => {}
   let changed = () => {}
   let queued = () => {}
+  let now = 1_000
+  let hidden = false
   runInNewContext(source, {
     location: { hostname },
+    Date: { now: () => now },
     document: {
       querySelectorAll: () => labels.map((label) => ({
-        getClientRects: () => [{}],
+        getClientRects: () => hidden ? [] : [{}],
         getAttribute: (name: string) => name === 'aria-label' ? label : null,
       })),
     },
@@ -30,7 +33,11 @@ function callPage(hostname: string, labels: string[]) {
     setInterval: (callback: () => void) => { scan = callback },
     addEventListener: () => {},
   })
-  return { signals, scan: () => scan(), mutate: () => { changed(); queued() } }
+  return {
+    signals, scan: () => scan(), mutate: () => { changed(); queued() },
+    hideControls: () => { hidden = true },
+    advance: (ms: number) => { now += ms; scan() },
+  }
 }
 
 test('Zoom offers recording after joining and clears the call after leaving', () => {
@@ -40,7 +47,7 @@ test('Zoom offers recording after joining and clears the call after leaving', ()
   labels.shift()
   scan()
   expect(signals).toEqual([true])
-  labels.length = 0
+  labels.splice(0, labels.length, 'Join')
   scan()
   expect(signals).toEqual([true, false])
 })
@@ -52,6 +59,33 @@ test('Meet control changes notify the app before the next interval', () => {
   labels[0] = 'Leave call'
   mutate()
   expect(signals).toEqual([true])
+})
+
+test('Meet keeps sending heartbeats while controls are hidden and times out a missing call', () => {
+  const labels = ['Leave call', 'Turn off microphone']
+  const { signals, hideControls, advance } = callPage('meet.google.com', labels)
+  hideControls()
+  advance(90_000)
+  expect(signals).toEqual([true, true])
+  labels.length = 0
+  advance(30_000)
+  expect(signals).toEqual([true, true, true])
+  advance(45_000)
+  expect(signals).toEqual([true, true, true, false])
+})
+
+test('Telemost sharing sustains a joined call, and Stop sharing alone cannot start one', () => {
+  const labels = ['Идёт демонстрация']
+  const { signals, scan, advance } = callPage('telemost.yandex.ru', labels)
+  expect(signals).toEqual([])
+  labels.push('Выйти из видеовстречи', 'Выключить микрофон')
+  scan()
+  labels.splice(1)
+  advance(90_000)
+  expect(signals).toEqual([true, true])
+  labels.splice(0, 1, 'Подключиться')
+  scan()
+  expect(signals).toEqual([true, true, false])
 })
 
 test.each([

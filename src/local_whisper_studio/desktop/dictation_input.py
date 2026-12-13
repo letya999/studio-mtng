@@ -9,6 +9,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from ctypes import wintypes
 from dataclasses import dataclass
 from ntpath import basename
+from threading import Event
 from time import monotonic, sleep
 from typing import Protocol
 
@@ -19,6 +20,7 @@ class FocusedField:
     focus: int
     element: tuple[int, ...]
     terminal: bool = False
+    terminal_paste: str = "ctrl-v"
 
 
 class InputBackend(Protocol):
@@ -56,12 +58,13 @@ class DictationInput:
         confirmed, draft = partition_text(text, final, stable)
         return {"confirmed": confirmed, "draft": draft, "target": self.deliver(confirmed)}
 
-    def deliver(self, confirmed: str) -> str:
+    def deliver(self, confirmed: str, *, cancelled: Callable[[], bool] | None = None) -> str:
+        cancelled = self.cancelled if cancelled is None else cancelled
         if self.backend is None:
             return "unsupported"
         if self.target is None:
             return "noField"
-        if self.cancelled():
+        if cancelled():
             return "paused"
         if self.blocked or not confirmed.startswith(self.written):
             self.blocked = True
@@ -79,10 +82,10 @@ class DictationInput:
             # Keep control characters and line breaks out of a shell's input buffer.
             chunk = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", chunk)
             if method == "direct":
-                method = "ctrl-v"
+                method = self.target.terminal_paste
         status = (
-            self.backend.insert(chunk, self.target, self.cancelled) if method == "direct"
-            else self.backend.paste(chunk, self.target, self.cancelled, method)
+            self.backend.insert(chunk, self.target, cancelled) if method == "direct"
+            else self.backend.paste(chunk, self.target, cancelled, method)
         )
         self.last_status = status
         self.checked_at = monotonic()
@@ -179,6 +182,33 @@ class StreamingDelivery:
             target = "paused"
         return {"confirmed": confirmed, "draft": draft, "target": target,
                 "inserted": bool(insertion.written)}
+
+    def finish(self, text: str, cancelled: Callable[[], bool]) -> dict:
+        result = self.update(text, final=True)
+        insertion = self.insertion
+        if insertion.target is None or cancelled():
+            return result
+        abandoned = Event()
+        pending = self.pending
+
+        def flush() -> str:
+            if pending is not None and pending.exception() is not None:
+                insertion.blocked = True
+            return insertion.deliver(
+                result["confirmed"], cancelled=lambda: abandoned.is_set() or cancelled(),
+            )
+
+        final = self.executor.submit(flush)
+        try:
+            result["target"] = final.result(timeout=0.85)
+        except TimeoutError:
+            abandoned.set()
+            final.cancel()
+            result["target"] = "paused"
+        except Exception:
+            result["target"] = "blocked"
+        result["inserted"] = bool(insertion.written)
+        return result
 
 
 class GuiThreadInfo(ctypes.Structure):
@@ -293,7 +323,9 @@ class WindowsInput:
         if native is None:
             return None
         window, focus = native
-        if self.window_class(focus) == "RichEditD2DPT":
+        if self.window_class(focus).casefold() in {
+            "edit", "richedit20w", "richedit50w", "richeditd2dpt",
+        }:
             # This is a native edit window, so its HWND identifies the control.
             style = self.user32.GetWindowLongW(focus, -16)  # GWL_STYLE
             if not style or style & 0x0820:  # Read-only/password.
@@ -314,40 +346,53 @@ class WindowsInput:
                 or control.IsPassword
             ):
                 return None
-            windows_terminal = (
-                control.ControlType == ui.ControlType.TextControl
-                and control.ClassName == "TermControl"
-                and self.window_class(window) == "CASCADIA_HOSTING_WINDOW_CLASS"
-                and (self.window_app(window) or "").casefold() == "windowsterminal.exe"
-            )
-            integrated_terminal = (
-                control.ControlType == ui.ControlType.EditControl
-                and control.ClassName == "xterm-helper-textarea"
-                and (self.window_app(window) or "").casefold() in {"code.exe", "codex.exe"}
-            )
-            terminal = windows_terminal or integrated_terminal
-            if not terminal and control.ControlType not in (
-                ui.ControlType.EditControl, ui.ControlType.DocumentControl,
-            ):
+            terminal_paste = self.terminal_paste(window, control, ui.ControlType)
+            if not terminal_paste and not self.editable_control(control, ui):
                 return None
-            value = control.GetPattern(ui.PatternId.ValuePattern)
-            if value is not None:
-                if value.IsReadOnly:
-                    return None
-            else:
-                text = control.GetPattern(ui.PatternId.TextPattern)
-                if (
-                    not text
-                    or text.DocumentRange.GetAttributeValue(ui.TextAttributeId.IsReadOnlyAttribute)
-                    is not False
-                ):
+            if terminal_paste and control.ControlType == ui.ControlType.EditControl:
+                value = control.GetPattern(ui.PatternId.ValuePattern)
+                if value is not None and value.IsReadOnly:
                     return None
             element = tuple(control.GetRuntimeId())
             if element and self.native_focus() == native:
-                return FocusedField(*native, element, terminal=terminal)
+                return FocusedField(
+                    *native, element, bool(terminal_paste), terminal_paste or "ctrl-v",
+                )
         except (COMError, OSError):
             pass
         return None
+
+    def terminal_paste(self, window: int, control, types) -> str:
+        if (control.ControlType == types.TextControl and control.ClassName == "TermControl"
+                and self.window_class(window) == "CASCADIA_HOSTING_WINDOW_CLASS"
+                and (self.window_app(window) or "").casefold() == "windowsterminal.exe"):
+            return "ctrl-shift-v"
+        # Chromium may expose the accessible name without the textarea's CSS class.
+        if (control.ControlType == types.EditControl
+                and (control.ClassName == "xterm-helper-textarea"
+                     or re.match(r"^(?:Terminal input\b|(?:Terminal|Терминал) \d+\b)",
+                                 control.Name, re.IGNORECASE))
+                and (self.window_app(window) or "").casefold() in {"code.exe", "codex.exe"}):
+            return "ctrl-v"
+        return ""
+
+    @staticmethod
+    def editable_control(control, ui) -> bool:
+        if control.ControlType not in (ui.ControlType.EditControl, ui.ControlType.DocumentControl):
+            return False
+        value = control.GetPattern(ui.PatternId.ValuePattern)
+        if value is not None:
+            return not value.IsReadOnly
+        text = control.GetPattern(ui.PatternId.TextPattern)
+        if not text:
+            return False
+        attribute = ui.TextAttributeId.IsReadOnlyAttribute
+        # A document can contain both protected text and writable fields.
+        selection = text.GetSelection()
+        if selection:
+            return all(item.GetAttributeValue(attribute) is False for item in selection)
+        document = text.DocumentRange
+        return document is not None and document.GetAttributeValue(attribute) is False
 
     def insert(self, text: str, target: FocusedField, cancelled: Callable[[], bool]) -> str:
         if "\0" in text:

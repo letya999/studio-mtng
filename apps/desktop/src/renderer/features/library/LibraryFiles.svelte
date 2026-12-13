@@ -19,7 +19,7 @@
   const labels = $derived({ video: words.meetingAudio, transcript: words.transcript, summary: words.summaryTask })
   const originals = $derived([
     { kind: 'video' as const, location: 'source' as const, path: job.video_path ?? (content.source_available ? job.source : undefined) },
-    { kind: 'transcript' as const, location: 'result' as const, path: job.transcript_path ?? job.result },
+    { kind: 'transcript' as const, location: 'result' as const, path: job.transcript_path },
     { kind: 'summary' as const, location: 'summary' as const, path: job.summary_path },
   ])
   const local = $derived(content.exports.filter((item) => item.path && !originals.some((file) => file.path === item.path)))

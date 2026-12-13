@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronRight, Copy, Download, Play, Search, SlidersHorizontal } from '@lucide/svelte'
+  import { ChevronRight, Copy, Download, ExternalLink, Play, Search, SlidersHorizontal } from '@lucide/svelte'
   import { tick } from 'svelte'
   import type { AttendeeContact, Person, Segment, SpeakerProfileMatch } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
@@ -10,7 +10,7 @@
   import { speakerChoices, type SpeakerChoice, type SpeakerOption } from './speakerChoices'
 
   let { segments, words, speakers, people, contacts = [], suggestions = {}, canPlay, editable,
-    activeIndex, playing = false, review, speakerName, play, saveText, assign, assignGroup, download,
+    activeIndex, playing = false, review, speakerName, play, saveText, assign, assignGroup, download, openDrive,
     separationSettings, copy, recognize, recognizing = false, examples = {}, profiles = {}, pause }: {
     segments: Segment[]; words: Words; speakers: { id: string; name: string }[]; people: Person[]
     contacts?: AttendeeContact[]; suggestions?: Record<string, string>
@@ -19,7 +19,7 @@
     play: (line: Segment, index: number) => void; saveText: (line: Segment, index: number, text: string) => Promise<void>
     assign: (line: Segment, index: number, choice: SpeakerChoice) => Promise<void>
     assignGroup: (rows: { line: Segment; index: number }[], choice: SpeakerChoice) => Promise<void>
-    download: () => void; separationSettings?: () => void
+    download?: () => void; openDrive?: () => void; separationSettings?: () => void
     copy?: (withSpeakers: boolean) => void; recognize?: () => void; recognizing?: boolean
     examples?: Record<string, { start: number; end: number }>
     profiles?: Record<string, SpeakerProfileMatch>; pause?: () => void
@@ -141,7 +141,11 @@
       <Button tone="icon" label={withSpeakers ? words.copyTimedUtterances : words.copyUtterances}
         onclick={() => copy(withSpeakers)} disabled={!segments.length}><Copy /></Button>
     {/if}
-    <Button onclick={download}><Download />{words.download}</Button>
+    {#if download}
+      <Button onclick={download}><Download />{words.download}</Button>
+    {:else if openDrive}
+      <Button onclick={openDrive}><ExternalLink />{words.openInDrive}</Button>
+    {/if}
   </div>
 </div>
 {#if withSpeakers}

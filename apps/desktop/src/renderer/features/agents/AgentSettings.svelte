@@ -1,18 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Bot, FolderOpen, Pencil, Plus, RefreshCw, Star, Terminal, Trash2 } from '@lucide/svelte'
-  import type { Desktop, Harness, SummaryAgent, SummarySettings } from '../../../shared/contracts'
-  import { modelLabel, modelOptions, modelValue, reasoningLabel, reasoningOptions } from '../../../shared/agentLabels'
+  import type { Desktop, HarnessDetails, SummaryAgent, SummarySettings } from '../../../shared/contracts'
+  import { modelLabel, modelValue, reasoningLabel, reasoningOptions } from '../../../shared/agentLabels'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
-  let { api, words }: { api: Desktop; words: Words } = $props()
-  const adapters: [Harness, string][] = [
-    ['codex', 'Codex'], ['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['pi', 'Pi'],
-    ['omp', 'Oh My Pi'], ['grok', 'Grok Build'], ['agy', 'Antigravity'], ['devin', 'Devin CLI'], ['custom', ''],
-  ]
-  const efforts = $derived(reasoningOptions(words))
+  let { api, words, initialHarness = '', openPlugins }: {
+    api: Desktop; words: Words; initialHarness?: string; openPlugins?: () => void
+  } = $props()
   let config = $state<SummarySettings>()
   let agent = $state<SummaryAgent>()
   let remove = $state<SummaryAgent>()
@@ -25,6 +22,10 @@
   let model = $state('')
   let effort = $state('')
   let custom = $state('')
+  const available = $derived(config?.harnesses ?? [])
+  const adapters = $derived(available.filter((plugin) => plugin.kind === agent?.kind))
+  const selected = $derived(adapters.find((plugin) => plugin.id === agent?.adapter))
+  const efforts = $derived(reasoningOptions(words, selected?.reasoningLevels))
 
   async function action(fn?: () => Promise<unknown>) {
     message = ''
@@ -33,19 +34,44 @@
       config = await api.call<SummarySettings>('summarySettings')
     } catch (error) { message = (error as Error).message }
   }
-  onMount(() => { void action() })
+  onMount(() => { void action().then(() => {
+    const plugin = available.find(({ id }) => id === initialHarness)
+    if (!plugin) return
+    const matching = (config?.agents ?? []).filter(({ adapter }) => adapter === plugin.id)
+    edit(plugin.kind, matching.length === 1 ? matching[0] : undefined, plugin)
+  }) })
 
-  function edit(kind: SummaryAgent['kind'], value?: SummaryAgent) {
+  function detectedPath(id: string) {
+    return (config?.agents ?? []).find((item) => item.adapter === id && item.detected)?.executable ?? ''
+  }
+
+  function edit(kind: SummaryAgent['kind'], value?: SummaryAgent, plugin?: HarnessDetails) {
+    const preferred = kind === 'cli' ? 'custom' : 'openai-compatible'
+    const choice = plugin ?? available.find(({ id }) => id === preferred) ??
+      available.find((entry) => entry.kind === kind)
     key = ''
     clearKey = false
     editError = ''
     argumentsText = value?.args?.join('\n') ?? ''
     agent = { ...(value ?? {
-      id: '', name: '', kind, adapter: 'custom', executable: '', base_url: '', model: '', reasoning: '',
+      id: '', name: plugin?.name ?? '', kind, adapter: choice?.id ?? '',
+      executable: kind === 'cli' && choice ? detectedPath(choice.id) : '', base_url: '', model: '', reasoning: '',
     }) }
-    model = modelLabel(agent.model, agent.adapter)
-    effort = Object.hasOwn(efforts, agent.reasoning) ? agent.reasoning : 'custom'
+    const installed = available.find(({ id }) => id === agent?.adapter)
+    model = modelLabel(agent.model, installed?.models)
+    effort = Object.hasOwn(reasoningOptions(words, installed?.reasoningLevels), agent.reasoning) ? agent.reasoning : 'custom'
     custom = effort === 'custom' ? agent.reasoning : ''
+  }
+
+  function changeAdapter(id: string) {
+    if (!agent || agent.adapter === id) return
+    const reasoning = effort === 'custom' ? custom : effort
+    const plugin = adapters.find((item) => item.id === id)
+    model = modelValue(model, agent.model, selected?.models)
+    agent.adapter = id
+    if (agent.kind === 'cli') agent.executable = detectedPath(id)
+    effort = Object.hasOwn(reasoningOptions(words, plugin?.reasoningLevels), reasoning) ? reasoning : 'custom'
+    custom = effort === 'custom' ? reasoning : ''
   }
 
   async function chooseCli() {
@@ -57,13 +83,13 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
-    if (saving || !agent) return
+    if (saving || !agent || !selected) return
     saving = true
     editError = ''
     try {
       await api.call('saveSummaryAgent', {
-        ...agent, key, clear_key: clearKey, model: modelValue(model, agent.model, agent.adapter),
-        reasoning: agent.adapter === 'devin' ? '' : effort === 'custom' ? custom : effort,
+        ...agent, key, clear_key: clearKey, model: modelValue(model, agent.model, selected.models),
+        reasoning: !selected.reasoning ? agent.reasoning : effort === 'custom' ? custom : effort,
         args: argumentsText.split('\n').map((arg) => arg.trim()).filter(Boolean),
       })
       key = ''
@@ -72,29 +98,34 @@
     } catch (error) { editError = (error as Error).message }
     finally { saving = false }
   }
+
 </script>
 
 <div class="stack configuration">
   <div class="row wrap">
-    <Button tone="primary" onclick={() => edit('api')}><Plus />{words.addApiAgent}</Button>
-    <Button onclick={() => edit('cli')}><Terminal />{words.addCliAgent}</Button>
+    <Button tone="primary" disabled={!available.some(({ kind }) => kind === 'api')}
+      onclick={() => edit('api')}><Plus />{words.addApiAgent}</Button>
+    <Button disabled={!available.some(({ kind }) => kind === 'cli')} onclick={() => edit('cli')}><Terminal />{words.addCliAgent}</Button>
     <Button onclick={() => void action()}><RefreshCw />{words.detectAgents}</Button>
+    {#if openPlugins}<button type="button" class="text-link" onclick={openPlugins}>{words.plugins}</button>{/if}
   </div>
   {#if message}<p class="small overflow" role="alert">{message}</p>{/if}
   {#each config?.agents ?? [] as item (item.id)}
     {@const active = item.id === config?.default_agent}
+    {@const plugin = available.find(({ id }) => id === item.adapter)}
     <div class="config-row">
       <div class="stack">
         <div class="row wrap">{#if item.kind === 'cli'}<Terminal />{:else}<Bot />{/if}<strong>{item.name}</strong>
           {#if active}<span class="pill info">{words.currentDefault}</span>{/if}
           {#if item.detected}<span class="small muted">{words.detectedHere}</span>{/if}
+          {#if item.harnessMissing}<span class="small muted">{words.calendarPluginUnavailable}</span>{/if}
         </div>
-        <p class="small muted overflow">{[item.kind === 'cli' ? 'CLI' : 'API', modelLabel(item.model, item.adapter),
-          item.reasoning ? reasoningLabel(item.reasoning, words) : ''].filter(Boolean).join(' · ')}</p>
+        <p class="small muted overflow">{[item.kind === 'cli' ? 'CLI' : 'API', modelLabel(item.model, plugin?.models),
+          item.reasoning && plugin?.reasoning !== false ? reasoningLabel(item.reasoning, words) : ''].filter(Boolean).join(' · ')}</p>
         <p class="small muted overflow">{item.executable ?? item.base_url}</p>
       </div>
       <div class="row wrap">
-        {#if !active}<Button onclick={() => void action(() => api.call('summaryDefault', { kind: 'agent', id: item.id }))}><Star />{words.setDefault}</Button>{/if}
+        {#if !active && !item.harnessMissing}<Button onclick={() => void action(() => api.call('summaryDefault', { kind: 'agent', id: item.id }))}><Star />{words.setDefault}</Button>{/if}
         <Button tone="icon" label={words.editAgent} onclick={() => edit(item.kind, item)}><Pencil /></Button>
         {#if !item.detected}<Button tone="icon" label={words.deleteItem} onclick={() => { remove = item }}><Trash2 /></Button>{/if}
       </div>
@@ -109,12 +140,15 @@
     label={words.close} close={() => { if (!saving) { agent = undefined; key = '' } }}>
     <form class="form" onsubmit={save}>
       <label class="field">{words.agentName}<input bind:value={agent.name} maxlength="120" required /></label>
-      {#if agent.kind === 'cli'}
-        <label class="field">{words.agentAdapter}
-          <select bind:value={agent.adapter}>
-            {#each adapters as [id, name]}<option value={id}>{name || words.agentCustom}</option>{/each}
+      <label class="field">{words.agentAdapter}
+          <select value={agent.adapter} onchange={(event) => changeAdapter(event.currentTarget.value)}>
+            {#if !selected}<option value={agent.adapter}>{agent.adapter} · {words.calendarPluginUnavailable}</option>{/if}
+            {#each adapters as plugin (plugin.id)}
+              <option value={plugin.id}>{plugin.id === 'custom' ? words.agentCustom : plugin.name}</option>
+            {/each}
           </select>
-        </label>
+      </label>
+      {#if agent.kind === 'cli'}
         <div class="row path-field">
           <label class="field">{words.agentPath}<input bind:value={agent.executable} required /></label>
           <Button tone="icon" label={words.agentPath} onclick={() => void chooseCli()}><FolderOpen /></Button>
@@ -134,9 +168,9 @@
         <label class="field">{words.agentModel}
           <input bind:value={model} list="agent-model-names" required={agent.kind === 'api'} maxlength="160" />
         </label>
-        <datalist id="agent-model-names">{#each new Set(Object.values(modelOptions(agent.adapter))) as name}<option value={name}></option>{/each}</datalist>
-        {#if agent.adapter === 'devin'}
-          <small class="muted">{words.devinReasoning}</small>
+        <datalist id="agent-model-names">{#each new Set(Object.values(selected?.models ?? {})) as name}<option value={name}></option>{/each}</datalist>
+        {#if selected?.reasoning === false}
+          <small class="muted">{words.harnessReasoning}</small>
         {:else}
           <label class="field">{words.agentReasoning}
             <select bind:value={effort}>
@@ -146,11 +180,11 @@
           </label>
         {/if}
       </div>
-      {#if effort === 'custom' && agent.adapter !== 'devin'}
+      {#if effort === 'custom' && selected?.reasoning !== false}
         <label class="field">{words.reasoningCustom}<input bind:value={custom} maxlength="40" required /></label>
       {/if}
       {#if editError}<p class="small overflow" role="alert">{editError}</p>{/if}
-      <div class="modal-footer"><Button type="submit" tone="primary" disabled={saving}>{words.save}</Button></div>
+      <div class="modal-footer"><Button type="submit" tone="primary" disabled={saving || !selected}>{words.save}</Button></div>
     </form>
   </Modal>
 {/if}

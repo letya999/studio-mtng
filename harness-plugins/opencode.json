@@ -1,0 +1,40 @@
+{
+  "api": 1,
+  "id": "opencode",
+  "name": "OpenCode",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "opencode",
+    "directories": [
+      ".opencode/bin",
+      ".local/bin",
+      "scoop/shims"
+    ]
+  },
+  "args": [
+    "run",
+    "--pure",
+    "--format",
+    "json",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "--file",
+    "{prompt_file}",
+    "--",
+    "Use the attached text as the task and input. Return only Markdown."
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--variant",
+    "{reasoning}"
+  ],
+  "output": "json-lines",
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": "{\"permission\":{\"*\":\"deny\"},\"mcp\":{},\"share\":\"disabled\"}"
+  }
+}

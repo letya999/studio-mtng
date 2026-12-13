@@ -8,22 +8,19 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
-from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
-from .calendar import google_event, moment, utc
+from .calendar_plugins import GOOGLE_PLUGIN, CalendarPlugins
 from .jobs import md5_file
 from .store import Record, Store
 
-CALENDAR = "https://www.googleapis.com/calendar/v3"
 DRIVE = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -131,17 +128,11 @@ def read_oauth_client(path: Path) -> tuple[Record, bytes]:
 class Google:
     def __init__(self, store: Store, emit: Callable) -> None:
         self.store, self.emit = store, emit
+        self.plugins = CalendarPlugins(store.path.parent / "calendar-plugins")
         self.client_path = store.path.parent / "oauth" / "google-oauth.json"
         self.session: dict[str, tuple[str, float]] = {}
         self.lock = Lock()
-        self.sync_lock = Lock()
-        self.event_locks: dict[tuple[str, str], Lock] = {}
-        self.call_refresh_at = -float("inf")
-        self.synchronizing = False
-        self.next_range: tuple[str, str] | None = None
-        self.visible_range: tuple[str, str] | None = None
-        self.poll_cursor = 0
-        self.poll_failures: set[tuple[str, str]] = set()
+        self.on_authorized: Callable[[], None] | None = None
         self.authorizing = False
         self.sign_in_cancelled = Event()
 
@@ -172,7 +163,8 @@ class Google:
         return json.loads(saved)
 
     def authorize(
-        self, path: str | None = None, full_drive: bool = False, account: str | None = None
+        self, path: str | None = None, full_drive: bool | None = None, account: str | None = None,
+        calendar_write: bool | None = None, calendar_plugin: str | None = None,
     ) -> str:
         if self.authorizing:
             raise RuntimeError("Finish the Google sign-in already open in your browser.")
@@ -182,12 +174,24 @@ class Google:
             saved = secret(f"google:{account}")
             stored = json.loads(saved) if saved else self.default_client()
             client = {key: stored[key] for key in ("client_id", "client_secret") if key in stored}
-            full_drive = existing.get("full_drive", False)
+            if full_drive is None:
+                full_drive = existing.get("full_drive", False)
+            if calendar_write is None:
+                calendar_write = existing.get("calendar_write", False)
             hint = {"login_hint": existing["email"]}
         elif path:
             client, _ = read_oauth_client(Path(path))
         else:
             client = self.default_client()
+        provider = self.plugins.get(calendar_plugin or GOOGLE_PLUGIN)
+        if calendar_plugin and (
+            not provider or provider.auth != "google" or not provider.read_scopes
+        ):
+            raise ValueError("Install the current Google Calendar plugin before connecting.")
+        read_scopes = provider.read_scopes if provider else ()
+        write_scopes = provider.write_scopes if provider else ()
+        calendar_scopes = write_scopes if calendar_write and write_scopes else read_scopes
+        write_only_scopes = set(write_scopes) - set(read_scopes)
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
         digest = hashlib.sha256(verifier.encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
@@ -213,11 +217,9 @@ class Google:
         server = HTTPServer(("127.0.0.1", 0), Callback)
         server.timeout = 0.25
         callback = f"http://127.0.0.1:{server.server_port}/oauth"
-        drive_scope = "drive" if full_drive else "drive.file"
-        scope = "openid email " + " ".join(
-            f"https://www.googleapis.com/auth/{item}"
-            for item in ("calendar.calendarlist.readonly", "calendar.events.readonly", drive_scope)
-        )
+        drive_scope = "drive" if full_drive is True else "drive.file"
+        scope = " ".join(("openid", "email", *calendar_scopes,
+                          f"https://www.googleapis.com/auth/{drive_scope}"))
         url = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
             {
                 "client_id": client["client_id"],
@@ -268,11 +270,20 @@ class Google:
                 refresh = tokens.get("refresh_token")
                 if not refresh:
                     raise RuntimeError("Google did not grant offline access for this account.")
+                granted = set(tokens.get("scope", scope).split())
+                if calendar_plugin and not set(calendar_scopes) <= granted:
+                    raise ValueError("Google did not grant the requested calendar permissions.")
                 with self.lock:
                     if self.sign_in_cancelled.is_set():
                         return
                     if account:
                         self.store.record("accounts", account)
+                        if calendar_plugin and (account, "") in self.store.removed_calendars():
+                            raise ValueError("Add the calendar account again to restore it.")
+                    previous = next((row for row in self.store.records("accounts")
+                                     if row["id"] == authorized), {})
+                    previous.pop("needs_sign_in", None)
+                    previous.pop("sync_error", None)
                     if path and not secret("oauth-default"):
                         save_secret("oauth-default", json.dumps(client))
                     save_secret(
@@ -285,13 +296,25 @@ class Google:
                     self.store.put(
                         "accounts",
                         {
+                            **previous,
+                            **({"calendar_plugin": calendar_plugin} if calendar_plugin else {}),
                             "id": authorized,
                             "email": profile["email"],
                             "name": profile.get("name", profile["email"]),
-                            "full_drive": full_drive,
+                            "calendar_write": bool(write_only_scopes)
+                            and write_only_scopes <= granted,
+                            "full_drive": drive_scope == "drive" and (
+                                f"https://www.googleapis.com/auth/{drive_scope}"
+                                in granted
+                            ),
                         },
                     )
-                self.sync()
+                    if calendar_plugin:
+                        self.store.reconnect_calendar_account(authorized, add=not account)
+                    elif not previous:
+                        self.store.set_calendar_connected(authorized, "", False)
+                if self.on_authorized:
+                    self.on_authorized()
                 self.emit("account", {"id": authorized})
             except Exception as exc:
                 if not self.sign_in_cancelled.is_set():
@@ -304,7 +327,9 @@ class Google:
 
     def disconnect(self, account: str) -> None:
         with self.lock:
-            remove_secret(f"google:{account}")
+            row = self.store.record("accounts", account)
+            prefix = "google" if row.get("calendar_plugin") in {None, GOOGLE_PLUGIN} else "calendar"
+            remove_secret(f"{prefix}:{account}")
             self.session.pop(account, None)
             self.store.remove_account(account)
 
@@ -340,192 +365,24 @@ class Google:
                 return
             query["pageToken"] = payload["nextPageToken"]
 
-    def sync(self, start: str | None = None, end: str | None = None) -> None:
-        now = datetime.now(UTC)
-        with self.sync_lock:
-            if start and end:
-                self.visible_range = (utc(moment(start)), utc(moment(end)))
-            lower, upper = self.visible_range or (
-                utc(now - timedelta(days=45)),
-                utc(now + timedelta(days=45)),
-            )
-            if self.synchronizing:
-                self.next_range = (lower, upper)
-                return
-            self.synchronizing = True
-
-        def run() -> None:
-            bounds = (lower, upper)
-            while True:
-                for account in self.store.records("accounts"):
-                    try:
-                        self._sync_account(account["id"], *bounds)
-                    except GoogleSignInRequired:
-                        pass
-                    except Exception as exc:
-                        self._report_sync_failure((account["id"], ""), exc)
-                self.emit("sync", {})
-                with self.sync_lock:
-                    if self.next_range is None:
-                        self.synchronizing = False
-                        return
-                    bounds, self.next_range = self.next_range, None
-
-        Thread(target=run, daemon=True).start()
-
-    def start_polling(self) -> None:
-        def run() -> None:
-            while True:
-                time.sleep(30)
-                self.poll()
-
-        Thread(target=run, daemon=True).start()
-
-    def refresh_for_call(self, started: str) -> None:
-        if not self.store.settings().get("calendar_poll", True):
-            return
-        with self.sync_lock:
-            now = time.monotonic()
-            if now - self.call_refresh_at < 15:
-                return
-            self.call_refresh_at = now
-        when = moment(started)
-        lower, upper = utc(when - timedelta(minutes=5)), utc(when + timedelta(minutes=12))
-
-        def refresh(calendar: Record) -> None:
-            with contextlib.suppress(Exception):
-                self._sync_calendar(calendar, lower, upper)
-
-        def run() -> None:
-            calendars = sorted(self.store.records("calendars"), key=lambda item: (
-                not item.get("primary"), not item.get("selected", True),
-            ))
-            with ThreadPoolExecutor(max_workers=4) as workers:
-                for _ in workers.map(refresh, calendars):
-                    pass
-            self.emit("sync", {})
-
-        Thread(target=run, daemon=True).start()
-
-    def poll(self) -> None:
-        if not self.store.settings().get("calendar_poll", True):
-            return
-        with self.sync_lock:
-            if self.synchronizing:
-                return
-            calendars = sorted(
-                self.store.records("calendars"), key=lambda row: (row["account"], row["id"])
-            )
-            if not calendars:
-                return
-            self.synchronizing = True
-            calendar = calendars[self.poll_cursor % len(calendars)]
-            self.poll_cursor = (self.poll_cursor + 1) % len(calendars)
-            now = datetime.now(UTC)
-            bounds = self.visible_range or (
-                utc(now - timedelta(days=7)),
-                utc(now + timedelta(days=7)),
-            )
-        try:
-            self._sync_calendar(calendar, *bounds)
-            self.emit("sync", {})
-        except GoogleSignInRequired:
-            self.emit("sync", {})
-        except Exception:
-            self.emit("sync", {})
-        finally:
-            with self.sync_lock:
-                next_range, self.next_range = self.next_range, None
-                self.synchronizing = False
-            if next_range:
-                self.sync(*next_range)
-
-    def _sync_account(self, account: str, start: str, end: str) -> None:
-        try:
-            token = self.access(account)
-            calendars = [
-                {
-                    "id": row["id"],
-                    "name": row.get("summaryOverride") or row["summary"],
-                    "account": account,
-                    "color": row.get("backgroundColor", "#4772be"),
-                    "timeZone": row.get("timeZone", "UTC"),
-                    "primary": row.get("primary", False),
-                    "selected": row.get("selected", True),
-                }
-                for row in self.pages(f"{CALENDAR}/users/me/calendarList", {}, "items", token)
-                if row.get("accessRole") not in {"freeBusyReader", "none"}
-            ]
-        except GoogleSignInRequired:
-            raise
-        except Exception as exc:
-            self.store.calendar_sync_error(account, self._sync_reason(exc))
-            raise
-        self.store.sync_calendars(account, calendars)
-        self.poll_failures.discard((account, ""))
-        for calendar in calendars:
-            try:
-                self._sync_calendar(calendar, start, end, token=token)
-            except GoogleSignInRequired:
-                raise
-            except Exception:
-                continue
-
-    def _report_sync_failure(self, key: tuple[str, str], exc: Exception) -> None:
-        if key not in self.poll_failures:
-            self.emit("calendarSyncFailed", {
-                "errorType": type(exc).__name__, "stage": self._sync_reason(exc),
-            })
-            self.poll_failures.add(key)
-
-    @staticmethod
-    def _sync_reason(exc: Exception) -> str:
-        if isinstance(exc, GoogleError) and exc.status == 403 and (
-            exc.code == INSUFFICIENT_SCOPE
-            or "insufficient authentication scopes" in str(exc).lower()
-        ):
-            return "permission"
-        return "network" if isinstance(exc, (URLError, TimeoutError)) else "failed"
-
-    def _sync_calendar(
-        self, calendar: Record, start: str, end: str, *, token: str | None = None
-    ) -> None:
-        key = (calendar["account"], calendar["id"])
-        try:
-            with self.event_locks.setdefault(key, Lock()):
-                access = token or self.access(calendar["account"])
-                self._refresh_events(calendar, access, start, end)
-        except GoogleSignInRequired:
-            raise
-        except Exception as exc:
-            self.store.calendar_sync_error(key[0], self._sync_reason(exc), key[1])
-            self._report_sync_failure(key, exc)
-            raise
-        self.poll_failures.discard(key)
-
-    def _refresh_events(self, calendar: Record, token: str, start: str, end: str) -> None:
-        rows = self.pages(
-            f"{CALENDAR}/calendars/{quote(calendar['id'], safe='')}/events",
-            {"timeMin": start, "timeMax": end, "singleEvents": "true", "maxResults": 2500},
-            "items",
-            token,
-        )
-        events = [
-            google_event(calendar["account"], calendar, row)
-            for row in rows
-            if row.get("status") != "cancelled" and row.get("start") and row.get("end")
-        ]
-        self.store.sync_events(calendar["account"], calendar["id"], start, end, events)
-
-    def folders(self, account: str) -> list[Record]:
+    def folders(self, account: str, browse: bool = False) -> list[Record]:
         token = self.access(account)
+        fields = "id,name,capabilities(canAddChildren)"
+        if browse:
+            fields += ",parents"
         return [
-            {"id": row["id"], "name": row["name"]}
+            {
+                "id": row["id"], "name": row["name"],
+                **({
+                    "parent": next(iter(row.get("parents") or []), None),
+                    "writable": bool(row.get("capabilities", {}).get("canAddChildren")),
+                } if browse else {}),
+            }
             for row in self.pages(
                 f"{DRIVE}/files",
                 {
                     "q": "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
-                    "fields": "nextPageToken,files(id,name,capabilities(canAddChildren))",
+                    "fields": f"nextPageToken,files({fields})",
                     "supportsAllDrives": "true",
                     "includeItemsFromAllDrives": "true",
                     "pageSize": 1000,
@@ -533,10 +390,12 @@ class Google:
                 "files",
                 token,
             )
-            if row.get("capabilities", {}).get("canAddChildren")
+            if browse or row.get("capabilities", {}).get("canAddChildren")
         ]
 
     def add_folder(self, account: str, folder: str, kind: str, label: str = "") -> Record:
+        if kind not in {"video", "transcript", "summary"}:
+            raise ValueError("Choose the type of file to upload.")
         folder = folder.strip().rstrip("/")
         if folder.startswith("https://"):
             parts = urlsplit(folder)
@@ -548,12 +407,13 @@ class Google:
         token = self.access(account)
         details = request(
             f"{DRIVE}/files/{folder}?supportsAllDrives=true&"
-            "fields=id,name,mimeType,capabilities(canAddChildren)",
+            "fields=id,name,mimeType,trashed,capabilities(canAddChildren)",
             token=token,
         )[2]
-        if details["mimeType"] != "application/vnd.google-apps.folder" or not details.get(
-            "capabilities", {}
-        ).get("canAddChildren"):
+        if (
+            details.get("trashed") or details["mimeType"] != "application/vnd.google-apps.folder"
+            or not details.get("capabilities", {}).get("canAddChildren")
+        ):
             raise ValueError("The selected account cannot add files to this Google Drive folder.")
         item = {
             "id": uuid5(NAMESPACE_URL, f"{account}/{folder}/{kind}").hex,
@@ -673,6 +533,9 @@ class Google:
             return size
         last = headers.get("Range")
         return int(last.rsplit("-", 1)[1]) + 1 if last else 0
+
+    def verified_copy(self, dest: Record, saved: Record) -> Record | None:
+        return self._uploaded(self.access(dest["account"]), saved, dest)
 
     @staticmethod
     def _uploaded(token: str, saved: Record, dest: Record) -> Record | None:

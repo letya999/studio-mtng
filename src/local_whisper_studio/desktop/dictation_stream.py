@@ -314,11 +314,12 @@ class Recognition:
         return self.decoder.finish()
 
 
-def dictation_requests() -> Iterator[tuple[dict, Event]]:
-    queued: Queue[tuple[dict, Event] | None] = Queue()
+def dictation_requests() -> Iterator[tuple[dict, Event, Event]]:
+    queued: Queue[tuple[dict, Event, Event] | None] = Queue()
 
     def read() -> None:
         cancelled = Event()
+        paused = Event()
         for line in sys.stdin:
             try:
                 request = json.loads(line)
@@ -331,9 +332,12 @@ def dictation_requests() -> Iterator[tuple[dict, Event]]:
             if method == "pin":
                 cancelled.set()
                 cancelled = Event()
-            elif method in {"stopDelivery", "cancel"}:
+                paused = Event()
+            elif method == "stopDelivery":
+                paused.set()
+            elif method == "cancel":
                 cancelled.set()
-            queued.put((request, cancelled))
+            queued.put((request, cancelled, paused))
         cancelled.set()
         queued.put(None)
 
@@ -377,12 +381,17 @@ def serve(models_dir: Path) -> None:
 
     def pin(
         cancelled: Event, draft_only: bool = False, timeout: float = 1.25, method: str = "direct",
+        paused: Event | None = None,
     ) -> StreamingDelivery:
         if method not in {"direct", "ctrl-v", "ctrl-shift-v", "shift-insert", "draft"}:
             raise ValueError("Unknown dictation delivery method.")
         draft_only = draft_only or method == "draft"
         native = backend.native_focus() if backend is not None and not draft_only else None
-        fallback = DictationInput(backend, pin=False, cancelled=cancelled.is_set)
+
+        def stop_stream() -> bool:
+            return cancelled.is_set() or (paused is not None and paused.is_set())
+
+        fallback = DictationInput(backend, pin=False, cancelled=stop_stream)
         if native is None or backend is None:
             return StreamingDelivery(fallback, input_executor)
 
@@ -390,7 +399,7 @@ def serve(models_dir: Path) -> None:
             if cancelled.is_set() or backend.native_focus() != native:
                 return fallback
             insertion = DictationInput(
-                backend, previous_target=previous_target, cancelled=cancelled.is_set, method=method,
+                backend, previous_target=previous_target, cancelled=stop_stream, method=method,
             )
             return insertion if backend.native_focus() == native else fallback
 
@@ -402,7 +411,7 @@ def serve(models_dir: Path) -> None:
             insertion = fallback
         return StreamingDelivery(insertion, input_executor)
 
-    for request, cancelled in dictation_requests():
+    for request, cancelled, paused in dictation_requests():
         try:
             method, args = request["method"], request.get("args", {})
             result = None
@@ -417,7 +426,7 @@ def serve(models_dir: Path) -> None:
                     meeting_model = load(name, available).result()
                     meeting_streams.clear()
                 else:
-                    delivery = delivery or pin(cancelled)
+                    delivery = delivery or pin(cancelled, paused=paused)
                     terms = dictation_terms(args.get("dictionary", ""))
                     delivery.glossary = DictationGlossary(terms)
                     supported = {
@@ -473,6 +482,7 @@ def serve(models_dir: Path) -> None:
             elif method == "pin":
                 delivery = pin(
                     cancelled, args.get("draftOnly") is True, method=args.get("method", "direct"),
+                    paused=paused,
                 )
             elif method == "target":
                 result = {"confirmed": "", "draft": "", "target": pin(Event(), timeout=0.25).status}
@@ -485,7 +495,7 @@ def serve(models_dir: Path) -> None:
                 result["language"] = stream.language
                 result["languageDetected"] = stream.detected
             elif method == "finish" and stream is not None and delivery is not None:
-                result = delivery.update(stream.finish(), final=True)
+                result = delivery.finish(stream.finish(), cancelled.is_set)
                 result["language"] = stream.language
                 result["languageDetected"] = stream.detected
                 stream = None

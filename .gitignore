@@ -35,3 +35,4 @@ data/prompts/
 **/oauth/google-oauth.json
 **/oauth/*.tmp
 apps/desktop/resources/runtime/
+apps/desktop/resources/harness-packages/

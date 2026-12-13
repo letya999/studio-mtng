@@ -238,6 +238,35 @@ wheels = [
 ]
 
 [[package]]
+name = "extism"
+version = "1.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "extism-sys" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/cc/c6/573488066680ef80ba6a46ab5e0df42aa4beafac51d2c3cc140a062531af/extism-1.1.1.tar.gz", hash = "sha256:067bf4ebd89ba85681508a77eb7f213ab13d2dbd6e71dabdac5d9622c61ee1d1", size = 11589, upload-time = "2026-03-26T22:03:42.955Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e3/ac/f730be96df64fd3c85b0c24f16993181f72b72dfba3099ad86d49a55e7c0/extism-1.1.1-py3-none-any.whl", hash = "sha256:157692d7dc79cde6b1c9759eaf765f04b34b28e1f3a4a84507294c06081c8e5b", size = 11210, upload-time = "2026-03-26T22:03:42.092Z" },
+]
+
+[[package]]
+name = "extism-sys"
+version = "1.42.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cffi" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/82/9095192eec51ac3dc4c95895e598a01ac218d4112d225b084ee79e0af9f1/extism_sys-1.42.0-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:99b6eedcf1d2b5ddb03e68418cbb9ca71f7a4586f3779d1a5565ff7b7e2e6ac0", size = 9487964, upload-time = "2026-12-05T23:10:23.571Z" },
+    { url = "https://files.pythonhosted.org/packages/46/99/03496b15f1c6782a3b04de61888bb38988c6c9d5850623032605f2d757a8/extism_sys-1.42.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:e8ce6711edf7ac773a18fdfa3358543096b1163fd4c4404d022136e5f1b2092e", size = 8634514, upload-time = "2026-12-05T23:10:25.911Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/d7/091d67484f29f88d0c664ea3fbdb73ef7a94b80463339e82daf12a6dd4d5/extism_sys-1.42.0-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:b4dc7561452269d284e36a524d2d65f12c0fe4b83a4676444e5b39c1687eaad1", size = 10189973, upload-time = "2026-12-05T23:10:28.189Z" },
+    { url = "https://files.pythonhosted.org/packages/99/86/0a34c3af33739b6497a54858a1caaba4b225d1b3fcf638736681054cf275/extism_sys-1.42.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:af20473a481f4cddef89cabf752b8a68236aad971edc26fe2fc3c673f72980cf", size = 9851283, upload-time = "2026-12-05T23:10:30.26Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/68/e6d0fde9a0d6b1cd6cfad90f461b5f47156d83cb28b65a53f3e210731c4a/extism_sys-1.42.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:6e87378be498fa17ce5f9b05405a3fa67559e4e38fec2351599ccad50cdbd018", size = 10046646, upload-time = "2026-12-05T23:10:32.203Z" },
+    { url = "https://files.pythonhosted.org/packages/72/e0/0f46a9a4c884ee6f39bc17570fae1a67412ddaa9498583da4c7b5973f0c9/extism_sys-1.42.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:5cf4805c8ae55537d0c008704c28504e0085c7e8dc74cd51376ead751348b650", size = 10973072, upload-time = "2026-12-05T23:10:34.357Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/f5/5df48089952fa983cb2a5aae1f1567d1b80e3a214cb4e902389961003f3b/extism_sys-1.42.0-py3-none-win_amd64.whl", hash = "sha256:e8d87658e69d288bc6623268e071f7117635abfeca9f4a2ee82a22f5a1166ab5", size = 8503420, upload-time = "2026-12-05T23:10:36.603Z" },
+]
+
+[[package]]
 name = "filelock"
 version = "4.2.10"
 source = { registry = "https://pypi.org/simple" }
@@ -511,6 +540,7 @@ bundle = [
     { name = "pyinstaller" },
 ]
 desktop = [
+    { name = "extism" },
     { name = "keyring" },
     { name = "mcp" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
@@ -518,6 +548,7 @@ desktop = [
     { name = "websocket-client" },
 ]
 dev = [
+    { name = "extism" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
@@ -528,6 +559,8 @@ diarization = [
 
 [package.metadata]
 requires-dist = [
+    { name = "extism", marker = "extra == 'desktop'", specifier = ">=1.1,<2" },
+    { name = "extism", marker = "extra == 'dev'", specifier = ">=1.1,<2" },
     { name = "huggingface-hub", specifier = ">=0.23" },
     { name = "keyring", marker = "extra == 'desktop'", specifier = ">=25.6" },
     { name = "mcp", marker = "extra == 'desktop'", specifier = ">=1.26,<2" },

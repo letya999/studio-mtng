@@ -1,0 +1,58 @@
+{
+  "api": 1,
+  "id": "studio.bitrix24-calendar",
+  "name": "Bitrix24 Calendar",
+  "version": "1.1.0",
+  "origin": "https://bitrix24.com",
+  "auth": "webhook",
+  "write": false,
+  "connections": [
+    {
+      "id": "browser",
+      "kind": "browser",
+      "label": "Browser sign-in",
+      "label_ru": "Вход через браузер",
+      "help": "Sign in on Bitrix24. Your portal administrator must enable external MCP connections.",
+      "help_ru": "Войдите в Битрикс24. Администратор портала должен разрешить внешние MCP-подключения.",
+      "endpoint": "https://mcp.bitrix24.tech/mcp/",
+      "scopes": ["auth", "profile"],
+      "read_tools": [
+        "profile", "get_current_user", "user.current", "user_current", "get_profile",
+        "calendar.list_calendars", "calendar.section.get", "calendar_section_get",
+        "list_calendars", "get_calendars", "calendar_get_calendars",
+        "calendar.list_events", "calendar.search_events", "calendar.event.get", "calendar_event_get",
+        "list_calendar_events", "get_calendar_events", "search_calendar_events", "calendar_get_events"
+      ]
+    },
+    {
+      "id": "caldav",
+      "kind": "basic",
+      "label": "Portal address (CalDAV)",
+      "label_ru": "По адресу портала (CalDAV)",
+      "help": "Create a Calendar app password in your Bitrix24 profile under Security.",
+      "help_ru": "Создайте пароль приложения для календаря в разделе «Безопасность» вашего профиля Битрикс24."
+    },
+    {
+      "id": "mcp-token",
+      "kind": "token",
+      "label": "MCP connection token",
+      "label_ru": "Токен MCP-подключения",
+      "help": "In Bitrix24, open Applications → MCP connections → Get connection token.",
+      "help_ru": "В Битрикс24 откройте «Приложения» → «MCP-подключения» → «Получить токен подключения».",
+      "endpoint": "https://mcp.bitrix24.tech/mcp/",
+      "read_tools": [
+        "profile", "get_current_user", "user.current", "user_current", "get_profile",
+        "calendar.list_calendars", "calendar.section.get", "calendar_section_get",
+        "list_calendars", "get_calendars", "calendar_get_calendars",
+        "calendar.list_events", "calendar.search_events", "calendar.event.get", "calendar_event_get",
+        "list_calendar_events", "get_calendar_events", "search_calendar_events", "calendar_get_events"
+      ]
+    },
+    {
+      "id": "webhook",
+      "kind": "webhook",
+      "label": "Incoming webhook",
+      "label_ru": "Входящий вебхук"
+    }
+  ]
+}

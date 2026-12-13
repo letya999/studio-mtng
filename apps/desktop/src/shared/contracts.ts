@@ -12,11 +12,12 @@ export type LiveLine = { id: number; track: LiveTrack; offset: number; end: numb
 export type LiveMeetingText = { state: 'warming' | 'ready' | 'lagging' | 'unavailable'; lines: LiveLine[] }
 export type MeetingWidgetState = {
   id: string; title: string; source: string; active: boolean; elapsed: number; visible: boolean; expanded: boolean; live?: LiveMeetingText
+  paused?: boolean; notice?: string
 }
 export type FloatingGesture = 'move' | 'resize'
 export type MeetingWidgetCommand =
   | { action: 'open' | 'state' | 'agenda' | 'hide' | 'start' }
-  | { action: 'download' | 'stop'; id: string }
+  | { action: 'download' | 'stop' | 'pause' | 'resume'; id: string }
   | { action: 'expand'; expanded: boolean }
   | { action: 'gesture'; gesture: FloatingGesture; phase: 'start' | 'stop' }
   | { action: 'resize'; direction: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' }
@@ -36,14 +37,20 @@ export type TagColor = 'gray' | 'pink' | 'lilac' | 'blue' | 'sage' | 'sand'
 export type FileKind = 'media' | 'transcript' | 'oauth' | 'obs' | 'agent' | 'directory'
 export type SummaryPrompt = { id: string; name: string; body: string; filename?: string; version?: number; builtin?: boolean; problem?: string }
 export type PromptVersion = { version: number; name: string; body: string; created_at: string }
-export type Harness = 'codex' | 'claude' | 'opencode' | 'pi' | 'omp' | 'grok' | 'agy' | 'devin' | 'custom'
+export type Harness = string
+export type HarnessDetails = {
+  id: Harness; name: string; version: string; kind: 'cli' | 'api'
+  executable?: string; reasoning: boolean; models?: Record<string, string>; reasoningLevels?: string[]
+}
 export type SummaryAgent = {
   id: string; name: string; kind: 'cli' | 'api'; adapter?: Harness
   executable?: string; args?: string[]; base_url?: string; has_key?: boolean
-  model: string; reasoning: string; detected?: boolean
+  model: string; reasoning: string; detected?: boolean; harnessMissing?: boolean
 }
 export type SummarySettings = {
   prompts: SummaryPrompt[]; agents: SummaryAgent[]; default_prompt: string; default_agent: string
+  harnesses?: HarnessDetails[]
+  harnessPackages?: HarnessDetails[]
 }
 export type MeetingSummary = {
   id: string; status: 'running' | 'ready' | 'failed'; path: string | null; output_path?: string
@@ -84,11 +91,18 @@ export type Job = {
   summary_requested?: number
   transcript_path?: string | null
   summary_path?: string | null
+  transcript_url?: string | null
+  summary_url?: string | null
   video_path?: string | null
   video_url?: string | null
 }
 export type Meeting = {
   id: string
+  calendar_removed?: boolean
+  remote_id?: string
+  event_location?: string
+  description_html?: string
+  series?: string | null
   occurrence?: string
   organizer_copy?: boolean
   copy_ids?: string[]
@@ -116,19 +130,56 @@ export type Meeting = {
 }
 export type CalendarSyncError = 'network' | 'failed' | 'permission'
 export type Account = {
+  calendar_plugin?: string; calendar_write?: boolean
+  calendar_connected?: boolean; calendar_plugin_available?: boolean
+  calendar_auth?: 'password' | 'token' | 'webhook' | 'none'
+  calendar_connection?: string; calendar_login?: string; calendar_portal?: string
   id: string; email: string; name: string; full_drive: boolean; needs_sign_in?: boolean
   sync_error?: CalendarSyncError
 }
 export type WorkCalendar = {
+  plugin?: string; writable?: boolean; connected?: boolean
   id: string; account: string; name: string; color: string; primary: boolean
   selected?: boolean
   timeZone?: string; last_synced_at?: string; sync_error?: CalendarSyncError
 }
+export type CalendarConnectionMethod = {
+  id: string; kind: 'basic' | 'token' | 'browser' | 'webhook'; label: string
+  label_ru?: string | null; help?: string | null; help_ru?: string | null
+  endpoint?: string | null
+}
+export type CalendarConnector = {
+  api: number; id: string; name: string; version: string; origin: string
+  description?: string; description_ru?: string
+  auth: 'google' | 'password' | 'token' | 'webhook' | 'none'; write: boolean
+  oauth_url?: string | null
+  oauth_api?: string | null
+  connections?: CalendarConnectionMethod[]
+}
+export type StudioPluginTarget = { type: 'calendar' | 'harness'; id: string }
+export type PluginAccessChange = {
+  kind: 'network' | 'scope' | 'write' | 'credentials' | 'connection' | 'command'
+  value: string
+}
+export type PluginUpdate = { previous: string; additions: PluginAccessChange[]; reconnect: boolean; blocked?: boolean }
+export type CalendarPluginAccess = {
+  network: { url: string; kind: 'calendar' | 'signIn' | 'token' | 'identity' }[]
+  dynamic: boolean; write: boolean
+}
+export type PluginModuleReview = {
+  imports: string[]
+  problem?: 'malformed' | 'interface' | 'imports'
+}
+export type StudioPluginPreview = { digest: string; source: string; update: PluginUpdate } & (
+  { type: 'calendar'; manifest: CalendarConnector; access: CalendarPluginAccess; module: PluginModuleReview } |
+  { type: 'harness'; manifest: HarnessDetails & { description?: string; description_ru?: string }; environment: string[] }
+)
 export type MeetingFile = { name: string; path?: string; url?: string }
 export type SuggestedMeetingFile = { name: string; path: string; kind: 'media' | 'transcript' }
 export type Destination = {
   id: string; type: 'local' | 'drive'; kind: MediaKind; label: string; folder: string; account?: string
 }
+export type DriveFolder = { id: string; name: string; parent: string | null; writable: boolean }
 export type CalendarDrive = { folder: string; destinations: Partial<Record<MediaKind, string>> }
 export type Model = {
   id: string; role: string; path: string; bytes: number; ready: boolean
@@ -162,6 +213,7 @@ export type Preferences = {
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
   calendar_colors?: Record<string, string>
   capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
+  meeting_panel_protected?: boolean
   call_diarize?: boolean
   detectors?: Record<string, DetectionMode>
   calendar_detectors?: Record<string, DetectionMode>
@@ -195,6 +247,8 @@ export type Snapshot = {
   summaries?: Record<string, MeetingSummary>
   calendars: WorkCalendar[]
   accounts: Account[]
+  calendar_accounts?: Account[]
+  calendar_plugins?: CalendarConnector[]
   destinations: Destination[]
   calls?: DetectedCall[]
   chrome_connected?: boolean
@@ -206,6 +260,7 @@ export type Snapshot = {
   obs: {
     connected: boolean; recording: boolean; started: string; origin: string
     binary: string; problem: string
+    paused?: boolean; elapsed?: number
   }
   settings: Preferences
   dictation_trace?: boolean
@@ -213,6 +268,7 @@ export type Snapshot = {
   recording?: {
     active: boolean; started: string; backend: 'native' | 'obs'; id?: string
     mode?: CaptureMode; loopback?: boolean; call?: string; client?: string
+    paused?: boolean; elapsed?: number
     panel?: MeetingPanel
     live?: LiveMeetingText
     metadata?: Record<string, unknown>
@@ -246,7 +302,7 @@ export type Transcript = {
   attendee_contacts?: AttendeeContact[]
   meeting_panel?: MeetingPanel
   exports: { kind: MediaKind; path?: string; url?: string; destination: string; name?: string
-    stale?: boolean; pending?: boolean; error?: string }[]
+    stale?: boolean; pending?: boolean; error?: string; verified?: boolean }[]
 }
 export type StudioEvent = {
   event: string
@@ -280,7 +336,7 @@ export interface Desktop {
   logs(): Promise<DiagnosticEntry[]>
   captureChunk(bytes: Uint8Array): Promise<void>
   captureLive(track: LiveTrack, pcm: Float32Array, offset: number): Promise<void>
-  captureEnded(): void
+  captureEnded(reason: 'recorder' | 'write' | 'screen' | 'microphone' | 'loopback', continuing?: boolean): void
   pcmProbe(start: boolean): Promise<void>
   dictation(command: DictationCommand, value?: Float32Array | string | boolean): Promise<DictationUpdate | undefined>
   meetingWidget<T = void>(command: MeetingWidgetCommand): Promise<T>

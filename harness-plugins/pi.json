@@ -1,0 +1,34 @@
+{
+  "api": 1,
+  "id": "pi",
+  "name": "Pi",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "pi",
+    "directories": [
+      ".bun/bin",
+      ".local/bin"
+    ]
+  },
+  "args": [
+    "--no-session",
+    "--no-tools",
+    "--no-extensions",
+    "--no-skills",
+    "--no-context-files",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "-p",
+    "@{prompt_file}"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--thinking",
+    "{reasoning}"
+  ]
+}

@@ -85,7 +85,7 @@ def _conference_links(raw: Record) -> list[str]:
     return list(dict.fromkeys(links))
 
 
-def google_event(account: str, calendar: Record, raw: Record) -> Record:
+def calendar_event(account: str, calendar: Record, raw: Record) -> Record:
     def boundary(item: Record) -> str:
         name = item.get("timeZone") or calendar.get("timeZone") or "UTC"
         try:
@@ -108,7 +108,8 @@ def google_event(account: str, calendar: Record, raw: Record) -> Record:
     if original and series:
         key = f"{series}/{boundary(original)}"
     uid = raw.get("iCalUID")
-    occurrence = f"google/{uid}" if uid else ""
+    namespace = calendar.get("occurrence_namespace") or calendar.get("plugin") or "google"
+    occurrence = f"{namespace}/{uid}" if uid else ""
     if occurrence and original:
         occurrence += "/" + (original.get("date") or boundary(original))
     description = Description()
@@ -116,6 +117,8 @@ def google_event(account: str, calendar: Record, raw: Record) -> Record:
     links = _conference_links(raw)
     return {
         "id": uuid5(NAMESPACE_URL, f"{account}/{calendar['id']}/{key}").hex,
+        "remote_id": raw["id"],
+        "remote_version": raw.get("etag"),
         "occurrence": occurrence,
         "organizer_copy": bool(raw.get("organizer", {}).get("self")),
         "series": (
@@ -129,6 +132,7 @@ def google_event(account: str, calendar: Record, raw: Record) -> Record:
         "title": raw.get("summary") or "",
         "description": "".join(description.parts).strip(),
         "description_html": raw.get("description") or "",
+        "event_location": raw.get("location") or "",
         "attendees": [
             a.get("displayName") or a["email"]
             for a in raw.get("attendees", [])

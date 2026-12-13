@@ -1,11 +1,228 @@
 import { expect, test } from '@playwright/test'
 import { messages as words } from '../src/shared/i18n'
-import { detectedCall, driveFolder, finished, job, meeting, pendingJob } from './desktopFixture'
+import { calendarPlugin, detectedCall, driveFolder, finished, harnessPluginPath, job, meeting, pendingJob, pluginUpdatePath } from './desktopFixture'
 import type {} from './harness'
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/tests/harness.html')
   await page.evaluate(() => window.testHarness.render('App'))
+})
+
+test('install an external calendar plugin and copy a meeting into its calendar', async ({ page }) => {
+  const workspace = page.getByRole('navigation', { name: words.workspace })
+  await workspace.getByRole('button', { name: words.settings }).click()
+  await expect(page.getByRole('button', { name: words.installStudioPlugin, exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: words.plugins, exact: true }).click()
+  await page.getByRole('button', { name: words.installStudioPlugin, exact: true }).click()
+  await page.getByRole('dialog', { name: words.pluginReview })
+    .getByRole('button', { name: words.pluginInstallConfirm }).click()
+  await expect(page.getByText('Fixture Calendar', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.calendars, exact: true }).click()
+  await page.getByRole('button', { name: words.calendarAddAccount + ' · Fixture Calendar', exact: true }).click()
+  await expect(page.getByLabel(words.calendarAccountName)).toHaveCount(0)
+  await expect(page.getByLabel(words.calendarAppPassword)).toHaveCount(0)
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'openLink')?.fields))
+    .toEqual({ url: 'https://signin.example.test/authorize' })
+  await page.getByLabel(words.calendarAccessToken).fill('fixture-oauth-token')
+  await page.locator('form').getByRole('button', { name: words.connect, exact: true }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'calendarPluginConnect')?.fields))
+    .toEqual({ plugin: 'test.calendar', login: '', token: 'fixture-oauth-token' })
+  await expect(page.getByText('person@example.test', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.backFromSettings, exact: true }).click()
+  await page.getByText(meeting.title, { exact: true }).first().click()
+  await page.getByRole('button', { name: words.meetingActions }).click()
+  await page.getByRole('menuitem', { name: words.copyCalendarEvent }).click()
+  const copy = page.getByRole('dialog', { name: words.copyCalendarEvent })
+  await copy.getByLabel(words.calendars).selectOption({ label: 'Personal DAV Import · person@example.test' })
+  await copy.getByRole('button', { name: words.save }).click()
+  await expect(copy).toBeHidden()
+  await expect(page.getByRole('dialog', { name: meeting.title })).toContainText('Personal DAV Import')
+})
+
+test('connect Bitrix24 by webhook and remove only its plugin', async ({ page }) => {
+  const plugin = { api: 1, id: 'studio.bitrix24-calendar', name: 'Bitrix24 Calendar',
+    version: '1.0.0', origin: 'https://bitrix24.com', auth: 'webhook' as const, write: false }
+  await page.evaluate((connector) => {
+    window.testHarness.snapshot.calendar_plugins = [connector]
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, plugin)
+  await page.getByRole('navigation', { name: words.workspace })
+    .getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.calendarAddAccount + ' · ' + plugin.name }).click()
+  const webhook = page.getByLabel(words.calendarWebhookUrl)
+  await expect(webhook).toHaveAttribute('type', 'password')
+  await expect(page.getByLabel(words.calendarAccountName)).toHaveCount(0)
+  const url = 'https://office.example.test/rest/42/fixture/'
+  await webhook.fill(url)
+  await page.locator('form').getByRole('button', { name: words.connect, exact: true }).click()
+  await expect(page.getByText('person@example.test', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'calendarPluginConnect')?.fields))
+    .toEqual({ plugin: plugin.id, login: '', token: url })
+
+  await page.getByRole('button', { name: words.plugins, exact: true }).click()
+  const actions = page.getByRole('button', { name: words.pluginActions + ' · ' + plugin.name })
+  const remove = page.getByRole('menuitem', { name: words.removeCalendarPlugin })
+  const dialog = page.getByRole('dialog', { name: words.removeCalendarPlugin })
+  await actions.click()
+  await remove.click()
+  await expect(dialog).toContainText('person@example.test')
+  await dialog.getByRole('button', { name: words.cancel }).click()
+  await expect(actions).toBeVisible()
+  await actions.click()
+  await remove.click()
+  await dialog.getByRole('button', { name: words.removeCalendarPlugin, exact: true }).click()
+  await expect(actions).toHaveCount(0)
+  await page.getByRole('button', { name: words.calendars, exact: true }).click()
+  await expect(page.getByRole('heading', { name: words.calendarPluginUnavailable })).toBeVisible()
+  await expect(page.getByText('person@example.test', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.filter(({ name }) => name === 'removeStudioPlugin')
+    .map(({ fields }) => fields))).toEqual([{ type: 'calendar', id: plugin.id }])
+})
+
+test('review the version and approve added permissions before updating a calendar plugin', async ({ page }) => {
+  await page.evaluate(({ connector, path }) => {
+    window.testHarness.snapshot.calendar_plugins = [{ ...connector, write: false }]
+    window.testHarness.calendarPluginPicker.path = path
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, { connector: calendarPlugin, path: pluginUpdatePath })
+  await page.getByRole('navigation', { name: words.workspace }).getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.plugins, exact: true }).click()
+  await page.getByRole('button', { name: words.pluginActions + ' · Fixture Calendar' }).click()
+  await page.getByRole('menuitem', { name: words.pluginUpdateFile }).click()
+  const review = page.getByRole('dialog', { name: words.pluginReview })
+  await expect(review).toContainText('1.0.0 → 2.0.0')
+  await expect(review.getByRole('listitem')).toHaveText(words.pluginWriteCalendar)
+  const update = review.getByRole('button', { name: words.pluginUpdate })
+  await expect(update).toBeDisabled()
+  await review.getByRole('checkbox', { name: words.pluginGrantAccess }).check()
+  await update.click()
+  await expect(review).toBeHidden()
+  await expect(page.getByRole('region', { name: words.pluginCalendars })).toContainText('2.0.0')
+  expect(await page.evaluate(() => window.testHarness.calls
+    .filter(({ name }) => name === 'previewStudioPlugin' || name === 'installStudioPlugin')))
+    .toEqual([{ name: 'previewStudioPlugin', fields: { id: calendarPlugin.id, type: 'calendar' } },
+      { name: 'installStudioPlugin', fields: { digest: 'fixture-calendar-next', approve: true } }])
+})
+
+test('a plugin declares browser sign-in and a CalDAV fallback', async ({ page }) => {
+  const plugin = { ...calendarPlugin, auth: 'none' as const, oauth_url: null, connections: [
+    { id: 'browser', kind: 'browser' as const, label: 'Browser sign-in' },
+    { id: 'dav', kind: 'basic' as const, label: 'Use portal address' },
+  ] }
+  await page.evaluate((connector) => {
+    window.testHarness.snapshot.calendar_plugins = [connector]
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, plugin)
+  await page.getByRole('navigation', { name: words.workspace })
+    .getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.calendarAddAccount + ' · ' + plugin.name }).click()
+  await expect(page.getByLabel(words.calendarAppPassword)).toHaveCount(0)
+  await page.getByRole('button', { name: words.calendarBrowserSignIn }).click()
+  await expect(page.getByRole('alert')).toHaveText('Calendar tools are unavailable on this portal.')
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'openLink')?.fields))
+    .toEqual({ url: 'https://signin.example.test/oauth' })
+  await page.getByLabel(words.calendarConnectionMethod).selectOption('dav')
+  await page.getByRole('textbox', { name: words.calendarPortal, exact: true }).fill('office.example.test')
+  await page.getByLabel(words.calendarAccountName).fill('person')
+  await page.getByLabel(words.calendarAppPassword).fill('fixture-dav')
+  await page.locator('form').getByRole('button', { name: words.connect, exact: true }).click()
+  await expect(page.getByText('person@example.test', { exact: true })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'calendarPluginConnect')?.fields))
+    .toEqual({ plugin: plugin.id, connection: 'dav', portal: 'office.example.test',
+      login: 'person', password: 'fixture-dav' })
+})
+
+test('calendar sync can pause and resume while preserving the recording attached to its meeting', async ({ page }) => {
+  await page.evaluate((googlePlugin) => {
+    const { snapshot } = window.testHarness
+    snapshot.calendar_plugins = [googlePlugin]
+    snapshot.calendar_accounts = snapshot.accounts.map((account) => ({
+      ...account, calendar_plugin: googlePlugin.id, calendar_plugin_available: true,
+    }))
+    snapshot.google_oauth_path = 'C:/fixture/client.json'
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, { ...calendarPlugin, id: 'studio.google-calendar', name: 'Google Calendar', auth: 'google' as const,
+    oauth_url: undefined })
+  await page.getByText(meeting.title, { exact: true }).first().click()
+  await page.getByRole('button', { name: words.meetingActions }).click()
+  await page.getByRole('menuitem', { name: words.copyCalendarEvent }).click()
+  const copy = page.getByRole('dialog', { name: words.copyCalendarEvent })
+  await expect(copy).toContainText(words.calendarNoWritableTarget)
+  await expect(copy.getByRole('button', { name: words.save, exact: true })).toHaveCount(0)
+  await copy.getByRole('button', { name: words.calendarOpenSettings }).click()
+
+  const account = page.locator('details.account').filter({ hasText: 'team@north.example' })
+  await expect(account).toHaveCount(1)
+  await account.locator('summary').first().click()
+  const toggle = account.getByRole('checkbox', { name: words.calendarSync + ' · Release calendar' })
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  await expect(account.getByText(words.calendarAllPaused, { exact: true })).toBeVisible()
+  await account.getByRole('button', { name: words.calendarPause }).click()
+  await expect(account.getByText(words.calendarDisconnected, { exact: true })).toBeVisible()
+  await expect(toggle).toHaveCount(0)
+  const removeCalendar = account.getByRole('button', { name: words.calendarRemoveCalendar + ' · Release calendar' })
+  await removeCalendar.focus()
+  await expect(removeCalendar.getByText(words.calendarRemoveAction, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.backFromSettings }).click()
+  await expect(page.getByText(meeting.title, { exact: true })).toHaveCount(0)
+
+  await page.getByRole('navigation', { name: words.workspace }).getByRole('button', { name: words.settings }).click()
+  await account.locator('summary').first().click()
+  await account.getByRole('button', { name: words.googleSignInAgain }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'authorize')?.fields))
+    .toEqual({ calendar_plugin: 'studio.google-calendar', account: '1' })
+  await account.getByRole('button', { name: words.calendarResume }).click()
+  await expect(account.getByText(words.calendarAllPaused, { exact: true })).toBeVisible()
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await expect(account.getByText(words.calendarSyncActive, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.backFromSettings }).click()
+  await page.getByText(meeting.title, { exact: true }).first().click()
+  await page.getByRole('button', { name: words.goToLibraryRecording }).click()
+  await expect(page.getByRole('heading', { name: job.title })).toBeVisible()
+})
+
+test('remove a calendar and its paused account from Studio while keeping the linked recording', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 720 })
+  await page.evaluate((plugin) => {
+    const { snapshot } = window.testHarness
+    snapshot.calendar_plugins = [plugin]
+    snapshot.calendar_accounts = snapshot.accounts.map((account) => ({
+      ...account, calendar_plugin: plugin.id, calendar_plugin_available: true,
+    }))
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
+  }, calendarPlugin)
+  const workspace = page.getByRole('navigation', { name: words.workspace })
+  await workspace.getByRole('button', { name: words.settings }).click()
+  const account = page.locator('details.account').filter({ hasText: 'team@north.example' })
+  await account.locator('summary').first().click()
+  const removeCalendar = account.getByRole('button', { name: words.calendarRemoveCalendar + ' · Release calendar' })
+  await removeCalendar.click()
+  const calendarDialog = page.getByRole('dialog', { name: words.calendarRemoveCalendar, exact: true })
+  await calendarDialog.getByRole('button', { name: words.cancel }).click()
+  await expect(removeCalendar).toBeVisible()
+  await removeCalendar.click()
+  await calendarDialog.getByRole('button', { name: words.calendarRemoveCalendar, exact: true }).click()
+  await expect(removeCalendar).toHaveCount(0)
+  await expect(account).toBeVisible()
+  await page.getByRole('button', { name: words.backFromSettings }).click()
+  await expect(page.getByText(meeting.title, { exact: true })).toHaveCount(0)
+
+  await workspace.getByRole('button', { name: words.settings }).click()
+  await account.locator('summary').first().click()
+  await account.getByRole('button', { name: words.calendarPause }).click()
+  await expect(account.getByText(words.calendarDisconnected)).toBeVisible()
+  await account.getByRole('button', { name: words.calendarRemoveAccountAction, exact: true }).click()
+  const accountDialog = page.getByRole('dialog', { name: words.calendarRemoveAccount })
+  await accountDialog.getByRole('button', { name: words.calendarRemoveAccount }).click()
+  await expect(account).toHaveCount(0)
+  await expect(page.getByText('team@line.example')).toBeVisible()
+  await page.getByRole('button', { name: words.backFromSettings }).click()
+  await workspace.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByText(job.title, { exact: true }).first().click()
+  await expect(page.getByRole('tabpanel', { name: words.meetingDetailsTab })).toContainText(meeting.description)
 })
 
 test('Advanced settings display Chrome connection status and copy the full setup', async ({ page }) => {
@@ -114,7 +331,7 @@ test('choose a detected calendar event, see active audio, and send its materials
   await expect(page.getByRole('region', { name: words.drive }).getByText('Synthetic QA · other@example.test').last()).toBeVisible()
 })
 
-test('meeting panel can start a recording and close while capture continues', async ({ page }) => {
+test('meeting panel can pause, close and reopen with the same recording', async ({ page }) => {
   await page.evaluate(() => {
     window.testHarness.snapshot.recording = { active: false, backend: 'native', started: '' }
     return window.testHarness.render('MeetingWidget')
@@ -124,9 +341,18 @@ test('meeting panel can start a recording and close while capture continues', as
   await expect(widget.getByRole('status')).toHaveText(words.meetingRecordingIdle)
   await widget.getByRole('button', { name: words.startRecording, exact: true }).click()
   await expect(widget.getByRole('button', { name: words.stopRecording, exact: true })).toBeVisible()
+  const capture = await page.evaluate(() => window.testHarness.snapshot.recording?.id)
+  await widget.getByRole('button', { name: words.pauseRecording }).click()
+  await expect(widget.getByRole('button', { name: words.resumeRecording })).toBeVisible()
   await widget.getByRole('button', { name: words.close, exact: true }).click()
   await expect(widget).toBeHidden()
-  expect(await page.evaluate(() => window.testHarness.snapshot.recording?.active)).toBe(true)
+  await page.evaluate(() => window.studio!.meetingWidget({ action: 'open' }))
+  await widget.getByRole('button', { name: words.resumeRecording }).click()
+  await expect(widget.getByRole('button', { name: words.pauseRecording })).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.snapshot.recording)).toMatchObject({ active: true, id: capture, paused: false })
+  await widget.getByRole('button', { name: words.stopRecording, exact: true }).click()
+  await expect(widget.getByRole('status').filter({ hasText: words.meetingRecordingEnded })).toBeVisible()
+  await expect(widget.getByRole('button', { name: words.startRecording, exact: true })).toBeVisible()
 })
 
 test('calendar keeps cached meetings visible and groups failed calendars under one retry', async ({ page }) => {
@@ -262,6 +488,10 @@ test('leaving Recording settings stops the PCM microphone test', async ({ page }
   await page.evaluate(() => window.testHarness.mockPcmMicrophone())
   await page.getByRole('button', { name: words.settings, exact: true }).click()
   await page.getByRole('button', { name: words.recordingMode, exact: true }).click()
+  const protection = page.getByRole('checkbox', { name: words.hideMeetingPanelFromShare })
+  await expect(protection).not.toBeChecked()
+  await protection.check()
+  await expect.poll(() => page.evaluate(() => window.testHarness.snapshot.settings.meeting_panel_protected)).toBe(true)
   await page.getByRole('button', { name: words.pcmStart }).click()
   await expect(page.getByText(words.pcmListening)).toBeVisible()
   await page.getByRole('button', { name: words.appearance, exact: true }).click()
@@ -316,6 +546,9 @@ test('dragging the floating microphone leaves dictation running and the controls
   const widget = page.getByRole('main')
   const stop = page.getByRole('button', { name: words.stopRecording, exact: true })
   const expand = page.getByRole('button', { name: words.dictationExpand })
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.some(
+    ({ name }) => name === 'dictation.firstPacket',
+  ))).toBe(true)
   await stop.hover()
   const bounds = (await stop.boundingBox())!
   await page.mouse.down()
@@ -476,9 +709,9 @@ test('save calendar details for an automatically queued recording and relink it 
 test('edit a prompt in source, preview its table and restore a saved revision', async ({ page }) => {
   await page.getByRole('button', { name: words.prompts, exact: true }).click()
   await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
-  await page.getByRole('button', { name: words.markdownSource, exact: true }).click()
+  await page.getByRole('button', { name: 'Markdown', exact: true }).click()
   await page.getByRole('textbox', { name: words.promptText }).fill('| Current |\n| --- |\n| Plan |')
-  await page.getByRole('button', { name: words.markdownPreview, exact: true }).click()
+  await page.getByRole('button', { name: words.agendaRich, exact: true }).click()
   await expect(page.getByRole('cell', { name: 'Plan' })).toBeVisible()
   await page.getByRole('button', { name: words.save, exact: true }).click()
   await expect(page.getByText(/Version 2/)).toBeVisible()
@@ -489,10 +722,101 @@ test('edit a prompt in source, preview its table and restore a saved revision', 
   await expect(page.getByText(/Version 3/)).toBeVisible()
 })
 
+test('import a prompt folder and save changes made in the rich checklist', async ({ page }) => {
+  await page.getByRole('button', { name: words.prompts, exact: true }).click()
+  await page.getByRole('button', { name: words.importPromptFolder }).click()
+  await expect(page.getByRole('status')).toContainText(words.importedPrompts.replace('{count}', '1'))
+  await expect(page.getByRole('status')).toContainText(words.failedPrompts.replace('{count}', '1'))
+  await page.getByRole('button', { name: 'Weekly planning', exact: true }).click()
+  const editor = page.getByRole('textbox', { name: words.promptText })
+  await expect(editor.getByRole('cell', { name: 'Plan' })).toBeVisible()
+  await editor.getByRole('checkbox', { name: 'Check milestones' }).check()
+  await page.getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByText(/Version 2/)).toBeVisible()
+  await page.getByRole('navigation', { name: words.prompts }).getByRole('button', { name: /^Release notes/ }).click()
+  await page.getByRole('button', { name: 'Weekly planning', exact: true }).click()
+  await expect(editor.getByRole('checkbox', { name: 'Check milestones' })).toBeChecked()
+  const saved = await page.evaluate(() => window.testHarness.calls.find(({ name }) => name === 'saveSummaryPrompt')?.fields)
+  expect(saved).toMatchObject({ id: 'imported', version: 1, body: expect.stringContaining('[x] Check milestones') })
+})
+
+test('a confirmed harness plugin appears as a selectable CLI adapter', async ({ page }) => {
+  const workspace = page.getByRole('navigation', { name: words.workspace })
+  await workspace.getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.plugins, exact: true }).click()
+  await page.evaluate((path) => { window.testHarness.calendarPluginPicker.path = path }, harnessPluginPath)
+  await page.getByRole('button', { name: words.installStudioPlugin, exact: true }).click()
+  await expect(page.getByRole('dialog', { name: words.pluginReview })).toContainText('Fixture CLI')
+  await expect(page.getByText(words.harnessRunsExecutable.replace('{name}', 'fixture'))).toBeVisible()
+  await page.getByRole('dialog', { name: words.pluginReview })
+    .getByRole('button', { name: words.pluginInstallConfirm, exact: true }).click()
+  await expect(page.getByRole('status')).toHaveText('Installed Fixture CLI')
+  await page.getByRole('button', { name: words.backFromSettings, exact: true }).click()
+  await workspace.getByRole('button', { name: words.aiAgents, exact: true }).click()
+  await page.getByRole('button', { name: words.addCliAgent }).click()
+  await expect(page.getByRole('combobox', { name: words.agentAdapter }).getByRole('option', { name: 'Fixture CLI' }))
+    .toHaveAttribute('value', 'fixture-cli')
+  await page.getByRole('button', { name: words.close, exact: true }).click()
+  await workspace.getByRole('button', { name: words.settings }).click()
+  await page.getByRole('button', { name: words.plugins, exact: true }).click()
+  await page.getByRole('button', { name: words.pluginActions + ' · Fixture CLI' }).click()
+  await page.getByRole('menuitem', { name: words.removeCalendarPlugin }).click()
+  await page.getByRole('dialog', { name: words.removeCalendarPlugin })
+    .getByRole('button', { name: words.removeCalendarPlugin }).click()
+  await expect(page.getByRole('region', { name: words.aiAgents })).not.toContainText('Fixture CLI')
+  await expect(page.getByRole('region', { name: words.aiAgents })).toContainText('Codex')
+})
+
+test('a supplied harness can update, retain connection settings through removal, and reinstall', async ({ page }) => {
+  const workspace = page.getByRole('navigation', { name: words.workspace })
+  const plugins = page.getByRole('button', { name: words.plugins, exact: true })
+  const menu = page.getByRole('button', { name: words.pluginActions + ' · Codex', exact: true })
+  const review = page.getByRole('dialog', { name: words.pluginReview })
+  await workspace.getByRole('button', { name: words.settings }).click()
+  await plugins.click()
+  await menu.click()
+  await expect(page.getByRole('menuitem', { name: words.pluginUpdateFile })).toBeVisible()
+  await page.getByRole('menuitem', { name: words.pluginUpdateFromStudio }).click()
+  await expect(review).toContainText('1.0.0 → 1.1.0')
+  await review.getByRole('button', { name: words.pluginUpdate }).click()
+  await expect(review).toBeHidden()
+
+  await menu.click()
+  await page.getByRole('menuitem', { name: words.harnessConfigureConnection }).click()
+  const editor = page.getByRole('dialog', { name: words.editAgent })
+  await expect(editor.getByRole('combobox', { name: words.agentAdapter, exact: true })).toHaveValue('codex')
+  await editor.getByRole('textbox', { name: words.agentPath }).fill('C:/Tools/codex.exe')
+  await editor.getByRole('textbox', { name: words.agentArgs }).fill('--config\ncustom=true')
+  await editor.getByLabel(words.agentModel).fill('private-model')
+  await editor.getByRole('combobox', { name: words.agentReasoning, exact: true }).selectOption('medium')
+  await editor.getByRole('button', { name: words.save }).click()
+  await expect(editor).toBeHidden()
+
+  await plugins.click()
+  await menu.click()
+  await page.getByRole('menuitem', { name: words.removeCalendarPlugin }).click()
+  const removal = page.getByRole('dialog', { name: words.removeCalendarPlugin })
+  await expect(removal).toContainText(words.pluginConnectionsIntact)
+  await removal.getByRole('button', { name: words.removeCalendarPlugin }).click()
+  await expect(menu).toHaveCount(0)
+
+  await page.getByRole('button', { name: words.pluginInstallConfirm + ' · Codex' }).click()
+  await expect(review).toContainText('1.1.0')
+  await review.getByRole('button', { name: words.pluginInstallConfirm, exact: true }).click()
+  await expect(review).toBeHidden()
+  await menu.click()
+  await page.getByRole('menuitem', { name: words.harnessConfigureConnection }).click()
+  await expect(editor.getByRole('textbox', { name: words.agentPath })).toHaveValue('C:/Tools/codex.exe')
+  await expect(editor.getByRole('textbox', { name: words.agentArgs })).toHaveValue('--config\ncustom=true')
+  await expect(editor.getByLabel(words.agentModel)).toHaveValue('private-model')
+  await expect(editor.getByRole('combobox', { name: words.agentReasoning, exact: true })).toHaveValue('medium')
+})
+
 test('link an inbox recording to a meeting and queue it for transcription', async ({ page }) => {
   await page.evaluate((id) => {
     window.testHarness.snapshot.jobs = window.testHarness.snapshot.jobs.map((item) =>
       item.id === id ? { ...item, state: 'failed', error: 'Transcription failed' } : item)
+    window.testHarness.emitStudioEvent({ event: 'sync', data: {} })
   }, pendingJob.id)
   await page.getByRole('button', { name: new RegExp('^' + words.inbox) }).click()
   await page.getByRole('button', { name: /Pending recording/ }).click()
@@ -548,6 +872,84 @@ test('open the export dialog from library row actions', async ({ page }) => {
   await page.getByRole('menuitem', { name: words.exportFiles }).click()
   await expect(page.getByRole('dialog', { name: words.exportFiles })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Launch recording' })).toBeVisible()
+})
+
+test('upload each meeting file to Drive and offer removal after verification', async ({ page }) => {
+  await page.evaluate(({ drive, account, summary }) => {
+    const { snapshot, emitStudioEvent } = window.testHarness
+    snapshot.summaries = { [summary.id]: summary }
+    snapshot.destinations = [
+      { ...drive, id: 'drive-video', kind: 'video', account },
+      { ...drive, id: 'drive-transcript', kind: 'transcript', account },
+      { ...drive, id: 'drive-summary', kind: 'summary', account },
+      { ...drive, id: 'local-summary', kind: 'summary', type: 'local', label: 'Local summaries' },
+    ]
+    emitStudioEvent({ event: 'sync', data: {} })
+  }, { drive: driveFolder, account: meeting.account, summary: finished })
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await expect(page.getByRole('menuitem', { name: words.uploadToDrive })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  const transfer = page.getByRole('dialog', { name: words.exportFiles })
+  await expect(transfer).toBeVisible()
+  await expect(transfer.getByRole('option', { name: /Local summaries/ })).toHaveCount(1)
+  await transfer.getByRole('radio', { name: words.drive }).check()
+  await expect(transfer.getByRole('option', { name: /Local summaries/ })).toHaveCount(0)
+  for (const kind of ['video', 'transcript', 'summary']) {
+    const file = transfer.locator(`[data-export-kind=${kind}]`)
+    await file.getByRole('combobox').selectOption('drive-' + kind)
+    await file.getByRole('button', { name: words.upload, exact: true }).click()
+  }
+  expect(await page.evaluate(() => window.testHarness.calls.filter((call) => call.name === 'export')
+    .map((call) => call.fields?.destination))).toEqual(['drive-video', 'drive-transcript', 'drive-summary'])
+  await expect(transfer.getByRole('button', { name: words.removeDriveOriginal })).toHaveCount(0)
+
+  await page.evaluate(() => window.testHarness.finishDriveUpload('drive-summary'))
+  const remove = transfer.getByRole('button', { name: words.removeDriveOriginal })
+  await remove.click()
+  const confirm = page.getByRole('dialog', { name: words.confirmDriveRemoval })
+  await expect(confirm.getByText('/test/meeting-summary.md', { exact: true })).toBeVisible()
+  await confirm.getByRole('button', { name: words.cancel }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.some((call) => call.name === 'removeDriveOriginal'))).toBe(false)
+  await remove.click()
+  await confirm.getByRole('button', { name: words.deleteItem }).click()
+  await expect(transfer.locator('[data-export-kind=summary]')).toHaveCount(0)
+  await expect(transfer.getByRole('button', { name: words.openInDrive })).toBeVisible()
+  await expect(remove).toHaveCount(0)
+  await transfer.getByRole('button', { name: words.later }).click()
+  await page.getByRole('tab', { name: words.summaryTask }).click()
+  await page.getByRole('button', { name: words.openInDrive }).click()
+  expect(await page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'openLink')?.fields))
+    .toEqual({ url: 'https://drive.google.com/file/d/drive-summary' })
+})
+
+test('browse existing Drive folders and upload without any saved destinations', async ({ page }) => {
+  await page.evaluate((account) => {
+    const { snapshot, emitStudioEvent } = window.testHarness
+    snapshot.destinations = []
+    snapshot.accounts = [{ id: account, email: 'work@example.test', name: 'Work', full_drive: true }]
+    emitStudioEvent({ event: 'sync', data: {} })
+  }, meeting.account)
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  const transfer = page.getByRole('dialog', { name: words.exportFiles })
+  await transfer.getByRole('radio', { name: words.drive }).check()
+  const transcript = transfer.locator('[data-export-kind=transcript]')
+  await transcript.getByRole('button', { name: words.browseDriveFolders }).click()
+  const picker = page.getByRole('dialog', { name: words.driveFolderList })
+  await picker.getByRole('button', { name: /Projects/ }).click()
+  await expect(picker.getByRole('button', { name: words.driveUseFolder })).toBeDisabled()
+  await picker.getByRole('button', { name: 'Weekly calls' }).click()
+  await picker.getByRole('button', { name: words.driveUseFolder }).click()
+  await expect(transcript.locator('option:checked')).toContainText('Weekly calls · work@example.test')
+  await transcript.getByRole('button', { name: words.upload, exact: true }).click()
+  const calls = await page.evaluate(() => window.testHarness.calls)
+  expect(calls.find((item) => item.name === 'driveFolder')?.fields)
+    .toEqual({ account: meeting.account, folder: 'weekly', kind: 'transcript' })
+  expect(calls.find((item) => item.name === 'export')?.fields?.destination).toBe('picked-weekly')
 })
 
 test('rename a recording from the library actions', async ({ page }) => {
@@ -791,6 +1193,14 @@ test('edit recording tags and rename a tag across recordings', async ({ page }) 
     window.testHarness.snapshot.tag_catalog = ['Release', 'Ops']
   }, { first: job.id, second: pendingJob.id })
   await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: 'Launch recording' })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.editRecordingTags }).click()
+  const rowPicker = page.getByRole('dialog', { name: words.editRecordingTags })
+  await rowPicker.getByRole('searchbox', { name: words.findTag }).fill('Reviewed')
+  await rowPicker.getByRole('button', { name: words.createTag + ' «Reviewed»' }).click()
+  await rowPicker.getByRole('button', { name: words.save }).click()
+  await expect(row.getByText('Reviewed')).toBeVisible()
   await page.getByRole('button', { name: /Launch recording/ }).click()
   const editor = page.locator('.recording-tags')
   await editor.getByRole('button', { name: words.editRecordingTags }).click()
@@ -805,7 +1215,7 @@ test('edit recording tags and rename a tag across recordings', async ({ page }) 
   await picker.getByRole('checkbox', { name: 'Ops' }).check()
   await picker.getByRole('button', { name: words.save }).click()
   await expect(editor.getByRole('button', { name: 'Offline', exact: true })).toBeVisible()
-  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'setRecordingTags')?.fields?.tags)).toEqual(['Release', 'Offline', 'Ops'])
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.filter((call) => call.name === 'setRecordingTags').at(-1)?.fields?.tags)).toEqual(['Release', 'Reviewed', 'Offline', 'Ops'])
 
   await page.getByRole('button', { name: words.filterByTags, exact: true }).click()
   const filter = page.getByRole('dialog', { name: words.filterByTags })

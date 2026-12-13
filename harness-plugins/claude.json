@@ -1,0 +1,48 @@
+{
+  "api": 1,
+  "id": "claude",
+  "name": "Claude Code",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "claude",
+    "directories": [
+      ".local/bin",
+      ".claude/local",
+      "AppData/Local/Programs/Claude"
+    ]
+  },
+  "args": [
+    "-p",
+    "--output-format",
+    "text",
+    "--no-session-persistence",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{\"mcpServers\":{}}",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--effort",
+    "{reasoning}"
+  ],
+  "stdin": true,
+  "models": {
+    "claude-opus-4-6": "Claude Opus 4.6",
+    "claude-sonnet-4-6": "Claude Sonnet 4.6",
+    "claude-haiku-4-5": "Claude Haiku 4.5"
+  },
+  "reasoningLevels": [
+    "low",
+    "medium",
+    "high"
+  ]
+}

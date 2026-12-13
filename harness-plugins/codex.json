@@ -1,0 +1,56 @@
+{
+  "api": 1,
+  "id": "codex",
+  "name": "Codex",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "codex",
+    "directories": [
+      ".local/bin",
+      ".codex/bin",
+      "AppData/Local/Programs/OpenAI/Codex/bin"
+    ]
+  },
+  "args": [
+    "exec",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "--ephemeral",
+    "-c",
+    "features.hooks=false",
+    "--output-last-message",
+    "{summary}",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "-"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "-c",
+    "model_reasoning_effort={reasoning_json}"
+  ],
+  "stdin": true,
+  "output": "file-or-text",
+  "timeout": 300,
+  "login": "codex login",
+  "directAnswer": true,
+  "sandboxError": true,
+  "models": {
+    "gpt-5.4": "GPT-5.4",
+    "gpt-5.3-codex": "GPT-5.3 Codex",
+    "gpt-5.2": "GPT-5.2",
+    "gpt-5.1": "GPT-5.1"
+  },
+  "reasoningLevels": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ]
+}

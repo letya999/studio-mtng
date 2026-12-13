@@ -1,0 +1,7 @@
+{
+  "name": "studio-calendar-connectors",
+  "private": true,
+  "dependencies": {
+    "ical.js": "2.2.1"
+  }
+}

@@ -11,6 +11,10 @@ export function setupRecorder() {
   let writes = Promise.resolve()
   let stopped: Promise<void> | undefined
   let liveAudio: AudioContext | undefined
+  let liveOffset = 0
+  let pausedAt = 0
+  let generation = 0
+  let stopping = false
 
   async function release() {
     for (const stream of streams) for (const track of stream.getTracks()) track.stop()
@@ -34,9 +38,14 @@ export function setupRecorder() {
           channelCount: 1, channelCountMode: 'explicit',
           processorOptions: { frameSize: 6400, limit: Number.POSITIVE_INFINITY },
         })
-        let offset = Math.max(0, (performance.now() - started) / 1000)
+        let seenGeneration = -1
+        let offset = 0
         input.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
-          if (liveAudio !== pcm) return
+          if (liveAudio !== pcm || recorder?.state !== 'recording') return
+          if (generation !== seenGeneration) {
+            seenGeneration = generation
+            offset = Math.max(0, (performance.now() - started - liveOffset) / 1000 - data.length / pcmRate)
+          }
           void api!.captureLive(track, data, offset).catch(() => {})
           offset += data.length / pcmRate
         }
@@ -56,6 +65,8 @@ export function setupRecorder() {
       if (recorder) throw new Error('A recording is already active.')
       if (!navigator.mediaDevices) throw new Error('Recording devices are unavailable.')
       writes = Promise.resolve()
+      liveOffset = pausedAt = generation = 0
+      stopping = false
       try {
         const display = mode === 'screen' ? await navigator.mediaDevices.getDisplayMedia({
           video: { frameRate: { ideal: 15, max: 20 }, width: { ideal: 1920, max: 1920 } },
@@ -85,16 +96,24 @@ export function setupRecorder() {
           mimeType: video.length ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus',
           ...(video.length ? { videoBitsPerSecond: 2_500_000 } : {}),
         })
-        stopped = new Promise((resolve) => recorder?.addEventListener('stop', () => resolve(), { once: true }))
+        stopped = new Promise((resolve) => recorder?.addEventListener('stop', () => {
+          resolve()
+          if (!stopping) api.captureEnded('recorder')
+        }, { once: true }))
         recorder.addEventListener('dataavailable', (event) => {
           if (event.data.size) {
             writes = writes.then(async () => api.captureChunk(new Uint8Array(await event.data.arrayBuffer())))
-            void writes.catch(() => api.captureEnded())
+            void writes.catch(() => api.captureEnded('write'))
           }
         })
-        recorder.addEventListener('error', () => api.captureEnded(), { once: true })
-        for (const track of [...video, ...microphone.getAudioTracks()]) {
-          track.addEventListener('ended', () => api.captureEnded(), { once: true })
+        recorder.addEventListener('error', () => api.captureEnded('recorder'), { once: true })
+        for (const track of [...(display?.getTracks() ?? []), ...microphone.getAudioTracks()]) {
+          track.addEventListener('ended', () => {
+            const reason = track.kind === 'video' ? 'screen'
+              : microphone.getTracks().includes(track) ? 'microphone' : 'loopback'
+            const live = [display, microphone].some((stream) => stream?.getTracks().some((item) => item.readyState === 'live'))
+            api.captureEnded(reason, live)
+          }, { once: true })
         }
         recorder.start(1000)
         const started = Date.now()
@@ -105,7 +124,19 @@ export function setupRecorder() {
         throw error
       }
     },
+    pause(paused: boolean) {
+      if (!recorder || recorder.state === 'inactive') throw new Error('The recording has ended.')
+      if (paused && recorder.state === 'recording') {
+        recorder.pause()
+        pausedAt = performance.now()
+      } else if (!paused && recorder.state === 'paused') {
+        recorder.resume()
+        liveOffset += performance.now() - pausedAt
+        generation++
+      }
+    },
     async stop() {
+      stopping = true
       try {
         if (recorder && recorder.state !== 'inactive') recorder.stop()
         if (recorder) await stopped

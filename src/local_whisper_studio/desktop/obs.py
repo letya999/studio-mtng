@@ -113,6 +113,7 @@ class OBS:
         self.socket = None
         self.waiting: dict[str, Queue] = {}
         self.recording = False
+        self.record_clock: tuple[float, float | None] = (0.0, None)
         self.started = ""
         self.mode = "obs"
         self.url = ""
@@ -130,9 +131,12 @@ class OBS:
         self.refresh.set()
 
     def status(self) -> Record:
+        elapsed, anchor = self.record_clock
         return {
             "connected": self.ready.is_set(),
             "recording": self.recording,
+            "paused": self.recording and anchor is None,
+            "elapsed": elapsed + (monotonic() - anchor if anchor is not None else 0),
             "started": self.started,
             "origin": self.mode,
             "capture_id": self.capture_id,
@@ -198,6 +202,15 @@ class OBS:
             if capture_id is not None and self.capture_id != capture_id:
                 return
             self.request("StopRecord")
+
+    def pause(self, capture_id: str, paused: bool) -> None:
+        with self.control:
+            if not self.recording or self.capture_id != capture_id:
+                raise RuntimeError("This OBS recording has ended.")
+            state = self.request("GetRecordStatus")
+            if state["outputActive"] and state["outputPaused"] != paused:
+                self.request("PauseRecord" if paused else "ResumeRecord")
+            self._resync()
 
     @staticmethod
     def test(host: str, port: int, password: str) -> Record:
@@ -313,6 +326,10 @@ class OBS:
         except (OSError, RuntimeError):
             return
         self.recording = state["outputActive"]
+        self.record_clock = (
+            state.get("outputDuration", 0) / 1000,
+            monotonic() if self.recording and not state.get("outputPaused") else None,
+        )
         if self.recording and not self.started:
             elapsed = state.get("outputDuration", 0) / 1000
             self.started = utc(datetime.now(UTC) - timedelta(seconds=elapsed))
@@ -337,8 +354,17 @@ class OBS:
         event = data["eventData"]
         if event["outputState"] == "OBS_WEBSOCKET_OUTPUT_STARTED":
             self.started = utc(datetime.now(UTC))
+            self.record_clock = (0.0, monotonic())
             self.recording = True
             self.remember({"obs_last_started": self.started})
+        if event["outputState"] == "OBS_WEBSOCKET_OUTPUT_PAUSED":
+            elapsed, anchor = self.record_clock
+            if anchor is not None:
+                self.record_clock = (elapsed + monotonic() - anchor, None)
+        if event["outputState"] == "OBS_WEBSOCKET_OUTPUT_RESUMED":
+            elapsed, anchor = self.record_clock
+            if anchor is None:
+                self.record_clock = (elapsed, monotonic())
         if event["outputState"] == "OBS_WEBSOCKET_OUTPUT_STOPPED":
             self.recording = False
             started = (

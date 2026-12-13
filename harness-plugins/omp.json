@@ -1,0 +1,33 @@
+{
+  "api": 1,
+  "id": "omp",
+  "name": "Oh My Pi",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "omp",
+    "directories": [
+      ".bun/bin",
+      ".local/bin"
+    ]
+  },
+  "args": [
+    "--no-session",
+    "--no-tools",
+    "--max-time",
+    "140s",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "-p",
+    "@{prompt_file}"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--thinking",
+    "{reasoning}"
+  ]
+}

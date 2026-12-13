@@ -5,7 +5,7 @@
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import Markdown from '../../shared/ui/Markdown.svelte'
-  import MarkdownEditor from '../../shared/ui/MarkdownEditor.svelte'
+  import RichMarkdownEditor from '../../shared/ui/RichMarkdownEditor.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
   let { prompt, words, api, changed, openLink }: {
@@ -14,14 +14,14 @@
   } = $props()
   let draft = $state(untrack(() => ({ ...prompt })))
   let baseline = $state(untrack(() => ({ name: prompt.name, body: prompt.body })))
-  let source = $state(untrack(() => !prompt.id))
+  let editorRevision = $state(0)
   let versions = $state<PromptVersion[] | null>(null)
   let selectedVersion = $state(0)
   let deleting = $state(false)
   let pending = $state(false)
   let error = $state('')
   const revision = $derived(versions?.find((item) => item.version === selectedVersion))
-  const stale = $derived(Boolean(prompt.id && prompt.version !== draft.version))
+  const stale = $derived(Boolean(prompt.id && (prompt.version ?? 0) > (draft.version ?? 0)))
 
   $effect(() => {
     if ((prompt.version ?? 0) > (draft.version ?? 0)
@@ -44,7 +44,7 @@
     draft = { ...saved }
     baseline = { name: saved.name, body: saved.body }
     versions = null
-    source = false
+    editorRevision++
     await changed(saved.id)
   }
 
@@ -53,6 +53,7 @@
     baseline = { name: prompt.name, body: prompt.body }
     versions = null
     error = ''
+    editorRevision++
   }
 
   function history() {
@@ -109,7 +110,12 @@
       {/if}
     </div>
   {:else}
-    <MarkdownEditor bind:text={draft.body} bind:source {words} {openLink} />
+    {#key editorRevision}
+      <div class="prompt-body">
+        <RichMarkdownEditor text={draft.body} label={words.promptText} {words} {openLink}
+          changed={(body) => { draft.body = body }} />
+      </div>
+    {/key}
   {/if}
 
   {#if error}<p class="small overflow" role="alert">{error}</p>{/if}
@@ -137,5 +143,6 @@
 
 <style>
   .editor { min-width: 0; }
+  .prompt-body { min-height: 300px; height: min(60vh, 640px); }
   .revision { padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
 </style>

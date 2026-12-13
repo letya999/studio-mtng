@@ -1,9 +1,10 @@
-import type { Desktop, DiagnosticEntry, Job, LiveMeetingText, Meeting, MeetingPanel, MeetingWidgetCommand, MeetingWidgetState, Snapshot, StudioEvent, SummarySettings, Transcript, PromptVersion, TagColor } from '../src/shared/contracts'
+import type { Desktop, DiagnosticEntry, Job, LiveMeetingText, Meeting, MeetingPanel, MeetingWidgetCommand, MeetingWidgetState, Snapshot, StudioEvent, StudioPluginPreview, SummaryAgent, SummarySettings, Transcript, PromptVersion, TagColor } from '../src/shared/contracts'
 import { demo } from '../src/renderer/shared/fixture'
 
 const now = new Date()
-const meetingStart = new Date(now.getTime() - 10 * 60_000)
-const meetingEnd = new Date(now.getTime() + 35 * 60_000)
+const utcDayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+const meetingStart = new Date(Math.max(utcDayStart, now.getTime() - 10 * 60_000))
+const meetingEnd = new Date(Math.min(utcDayStart + 86_400_000 - 1, now.getTime() + 35 * 60_000))
 
 export const meeting: Meeting = {
   ...demo.events[0], title: 'Launch planning', description: 'Discuss the launch', attendees: ['Alex'],
@@ -32,6 +33,32 @@ export const snapshot: Snapshot = {
   models: [{ id: demo.default_model, role: 'primary', ready: true, downloading: false, bytes: 1, path: '', quantization: null }],
   paths: { outputs: '/test', recordings: '/test', models: '/test' },
 }
+export const pluginPath = 'C:/fixture/fixture-calendar.stplug'
+export const pluginUpdatePath = 'C:/fixture/fixture-calendar-next.stplug'
+export const rejectedPluginPath = 'C:/fixture/fixture-policy.stplug'
+export const harnessPluginPath = 'C:/fixture/fixture-harness.stplug'
+const fixtureHarness = { id: 'fixture-cli', name: 'Fixture CLI', kind: 'cli' as const,
+  version: '1.0.0', executable: 'fixture', reasoning: false }
+const fixtureCodex = { id: 'codex', name: 'Codex', kind: 'cli' as const, version: '1.0.0',
+  reasoning: true, reasoningLevels: ['low', 'medium', 'high', 'xhigh'], models: { 'gpt-5.4': 'GPT-5.4' } }
+export const calendarPlugin = {
+  id: 'test.calendar', version: '1.0.0', name: 'Fixture Calendar',
+  origin: 'https://caldav.example.test', api: 1, auth: 'token', write: true,
+  oauth_url: 'https://signin.example.test/authorize',
+} satisfies NonNullable<Snapshot['calendar_plugins']>[number]
+const updateManifest = { ...calendarPlugin, version: '2.0.0', write: true }
+export const calendarPreview: Extract<StudioPluginPreview, { type: 'calendar' }> = {
+  type: 'calendar', manifest: calendarPlugin, digest: 'fixture-calendar',
+  source: JSON.stringify({ format: 1, type: 'calendar', ...calendarPlugin }, null, 2),
+  update: { previous: '', additions: [], reconnect: false },
+  module: { imports: ['extism:host/user · calendar_http'] },
+  access: { network: [{ url: calendarPlugin.origin, kind: 'calendar' },
+    { url: calendarPlugin.oauth_url, kind: 'signIn' }], dynamic: false, write: true },
+}
+export const pluginCalendar = {
+  ...snapshot.calendars[0], id: 'default', account: 'calendar-fixture',
+  name: 'Personal DAV Import', plugin: calendarPlugin.id, writable: true,
+}
 export const detectedCall = {
   id: 'call-one', client: 'Google Meet', started: meeting.start, state: 'active', offer: true,
   meetings: [{ id: meeting.id, title: meeting.title, start: meeting.start, calendar_name: 'Work', mode: 'observe' },
@@ -41,6 +68,15 @@ export const driveFolder = {
   id: 'test-drive', type: 'drive', kind: 'transcript', label: 'Synthetic QA', folder: 'fixture-drive', account: 'other-account',
 } satisfies Snapshot['destinations'][number]
 export const options: SummarySettings = {
+  harnesses: [
+    fixtureCodex,
+    { id: 'devin', name: 'Devin CLI', kind: 'cli', version: '1.0.0', reasoning: false,
+      models: { 'claude-opus-4.6': 'Claude Opus 4.6' } },
+    { id: 'custom', name: 'Custom CLI', kind: 'cli', version: '1.0.0', reasoning: true },
+    { id: 'openai-compatible', name: 'OpenAI-compatible', kind: 'api',
+      version: '1.0.0', reasoning: true },
+  ],
+  harnessPackages: [{ ...fixtureCodex, version: '1.1.0' }],
   agents: [
     { id: 'cli:codex', name: 'Codex', kind: 'cli', adapter: 'codex', model: 'gpt-5.4', reasoning: 'high', detected: true, executable: '/test/codex' },
     { id: 'cli:devin', name: 'Devin CLI', kind: 'cli', adapter: 'devin', model: '', reasoning: '', detected: true, executable: '/test/devin' },
@@ -68,7 +104,9 @@ export const calls: { name: string; fields?: Record<string, unknown> }[] = []
 export const dictationModel = { ready: Promise.resolve(), release: () => {} }
 export const dictationAudio = { ready: Promise.resolve(), release: () => {}, held: false }
 export const mediaSelection: { paths: string[] } = { paths: [] }
+export const calendarPluginPicker: { path: string | null } = { path: pluginPath }
 const listeners = new Set<(event: StudioEvent) => void>()
+const pausedCalendars = new Set<string>()
 let widgetVisible = true
 let widgetExpanded = false
 export function finishRecognition() {
@@ -77,6 +115,13 @@ export function finishRecognition() {
 }
 export function emitStudioEvent(event: StudioEvent) {
   for (const listener of listeners) listener(event)
+}
+export function finishDriveUpload(destination: string) {
+  const folder = snapshot.destinations.find((row) => row.id === destination)!
+  transcript.exports = [...transcript.exports, {
+    kind: folder.kind, destination, url: 'https://drive.google.com/file/d/' + destination, verified: true,
+  }]
+  emitStudioEvent({ event: 'exported', data: { id: job.id } })
 }
 export function finishSummary(status: 'ready' | 'failed') {
   const summary = snapshot.summaries?.[job.id]
@@ -97,6 +142,120 @@ export const api: Desktop = {
     let result: unknown
     switch (name) {
       case 'snapshot': result = snapshot; break
+      case 'folders':
+        result = fields?.account === 'backup-drive-account'
+          ? [{ id: 'backup', name: 'Backup', parent: null, writable: true }]
+          : [{ id: 'projects', name: 'Projects', parent: null, writable: false },
+            { id: 'weekly', name: 'Weekly calls', parent: 'projects', writable: true }]
+        break
+      case 'driveFolder': {
+        const folder = { id: 'picked-' + String(fields?.folder), type: 'drive', account: fields?.account,
+          kind: fields?.kind, folder: fields?.folder, label: 'Weekly calls' } as Snapshot['destinations'][number]
+        snapshot.destinations = [...snapshot.destinations, folder]
+        result = folder
+        break
+      }
+      case 'authorize': result = 'https://accounts.google.com/fixture-consent'; break
+      case 'calendarConnection': {
+        if (!fields?.calendar) {
+          snapshot.calendar_accounts = (snapshot.calendar_accounts ?? snapshot.accounts).map((account) =>
+            account.id === fields?.account ? { ...account, calendar_connected: Boolean(fields.connected) } : account)
+        } else {
+          const key = fields.account + '/' + fields.calendar
+          if (fields.connected) pausedCalendars.delete(key)
+          else pausedCalendars.add(key)
+        }
+        const account = (snapshot.calendar_accounts ?? snapshot.accounts).find((row) => row.id === fields?.account)
+        snapshot.calendars = snapshot.calendars.map((calendar) =>
+          calendar.account === fields?.account ? { ...calendar, connected: account?.calendar_connected !== false
+            && !pausedCalendars.has(calendar.account + '/' + calendar.id) } : calendar)
+        break
+      }
+      case 'calendarRemoveConnection': {
+        const removed = (item: { account: string }) =>
+          item.account === fields?.account
+        if (!fields?.calendar) {
+          snapshot.calendar_accounts = (snapshot.calendar_accounts ?? snapshot.accounts)
+            .filter((account) => account.id !== fields?.account)
+        }
+        snapshot.calendars = snapshot.calendars.filter((item) =>
+          !removed(item) || fields?.calendar && item.id !== fields.calendar)
+        snapshot.events = snapshot.events.map((item) =>
+          removed(item) && (!fields?.calendar || fields.calendar === item.calendar)
+            ? { ...item, calendar_removed: true } : item)
+        break
+      }
+      case 'previewStudioPlugin':
+        if (fields?.packaged === true && fields.id === fixtureCodex.id) {
+          const manifest = options.harnessPackages![0]
+          const previous = options.harnesses?.find(({ id }) => id === manifest.id)
+          result = { type: 'harness', manifest, digest: 'codex-catalog', source: JSON.stringify(manifest),
+            environment: [], update: { previous: previous?.version ?? '', additions: [], reconnect: false } }
+          break
+        }
+        if (!calendarPluginPicker.path) { result = null; break }
+        if (calendarPluginPicker.path === pluginPath || calendarPluginPicker.path === pluginUpdatePath) {
+          if (fields?.type && (fields.type !== 'calendar' || fields.id !== calendarPlugin.id)) {
+            throw new Error('Choose a package for the plugin you are updating.')
+          }
+          result = calendarPluginPicker.path === pluginPath ? calendarPreview : {
+            ...calendarPreview, digest: 'fixture-calendar-next', manifest: updateManifest,
+            update: { previous: '1.0.0', additions: [{ kind: 'write', value: '' }], reconnect: false },
+          }
+        } else if (calendarPluginPicker.path === rejectedPluginPath) {
+          result = { ...calendarPreview, module: {
+            imports: ['wasi_snapshot_preview1 · path_open'], problem: 'imports',
+          } }
+        } else if (calendarPluginPicker.path === harnessPluginPath) {
+          if (fields?.type && (fields.type !== 'harness' || fields.id !== fixtureHarness.id)) {
+            throw new Error('Choose a package for the plugin you are updating.')
+          }
+          result = { type: 'harness', manifest: fixtureHarness, digest: 'fixture-harness',
+            source: '{"format":1,"type":"harness","id":"fixture-cli"}', environment: [],
+            update: { previous: '', additions: [], reconnect: false } }
+        } else throw new Error('Invalid Studio plugin file.')
+        break
+      case 'cancelStudioPlugin': break
+      case 'installStudioPlugin':
+        if (fields?.digest === 'fixture-calendar') snapshot.calendar_plugins = [calendarPlugin]
+        else if (fields?.digest === 'fixture-calendar-next' && fields.approve === true) {
+          snapshot.calendar_plugins = [updateManifest]
+        }
+        else if (fields?.digest === 'fixture-harness') options.harnesses?.push(fixtureHarness)
+        else if (fields?.digest === 'codex-catalog') {
+          options.harnesses = [...(options.harnesses ?? []).filter(({ id }) => id !== fixtureCodex.id), options.harnessPackages![0]]
+        }
+        else throw new Error('Invalid fixture digest')
+        break
+      case 'removeStudioPlugin':
+        if (fields?.type === 'calendar') {
+          snapshot.calendar_plugins = snapshot.calendar_plugins?.filter((plugin) => plugin.id !== fields?.id)
+        } else options.harnesses = options.harnesses?.filter((plugin) => plugin.id !== fields?.id)
+        break
+      case 'openHarnessPackages': break
+      case 'calendarPluginAuthorize':
+        result = { id: 'fixture-browser-flow', url: 'https://signin.example.test/oauth' }
+        break
+      case 'calendarPluginAuthStatus':
+        result = { status: 'failed', message: 'Calendar tools are unavailable on this portal.' }
+        break
+      case 'calendarPluginAuthCancel': break
+      case 'calendarPluginConnect':
+        snapshot.calendar_accounts = [...snapshot.accounts, {
+          id: pluginCalendar.account, name: 'person@example.test', email: 'person@example.test',
+          calendar_plugin: String(fields?.plugin), full_drive: false,
+        }]
+        snapshot.calendars = [...snapshot.calendars, pluginCalendar]
+        break
+      case 'calendarWrite': {
+        const values = fields?.values as { summary: string } | undefined
+        const copy = { ...meeting, id: 'fixture-copy', title: values?.summary ?? meeting.title,
+          account: pluginCalendar.account, calendar: pluginCalendar.id, calendar_name: pluginCalendar.name,
+          attendees: [], remote_id: 'remote-copy', occurrence: meeting.occurrence ?? meeting.id }
+        snapshot.events = [...snapshot.events, copy]
+        result = copy
+        break
+      }
       case 'liveSnapshot': result = { ...snapshot, events: [], event_tags: {} }; break
       case 'recordDetected':
         snapshot.recording = { active: true, started: meeting.start, id: job.id, call: String(fields?.id),
@@ -134,6 +293,14 @@ export const api: Desktop = {
         transcript.exports = [{ kind: 'transcript', destination: String(fields?.destination),
           name: 'launch.md', url: 'https://drive.google.com/file/d/fixture-drive' }]
         break
+      case 'removeDriveOriginal': {
+        const copy = transcript.exports.find((row) => row.destination === fields?.destination && row.verified)
+        if (!copy || copy.kind !== 'summary') throw new Error('The summary Drive copy is missing')
+        job.summary_path = null
+        job.summary_url = copy.url
+        snapshot.summaries = { [job.id]: { ...finished, available: false } }
+        break
+      }
       case 'inspectMediaBatch':
         result = (fields?.paths as string[]).map((path, index) => ({
           path, name: path.split('/').at(-1), started: new Date(Date.parse(meeting.start) + index * 60_000).toISOString(),
@@ -292,7 +459,20 @@ export const api: Desktop = {
         result = { tag: next, count }
         break
       }
-      case 'summarySettings': result = options; break
+      case 'summarySettings':
+        result = { ...options, agents: options.agents.map((agent) => ({ ...agent,
+          harnessMissing: !options.harnesses?.some(({ id }) => id === agent.adapter) })) }
+        break
+      case 'saveSummaryAgent': {
+        const agent = fields as SummaryAgent
+        options.agents = options.agents.map((item) => item.id === agent.id ? { ...item, ...agent } : item)
+        break
+      }
+      case 'importPromptFolder':
+        options.prompts.push({ id: 'imported', name: 'Weekly planning', filename: 'weekly.md',
+          body: '- [ ] Check milestones\n\n| Item |\n| --- |\n| Plan |', version: 1 })
+        result = { imported: ['imported'], skipped: 1, failed: 1 }
+        break
       case 'promptHistory': result = [...revisions].reverse(); break
       case 'summaryMarkdown': result = markdown; break
       case 'meetingFile': result = null; break
@@ -361,7 +541,7 @@ export const api: Desktop = {
       const current = snapshot.recording
       const id = current ? current.id ?? '' : panel.id
       return { id, title: id ? meeting.title : '', source: id ? 'Screen and Windows system audio' : '',
-        active: current?.active ?? true, visible: widgetVisible, expanded: widgetExpanded, elapsed: id ? 65 : 0,
+        active: current?.active ?? true, paused: current?.paused, visible: widgetVisible, expanded: widgetExpanded, elapsed: id ? 65 : 0,
         live: id ? current?.live ?? fixtureLive : undefined }
     }
     let result: unknown
@@ -376,6 +556,11 @@ export const api: Desktop = {
         break
       case 'stop':
         if (command.id === state().id) await api.call('recordStop', { id: command.id })
+        result = state()
+        break
+      case 'pause':
+      case 'resume':
+        if (recording?.active && recording.id === command.id) recording.paused = command.action === 'pause'
         result = state()
         break
       case 'agenda': result = structuredClone(panel); break

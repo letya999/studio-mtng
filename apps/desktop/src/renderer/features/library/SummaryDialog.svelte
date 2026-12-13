@@ -17,12 +17,13 @@
   let comment = $state('')
   let error = $state('')
   let busy = $state(false)
+  const available = $derived(options?.agents.filter((item) => !item.harnessMissing) ?? [])
   onMount(() => { void api.call<SummarySettings>('summarySettings').then((settings) => {
     options = settings
     const prompt = previous?.prompt_id ?? settings.default_prompt
     const agent = previous?.agent_id ?? settings.default_agent
     selectedPrompt = settings.prompts.some((item) => item.id === prompt && !item.problem) ? prompt : 'custom'
-    selectedAgent = settings.agents.some((item) => item.id === agent) ? agent : ''
+    selectedAgent = settings.agents.some((item) => item.id === agent && !item.harnessMissing) ? agent : ''
   }).catch((reason: Error) => { error = reason.message }) })
 
   async function send(event: SubmitEvent) {
@@ -44,12 +45,13 @@
 <Modal title={words.sendSummary} label={words.close} {close}>
   <form class="form" onsubmit={send}>
     <p class="overflow">{job.title}</p>
-    {#if options?.agents.length}
+    {#if options && available.length}
       <label class="field">{words.chooseAgent}
         <select bind:value={selectedAgent} required>
           <option value="">{words.chooseAgent}</option>
-          {#each options.agents as agent (agent.id)}
-            <option value={agent.id}>{agent.name}{agent.model ? ' · ' + modelLabel(agent.model, agent.adapter) : ''}{agent.reasoning ? ' · ' + reasoningLabel(agent.reasoning, words) : ''}{agent.id === options.default_agent ? ' · ' + words.currentDefault : ''}</option>
+          {#each available as agent (agent.id)}
+            <option value={agent.id}>{agent.name}{agent.model ? ' · ' + modelLabel(agent.model,
+              options.harnesses?.find(({ id }) => id === agent.adapter)?.models) : ''}{agent.reasoning ? ' · ' + reasoningLabel(agent.reasoning, words) : ''}{agent.id === options.default_agent ? ' · ' + words.currentDefault : ''}</option>
           {/each}
         </select>
       </label>

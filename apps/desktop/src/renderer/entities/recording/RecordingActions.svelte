@@ -1,14 +1,14 @@
 <script lang="ts">
-  import { CalendarDays, Captions, FolderOpen, Link2, Pencil, RefreshCw, Sparkles, Trash2, X } from '@lucide/svelte'
+  import { CalendarDays, Captions, FolderOpen, Link2, Pencil, RefreshCw, Sparkles, Tags, Trash2, X } from '@lucide/svelte'
   import type { Desktop, Job, Meeting, Task } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import ActionMenu from '../../shared/ui/ActionMenu.svelte'
-  let { job, task, linked, api, words, act, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles }: {
+  let { job, task, linked, api, words, act, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags }: {
     job: Job; task?: Task; linked?: Meeting; api?: Desktop; words: Words
     act: (fn: () => Promise<unknown>) => Promise<void>
     showMeeting: (event: Meeting) => void
     summarize?: () => void; remove?: () => void; transcribe?: () => Promise<void> | void
-    rename?: () => void; exportFiles?: () => void; editAssociation?: () => void
+    rename?: () => void; exportFiles?: () => void; editAssociation?: () => void; editTags?: () => void
   } = $props()
   const instance = $props.id()
 </script>
@@ -33,6 +33,11 @@
   {#if job.result && exportFiles}
     <button type="button" role="menuitem" tabindex="-1" onclick={exportFiles}>
       <FolderOpen />{words.exportFiles}
+    </button>
+  {/if}
+  {#if editTags}
+    <button type="button" role="menuitem" tabindex="-1" onclick={editTags}>
+      <Tags />{words.editRecordingTags}
     </button>
   {/if}
   {#if api}

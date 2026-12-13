@@ -6,8 +6,11 @@ import os
 import re
 import sys
 import time
+from base64 import b64encode
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from datetime import date
 from pathlib import Path
 from threading import Lock, Thread
 from urllib.error import URLError
@@ -16,22 +19,27 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..audio import preview_filename
-from ..settings import DEFAULT_MODEL, AppPaths
+from ..settings import DEFAULT_MODEL, SUPPORTED_EXTENSIONS, AppPaths
 from .calendar import (
     TRANSCRIPT_EXTENSIONS,
+    calendar_event,
     call_candidates,
     candidates,
     event_occurrences,
     meeting_files,
+    moment,
     unique_events,
     unlinked_call_candidates,
 )
+from .calendar_plugins import GOOGLE_PLUGIN, CalendarPlugins, calendar_access
+from .calendar_sync import CalendarSync, calendar_connected, calendar_provider
 from .detection import CLIENTS, MODES, Detection
 from .dictation_input import dictation_terms
 from .dictation_models import catalog as dictation_catalog
 from .google import Google, GoogleError, save_secret, secret
 from .jobs import Jobs, copy_safe, material_name, md5_file, media_stem, rename_material
 from .obs import OBS, local_obs, obs_host
+from .plugin_package import read_plugin
 from .store import Record, Store
 from .summaries import Summaries
 
@@ -117,15 +125,26 @@ def attach_materials(
     jobs: list[Record], events: list[Record], summaries: Record, uploads: list[Record]
 ) -> None:
     for job in jobs:
-        video = [row for row in uploads if row.get("job") == job["id"]
-                 and row.get("kind") == "video" and row.get("complete")]
-        chosen = next((row for row in video if row.get("url")), video[0] if video else {})
+        completed = [row for row in uploads if row.get("job") == job["id"] and row.get("complete")]
+        video = [row for row in completed if row.get("kind") == "video"]
+        chosen = max(
+            video, key=lambda row: (bool(row.get("url")), row.get("original_removed_at", "")),
+            default={},
+        )
         job["video_url"] = chosen.get("url")
         source = job.get("source")
         job["video_path"] = source if source and Path(source).is_file() else chosen.get("path")
-        job["transcript_path"] = job.get("result") if job.get("result") else None
+        transcript = job.get("result")
+        job["transcript_path"] = transcript if transcript and Path(transcript).is_file() else None
         summary = summaries.get(job["id"], {})
         job["summary_path"] = summary.get("path") if summary.get("available") else None
+        for kind in ("transcript", "summary"):
+            cloud = max(
+                (row for row in completed if row.get("kind") == kind and row.get("url")),
+                key=lambda row: row.get("original_removed_at", ""),
+                default={},
+            )
+            job[f"{kind}_url"] = cloud.get("url")
     occurrences = {event["id"]: event.get("occurrence") or event["id"] for event in events}
     by_event: dict[str, list[Record]] = {}
     for job in jobs:
@@ -188,6 +207,8 @@ class Studio:
         self.store = Store(data / "studio.sqlite3")
         self.emit = emit
         self.google = Google(self.store, emit)
+        self.calendars = CalendarSync(self.store, emit, self.google)
+        self.google.on_authorized = self.calendars.sync
         self.paths = paths_for(data)
         self.jobs = Jobs(self.store, self.paths, self._job_event)
         self.pending_material_names: set[str] = set()
@@ -223,17 +244,113 @@ class Studio:
         self.jobs.start()
         self.obs.start()
         self.detection.start()
-        self.google.sync()
-        self.google.start_polling()
+        self.calendars.sync()
+        self.calendars.start_polling()
         self.resume_exports()
 
     def close(self) -> None:
         self.jobs.close()
 
+    def calendar_events(self) -> list[Record]:
+        events = event_occurrences(self.store.records("events"))
+        links = self.store.calendar_links()
+        occurrences = {event["id"]: event["occurrence"] for event in events}
+        for event in events:
+            if original := links.get(event["id"]):
+                event["occurrence"] = occurrences.get(original, original)
+        return events
+
+    def link_calendar_events(self, original: str, copy: str) -> None:
+        if original == copy:
+            raise ValueError("Choose two different calendar events.")
+        self.store.record("events", original)
+        self.store.record("events", copy)
+        links = self.store.calendar_links()
+        if copy in links or copy in links.values():
+            raise ValueError("This calendar event already belongs to a linked meeting.")
+        self.store.link_calendar_copy(copy, links.get(original, original))
+        self.emit("sync", {})
+
+    def calendar_write(self, action: str, account: str, calendar: str, operation: str,
+                       values: Record | None = None, id: str = "", original: str = "") -> Record:
+        if action not in {"create", "update", "delete"}:
+            raise ValueError("Choose a calendar action.")
+        if not calendar_connected(self.store.disconnected_calendars(), account, calendar):
+            raise ValueError("Reconnect this calendar in Settings.")
+        target = next((row for row in self.store.records("calendars")
+                       if row["id"] == calendar and row["account"] == account), None)
+        if not target or not target.get("writable"):
+            raise ValueError("Choose a calendar with editing enabled.")
+        event = self.store.record("events", id) if id else None
+        if action != "create" and (
+            not event or event["account"] != account or event["calendar"] != calendar
+            or not event.get("remote_id") or event.get("series") or event.get("attendees")
+        ):
+            raise ValueError("Choose a single event in this calendar without invited guests.")
+        if original:
+            self.store.record("events", original)
+        with self.calendars.event_locks.setdefault((account, calendar), Lock()):
+            if original:
+                links = self.store.calendar_links()
+                root = links.get(original, original)
+                existing = next(
+                    (row for row in self.store.records("events")
+                     if links.get(row["id"], row["id"]) == root
+                     and row["account"] == account and row["calendar"] == calendar), None,
+                )
+                if existing:
+                    return existing
+                original = root
+            if action == "create" and not re.fullmatch(r"[a-f0-9-]{36}", operation):
+                raise ValueError("Invalid calendar operation.")
+            remote = event["remote_id"] if event else uuid5(
+                NAMESPACE_URL, f"studio-calendar/{account}/{calendar}/{original or operation}"
+            ).hex
+            payload: Record = {"calendar": calendar, "id": remote, "version": (
+                event.get("remote_version") if event else None
+            )}
+            if action != "delete":
+                fields = values or {}
+                title, description, location = (fields.get(key, "") for key in (
+                    "summary", "description", "location",
+                ))
+                if not isinstance(title, str) or not title.strip() or len(title) > 500:
+                    raise ValueError("Enter a title of up to 500 characters.")
+                if (not isinstance(description, str) or len(description) > 16_000
+                        or not isinstance(location, str) or len(location) > 1024):
+                    raise ValueError("The calendar description or location is too long.")
+                start, end = fields["start"], fields["end"]
+                key = "date" if "date" in start else "dateTime"
+                if set(start) != {key} or set(end) != {key}:
+                    raise ValueError("Choose matching start and end times.")
+                parse = date.fromisoformat if key == "date" else moment
+                if parse(start[key]) >= parse(end[key]):
+                    raise ValueError("The event must end after it starts.")
+                payload["event"] = {"summary": title.strip(), "description": description,
+                                    "location": location, "start": start, "end": end}
+            result = self.calendars.connector(account, action, payload)
+            if action == "delete":
+                if result.get("deleted") is not True:
+                    raise RuntimeError("The calendar did not confirm deletion.")
+                self.store.remove_calendar_event(id)
+                saved = {"deleted": True}
+            else:
+                saved = calendar_event(account, target, result["event"])
+                self.store.save_calendar_event(saved, original)
+        self.emit("sync", {})
+        return saved
+
     def snapshot(self, light: bool = False) -> Record:
         settings = self.store.settings()
         jobs = self.store.jobs()
-        events = [] if light else event_occurrences(self.store.records("events"))
+        events = [] if light else self.calendar_events()
+        accounts = self.store.records("accounts")
+        disconnected = self.store.disconnected_calendars()
+        removed = self.store.removed_calendars()
+        for event in events:
+            if not calendar_connected(removed, event["account"], event["calendar"]):
+                event["calendar_removed"] = True
+        account_plugins = {row["id"]: calendar_provider(row) for row in accounts}
         summaries = self.summaries.snapshot(jobs)
         attach_materials(jobs, events, summaries, self.store.records("uploads"))
         event_tags = self.store.event_tags()
@@ -258,8 +375,23 @@ class Studio:
             },
             "summaries": summaries,
             "tasks": task_rows(jobs, summaries),
-            "calendars": self.store.records("calendars"),
-            "accounts": self.store.records("accounts"),
+            "calendars": [{
+                **row,
+                "connected": calendar_connected(disconnected, row["account"], row["id"]),
+                "writable": bool(row.get("writable"))
+                and calendar_connected(disconnected, row["account"], row["id"])
+                and bool(self.calendars.plugins.get(account_plugins.get(row["account"], ""))),
+            } for row in self.store.records("calendars")],
+            "accounts": [row for row in accounts if calendar_provider(row) == GOOGLE_PLUGIN],
+            "calendar_accounts": [{
+                **row,
+                "calendar_plugin": account_plugins[row["id"]],
+                "calendar_connected": calendar_connected(disconnected, row["id"]),
+                "calendar_plugin_available": bool(self.calendars.plugins.get(
+                    account_plugins[row["id"]]
+                )),
+            } for row in accounts if calendar_connected(removed, row["id"])],
+            "calendar_plugins": self.calendars.plugins.installed(),
             "destinations": self.store.records("destinations"),
             "calls": self.detected_calls(settings, None if light else events),
             "chrome_connected": self.detection.chrome_connected(),
@@ -274,7 +406,7 @@ class Studio:
             "model_importing": self.jobs.model_importing,
             "model_catalog_refreshing": self.jobs.model_catalog_refreshing,
             "default_model": DEFAULT_MODEL,
-            "syncing": self.google.synchronizing,
+            "syncing": self.calendars.synchronizing,
             "google_authorizing": self.google.authorizing,
             "google_oauth_path": (
                 str(self.google.client_path) if self.google.client_path.is_file() else None
@@ -304,14 +436,17 @@ class Studio:
                 mode != "off" for mode in settings.get("calendar_detectors", {}).values()
             )
             if call and (call["offer"] or watch_calendar) and not call["exact_match"]:
-                self.google.refresh_for_call(call["started"])
+                self.calendars.refresh_for_call(call["started"])
 
     def detected_calls(self, settings: Record, events: list[Record] | None = None) -> list[Record]:
         calls = [call for call in self.detection.snapshot() if call["started"]]
         if not calls:
             return []
         if events is None:
-            events = event_occurrences(self.store.records("events"))
+            events = self.calendar_events()
+        disconnected = self.store.disconnected_calendars()
+        events = [event for event in events
+                  if calendar_connected(disconnected, event["account"], event["calendar"])]
         defaults = settings.get("detectors", {})
         overrides = settings.get("calendar_detectors", {})
         result = []
@@ -402,12 +537,15 @@ class Studio:
             "calendar_poll",
             "capture_backend",
             "capture_mode",
+            "meeting_panel_protected",
             "call_diarize",
         }
         if not values.keys() <= allowed:
             raise ValueError("Unknown application preference")
         if "call_diarize" in values and type(values["call_diarize"]) is not bool:
             raise ValueError("Choose whether to separate speakers after a detected call.")
+        if type(values.get("meeting_panel_protected", False)) is not bool:
+            raise ValueError("Choose whether to hide Meeting Panel from screen sharing.")
         for key in ("detectors", "calendar_detectors"):
             if key in values and (
                 not isinstance(values[key], dict) or any(
@@ -518,7 +656,14 @@ class Studio:
         )
 
     def match(self, id: str, url: str = "") -> list[Record]:
-        return candidates(self.store.job(id), event_occurrences(self.store.records("events")), url)
+        job = self.store.job(id)
+        disconnected = self.store.disconnected_calendars()
+        events = [
+            event for event in self.calendar_events()
+            if event["id"] == job.get("event_key")
+            or calendar_connected(disconnected, event["account"], event["calendar"])
+        ]
+        return candidates(job, events, url)
 
     def meeting(self, id: str) -> Record:
         if id.startswith("local:"):
@@ -1184,6 +1329,55 @@ class Studio:
         except ValueError:
             return {}
 
+    def remove_drive_original(self, id: str, destination: str) -> None:
+        with self.jobs.material_lock:
+            job = self.store.job(id)
+            dest = self.store.record("destinations", destination)
+            key = uuid5(NAMESPACE_URL, f"{id}/{destination}").hex
+            saved = self._upload_record(key)
+            kind = dest["kind"]
+            if (dest["type"] != "drive" or not saved.get("complete") or saved.get("pending")
+                    or saved.get("kind") != kind or saved.get("account") != dest["account"]
+                    or not saved.get("verified_digest") or not saved.get("file_id")):
+                raise ValueError("Upload to Drive and wait for verification before deleting.")
+            if (job["state"] not in {"ready", "review"}
+                    or job["diarization_state"] in {"queued", "running"}
+                    or self.jobs.recognition_pending(id)
+                    or any(upload["id"] == id for upload in self.export_progress.copy().values())):
+                raise ValueError("Wait for processing and uploads to finish.")
+            summary = self.summaries.get(id) or {}
+            if kind == "summary" and summary.get("status") == "running":
+                raise ValueError("Wait for the summary to finish.")
+            materials = {"video": job.get("source"), "transcript": job.get("result"),
+                         "summary": summary.get("path")}
+            path = Path(materials[kind] or "")
+            extensions = SUPPORTED_EXTENSIONS if kind == "video" else {".md"}
+            if (not path.is_absolute() or path.is_symlink() or path.is_junction()
+                    or path.resolve() != path or not path.is_file()
+                    or path.suffix.lower() not in extensions
+                    or (kind == "video" and job["origin"] == "history")):
+                raise ValueError("This local original cannot be removed from Studio.")
+            other_paths = [value for name, value in materials.items() if name != kind]
+            other_paths.extend(value for item in self.store.jobs() if item["id"] != id
+                               for value in (item.get("source"), item.get("result")))
+            other_paths.extend(item.get("path") for item in self.store.records("meeting_summaries")
+                               if item["id"] != id)
+            if any(Path(value).resolve() == path for value in other_paths if value):
+                raise ValueError("Another meeting uses this file. The local original was kept.")
+            before = path.stat()
+            digest = md5_file(path)
+            remote = self.google.verified_copy(dest, saved)
+            current = path.stat()
+            if (not remote or remote.get("md5Checksum") != digest
+                    or int(remote.get("size", -1)) != before.st_size
+                    or before.st_size != current.st_size
+                    or before.st_mtime_ns != current.st_mtime_ns
+                    or not os.path.samestat(before, current) or path.resolve() != path):
+                raise ValueError("The Drive file could not be verified against the local original. "
+                                 "Upload the current file again before deleting it.")
+            self.store.put("uploads", {**saved, "original_removed_at": utcnow()})
+            path.unlink()
+
     def transcript(self, id: str) -> Record:
         content = self.jobs.transcript(id)
         job = content["job"]
@@ -1201,6 +1395,9 @@ class Studio:
                 continue
             fields = ("kind", "path", "url", "destination", "name", "pending", "error")
             export = {k: row[k] for k in fields if k in row}
+            export["verified"] = all(
+                row.get(field) for field in ("complete", "url", "file_id", "verified_digest")
+            )
             if row.get("url") and row["kind"] == "transcript" and job.get("result"):
                 path = Path(job["result"])
                 if digest is None and path.is_file():
@@ -1249,6 +1446,20 @@ class Studio:
             raise ValueError("The local file is missing.")
         return job[kind]
 
+    def inspect_plugin(self, path: str, digest: str = "") -> Record:
+        package = read_plugin(path)
+        if digest and package.digest != digest:
+            raise ValueError("The plugin file changed. Choose it again.")
+        metadata = {"type": package.type, "manifest": package.manifest, "digest": package.digest,
+                    "source": package.source}
+        if package.type == "calendar":
+            manifest, module, _ = CalendarPlugins.validate(package)
+            return {**metadata, "manifest": manifest.model_dump(),
+                    "access": calendar_access(manifest),
+                    "update": self.calendars.plugin_update(manifest),
+                    "wasm": b64encode(module).decode("ascii")}
+        return metadata
+
     def dispatch(self, name: str, args: Record) -> object:
         methods = {
             "snapshot": self.snapshot,
@@ -1262,6 +1473,7 @@ class Studio:
             "preferences": self.preferences,
             "obsStart": self.obs_begin,
             "obsStop": self.obs.stop,
+            "obsPause": self.obs.pause,
             "obsPrepare": self.obs.prepare,
             "obsTest": self.obs_test,
             "nativeFinished": self.jobs.native_finished,
@@ -1298,6 +1510,7 @@ class Studio:
             "excludeVoiceExample": self.store.exclude_voice_example,
             "summarySettings": self.summaries.settings,
             "saveSummaryPrompt": self.summaries.prompts.save,
+            "importPromptFolder": self.summaries.prompts.import_folder,
             "getSummaryPrompt": self.summaries.prompts.usable,
             "promptDirectory": self.summaries.prompts.directory,
             "promptHistory": self.summaries.prompts.history,
@@ -1323,12 +1536,25 @@ class Studio:
             "authorize": self.google.authorize,
             "setOAuthClient": self.google.set_oauth_client,
             "cancelAuthorize": self.google.cancel_authorize,
+            "calendarPluginPreview": self.calendars.plugins.preview,
+            "inspectStudioPlugin": self.inspect_plugin,
+            "calendarPluginInstall": self.calendars.install_calendar_plugin,
+            "calendarPluginRemove": self.calendars.remove_calendar_plugin,
+            "calendarPluginConnect": self.calendars.connect_calendar_plugin,
+            "calendarPluginAuthorize": self.calendars.authorize_calendar_plugin,
+            "calendarPluginAuthStatus": self.calendars.oauth.status,
+            "calendarPluginAuthCancel": self.calendars.oauth.cancel,
+            "calendarConnection": self.calendars.set_connected,
+            "calendarRemoveConnection": self.calendars.remove_connection,
+            "calendarWrite": self.calendar_write,
+            "calendarLink": self.link_calendar_events,
             "disconnect": self.google.disconnect,
-            "sync": self.google.sync,
+            "sync": self.calendars.sync,
             "folders": self.google.folders,
             "driveFolder": self.google.add_folder,
             "localFolder": self._local_folder,
             "export": self.export,
+            "removeDriveOriginal": self.remove_drive_original,
             "calendarDrive": self.calendar_drive,
             "exportCalendar": self.export_calendar,
             "detector": self.detection.pair,
@@ -1356,14 +1582,34 @@ def serve(data: Path) -> None:
 
     studio = Studio(data, lambda event, payload: send({"event": event, "data": payload}))
     studio.start()
-    for line in sys.stdin:
-        message: Record = {}
+    def respond(message: Record) -> None:
         try:
-            message = json.loads(line)
             result = studio.dispatch(message["method"], message.get("args") or {})
             send({"id": message["id"], "result": result})
         except Exception as exc:
             send({"id": message.get("id"), "error": str(exc)})
+
+    calendar_commands = {
+        "inspectStudioPlugin", "calendarPluginPreview", "calendarPluginInstall",
+        "calendarPluginRemove",
+        "calendarPluginConnect", "calendarPluginAuthorize", "calendarPluginAuthCancel",
+        "calendarWrite", "calendarLink", "calendarConnection",
+        "calendarRemoveConnection", "disconnect",
+    }
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar") as calendar_worker:
+        for line in sys.stdin:
+            try:
+                message = json.loads(line)
+                method = message["method"]
+                if not isinstance(method, str):
+                    raise ValueError("Expected a desktop command name.")
+            except (ValueError, KeyError, TypeError) as exc:
+                send({"id": None, "error": str(exc)})
+                continue
+            if method in calendar_commands:
+                calendar_worker.submit(respond, message)
+            else:
+                respond(message)
     detached = True
     devnull = os.open(os.devnull, os.O_WRONLY)
     try:

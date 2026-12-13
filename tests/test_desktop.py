@@ -9,18 +9,21 @@ from threading import Event
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 
 from local_whisper_studio.desktop import google
 from local_whisper_studio.desktop import obs as obs_module
 from local_whisper_studio.desktop.calendar import (
+    calendar_event,
     call_candidates,
     candidates,
     conference_reference,
     event_occurrences,
-    google_event,
 )
+from local_whisper_studio.desktop.calendar_plugins import GOOGLE_PLUGIN, CalendarPluginManifest
+from local_whisper_studio.desktop.calendar_sync import CalendarSync
 from local_whisper_studio.desktop.detection import Detection, call_controls
 from local_whisper_studio.desktop.jobs import Jobs, md5_file
 from local_whisper_studio.desktop.mcp_tools import find_transcripts
@@ -67,8 +70,8 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
         "hangoutLink": "https://meet.google.com/abc-defg-hij",
         "summary": "Moved event",
     }
-    event = google_event("google-account-one", calendar, raw)
-    moved = google_event(
+    event = calendar_event("google-account-one", calendar, raw)
+    moved = calendar_event(
         "google-account-one",
         calendar,
         {
@@ -76,7 +79,7 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
             "start": {"dateTime": "2026-11-28T16:30:00+03:00"},
         },
     )
-    other = google_event(
+    other = calendar_event(
         "google-account-two", calendar,
         {**raw, "iCalUID": "other@example.test", "hangoutLink": "https://zoom.us/j/1"},
     )
@@ -86,10 +89,10 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
     job = {"started": event["start"], "ended": event["end"]}
     picked = candidates(job, [other, event], raw["hangoutLink"] + "?authuser=1")
     assert [item["id"] for item in picked] == [event["id"], other["id"]]
-    copy = google_event("google-account-two", {**calendar, "id": "b"}, {
+    copy = calendar_event("google-account-two", {**calendar, "id": "b"}, {
         **raw, "attendees": [{"email": "alex@example.test", "displayName": "Alex"}],
     })
-    next_occurrence = google_event("google-account-two", calendar, {
+    next_occurrence = calendar_event("google-account-two", calendar, {
         **raw, "originalStartTime": {"dateTime": "2026-11-29T15:00:00+03:00"},
     })
     scoped = event_occurrences([event, copy, next_occurrence])
@@ -111,9 +114,9 @@ def test_recurring_event_key_survives_move_and_link_breaks_time_tie():
      "https://meet.google.com/abc-defg-hij?a=1&b=2"),
     ({"location": "https://meet.google.com.example.test/abc-defg-hij"}, ""),
 ])
-def test_google_event_uses_a_real_conference_address(fields, expected):
+def test_calendar_event_uses_a_real_conference_address(fields, expected):
     calendar = {"id": "a", "name": "Work", "color": "#54667d"}
-    event = google_event("account", calendar, {
+    event = calendar_event("account", calendar, {
         "id": "event",
         "start": {"dateTime": "2026-12-02T11:00:00+03:00"},
         "end": {"dateTime": "2026-12-02T12:00:00+03:00"},
@@ -158,6 +161,36 @@ def test_obs_duplicate_stop_inserts_one_inbox_item(archive, tmp_path):
         ("queued", fixture.resolve())
     ]
     assert [name for name, _ in emitted] == ["recorded"]
+
+
+def test_obs_pause_and_resume_preserve_the_recording_clock(monkeypatch):
+    obs = OBS(dict, lambda: "", lambda *_: None, lambda *_: None)
+    obs.capture_id, obs.started = "current", "2026-12-12T10:00:00Z"
+    obs.recording = True
+    now, paused = 10.0, False
+    commands = []
+
+    def request(name):
+        nonlocal paused
+        if name == "GetRecordStatus":
+            return {"outputActive": True, "outputPaused": paused, "outputDuration": 5000}
+        commands.append(name)
+        paused = name == "PauseRecord"
+
+    monkeypatch.setattr(obs, "request", request)
+    monkeypatch.setattr(obs_module, "monotonic", lambda: now)
+    with pytest.raises(RuntimeError, match="has ended"):
+        obs.pause("old", True)
+    obs.pause("current", True)
+    now = 15
+    assert obs.status()["paused"]
+    assert obs.status()["elapsed"] == 5
+    obs.pause("current", False)
+    now = 18
+    assert obs.status()["capture_id"] == "current"
+    assert not obs.status()["paused"]
+    assert obs.status()["elapsed"] == 8
+    assert commands == ["PauseRecord", "ResumeRecord"]
 
 
 def test_obs_start_acknowledgement_requires_active_recording(monkeypatch):
@@ -400,6 +433,76 @@ def test_drive_requires_confirmation_for_other_accounts_and_keeps_legacy_origina
     assert source.read_bytes() == b"legacy recording"
 
 
+@pytest.mark.parametrize("kind", ["video", "transcript", "summary"])
+def test_drive_original_is_removed_only_after_rechecking_the_copy(tmp_path, monkeypatch, kind):
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    job_id = "8" * 32
+    output = studio.paths.outputs_dir / job_id
+    output.mkdir(parents=True)
+    speech = output / "speech.json"
+    speech.write_text('{"segments": [], "duration": 60}', encoding="utf-8")
+    paths = {"video": tmp_path / "meeting.wav", "transcript": output / "meeting.md",
+             "summary": output / "meeting-summary.md"}
+    for name, path in paths.items():
+        path.write_bytes(name.encode())
+    studio.store.add_job(
+        id=job_id, title="Meeting", source=str(paths["video"]), result=str(paths["transcript"]),
+        started="2026-12-09T10:00:00Z", ended="2026-12-09T10:30:00Z", origin="file", state="ready",
+    )
+    studio.store.put("meeting_summaries", {
+        "id": job_id, "status": "ready", "path": str(paths["summary"]),
+    })
+    studio.store.put("destinations", {
+        "id": "drive", "type": "drive", "kind": kind, "account": "work", "folder": "recordings",
+    })
+    original = paths[kind]
+    with pytest.raises(ValueError, match="wait for verification"):
+        studio.remove_drive_original(job_id, "drive")
+    assert original.is_file()
+
+    url = "https://drive.google.com/open?id=published"
+    key = uuid5(NAMESPACE_URL, f"{job_id}/drive").hex
+    digest, size = md5_file(original), original.stat().st_size
+    studio.store.put("uploads", {
+        "id": key, "job": job_id, "kind": kind, "destination": "drive", "complete": True,
+        "url": url, "file_id": "published", "account": "work", "digest": digest, "size": size,
+        "verified_digest": digest, "verified_size": size,
+    })
+    metadata = {
+        "id": "published", "parents": ["recordings"], "md5Checksum": digest, "size": str(size),
+    }
+
+    def access(account):
+        assert account == "work"
+        return "test-token"
+
+    monkeypatch.setattr(studio.google, "access", access)
+
+    def drive_metadata(request_url, **fields):
+        assert "/files/published?" in request_url and fields["token"] == "test-token"
+        return 200, {}, metadata
+
+    monkeypatch.setattr(google, "request", drive_metadata)
+    metadata["trashed"] = True
+    with pytest.raises(RuntimeError, match="could not be verified"):
+        studio.remove_drive_original(job_id, "drive")
+    assert original.is_file()
+    metadata["trashed"] = False
+    original.write_bytes(kind.upper().encode())  # Same size, different contents.
+    with pytest.raises(ValueError, match="could not be verified against the local original"):
+        studio.remove_drive_original(job_id, "drive")
+    assert original.read_bytes() == kind.upper().encode()
+    original.write_bytes(kind.encode())
+    studio.remove_drive_original(job_id, "drive")
+    opened = studio.transcript(job_id)
+    assert opened["job"][f"{kind}_url"] == url
+    assert opened["job"][f"{kind}_path"] is None
+    assert opened["exports"][0]["verified"] is True
+    assert speech.is_file()
+    assert not original.exists()
+    assert all(path.is_file() for name, path in paths.items() if name != kind)
+
+
 def test_calendar_drive_resumes_after_restart_and_updates_the_same_file(tmp_path, monkeypatch):
     signal = Event()
     def emit(event, _):
@@ -620,6 +723,41 @@ def test_native_and_browser_scans_leave_each_others_calls_active():
     }
 
 
+def test_native_call_survives_switching_to_a_separate_sharing_toolbar():
+    events = []
+    detection = Detection(dict, lambda _, data: events.append(data))
+    key = "native:Yandex Telemost:123:456"
+    toolbar = {"native:Yandex Telemost:123:sharing": ("Yandex Telemost", "", None)}
+    joined = {key: ("Yandex Telemost", "", True)}
+
+    def scan(values, now):
+        detection.sample(values, now, source="native:")
+
+    scan(toolbar, 0)
+    assert not detection.snapshot()
+    scan(joined, 1)
+    scan(joined, 3)
+    call = detection.snapshot()[0]["id"]
+    scan({}, 4)
+    scan({}, 30)
+    scan(toolbar, 35)
+    scan(toolbar, 3_600)
+    assert detection.snapshot()[0]["state"] == "active"
+    scan({}, 3_601)
+    scan(joined, 3_630)
+    assert [row["state"] for row in events] == [
+        "active", "reconnecting", "active", "reconnecting", "active",
+    ]
+    assert {row["id"] for row in events} == {call}
+
+    scan({}, 3_631)
+    other_process = {"native:Yandex Telemost:789:sharing": ("Yandex Telemost", "", None)}
+    scan(other_process, 3_705)
+    assert detection.snapshot()[0]["state"] == "reconnecting"
+    scan(other_process, 3_706)
+    assert events[-1] == {"id": call, "state": "ended"}
+
+
 def test_call_calendar_match_respects_identity_time_and_manual_choice(tmp_path):
     studio = Studio(tmp_path, lambda *_: None)
     start, end = "2026-12-05T08:00:00Z", "2026-12-05T09:00:00Z"
@@ -679,7 +817,7 @@ def test_new_meet_link_arrives_after_capture_and_vacation_is_never_suggested(tmp
     studio.preferences({"detectors": {"Google Meet": "auto"}})
     studio.store.sync_events("work", "primary", begin, end, [holiday])
     refresh = []
-    monkeypatch.setattr(studio.google, "refresh_for_call", refresh.append)
+    monkeypatch.setattr(studio.calendars, "refresh_for_call", refresh.append)
     studio._detector_event("detected", {"id": "tab", "state": "active"})
     assert refresh == [begin]
     offer, = studio.detected_calls(studio.store.settings())
@@ -774,24 +912,53 @@ def test_native_capture_publishes_one_managed_job(archive):
     assert len(emitted) == 1 and emitted[0][0] == "recorded"
 
 
+def calendar_sync_fixture(store, emit, monkeypatch):
+    auth = google.Google(store, emit)
+    calendar = CalendarSync(store, emit, auth)
+    manifest = CalendarPluginManifest(
+        api=1, id=GOOGLE_PLUGIN, name="Google", version="1.1.0",
+        origin="https://www.googleapis.com", auth="google", write=True,
+    )
+    monkeypatch.setattr(
+        calendar.plugins, "get", lambda plugin: manifest if plugin == GOOGLE_PLUGIN else None,
+    )
+    monkeypatch.setattr(auth, "access", lambda account: account)
+    return calendar, auth
+
+
 def test_calendar_permission_error_before_first_successful_sync(archive, monkeypatch):
     store, _, _ = archive
     store.put("accounts", {"id": "team", "name": "Team", "email": "team@example.test"})
-    client = google.Google(store, lambda *_: None)
+    client, _ = calendar_sync_fixture(store, lambda *_: None, monkeypatch)
     interval = ("2026-12-01T00:00:00+00:00", "2026-12-06T00:00:00+00:00")
-    monkeypatch.setattr(client, "access", lambda _: "fixture")
 
-    def not_authorized(*_args):
+    def not_authorized(*_args, **_kwargs):
         raise google.GoogleError(403, "Permission denied", "ACCESS_TOKEN_SCOPE_INSUFFICIENT")
 
-    monkeypatch.setattr(client, "pages", not_authorized)
+    monkeypatch.setattr(client.plugins, "call", not_authorized)
     with pytest.raises(google.GoogleError):
         client._sync_account("team", *interval)
     assert store.records("calendars") == []
     assert store.record("accounts", "team")["sync_error"] == "permission"
-    monkeypatch.setattr(client, "pages", lambda *_: [])
+    monkeypatch.setattr(client.plugins, "call", lambda *_, **_kwargs: {"items": []})
     client._sync_account("team", *interval)
     assert "sync_error" not in store.record("accounts", "team")
+
+
+def test_calendar_sync_completion_is_visible_when_the_app_refreshes(archive):
+    store, _, _ = archive
+    notified = Event()
+    states = []
+
+    def emit(event, _):
+        if event == "sync":
+            states.append(sync.synchronizing)
+            notified.set()
+
+    sync = CalendarSync(store, emit, google.Google(store, emit))
+    sync.sync()
+    assert notified.wait(3)
+    assert states == [False]
 
 
 def test_calendar_refresh_keeps_updating_other_calendars_after_a_permission_failure(
@@ -799,20 +966,23 @@ def test_calendar_refresh_keeps_updating_other_calendars_after_a_permission_fail
 ):
     store, _, emitted = archive
     store.put("accounts", {"id": "work", "email": "work@example.test"})
-    client = google.Google(store, lambda *args: emitted.append(args))
-    monkeypatch.setattr(client, "access", lambda _: "fixture")
+    client, _ = calendar_sync_fixture(store, lambda *args: emitted.append(args), monkeypatch)
 
-    def pages(url, *_args):
-        if url.endswith("calendarList"):
-            return [{"id": "restricted", "summary": "Private"}, {"id": "open", "summary": "Team"}]
-        if "/restricted/" in url:
+    def plugin_call(_, action, fields, _credential, *, expected):
+        assert expected.id == GOOGLE_PLUGIN
+        if action == "calendars":
+            return {"items": [
+                {"id": "restricted", "summary": "Private"}, {"id": "open", "summary": "Team"},
+            ]}
+        assert action == "events"
+        if fields["calendar"] == "restricted":
             raise google.GoogleError(403, "Insufficient authentication scopes")
-        return [{
+        return {"items": [{
             "id": "updated", "start": {"dateTime": "2026-12-05T08:00:00Z"},
             "end": {"dateTime": "2026-12-05T09:00:00Z"},
-        }]
+        }]}
 
-    monkeypatch.setattr(client, "pages", pages)
+    monkeypatch.setattr(client.plugins, "call", plugin_call)
     for _ in range(2):
         client._sync_account("work", "2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z")
     assert [row["calendar"] for row in store.records("events")] == ["open"]
@@ -822,7 +992,7 @@ def test_calendar_refresh_keeps_updating_other_calendars_after_a_permission_fail
     assert emitted == [("calendarSyncFailed", {"errorType": "GoogleError", "stage": "permission"})]
 
 
-def test_google_poll_rotates_calendars_and_preserves_imported_zone(archive, monkeypatch):
+def test_calendar_poll_rotates_calendars_and_preserves_imported_zone(archive, monkeypatch):
     store, _, events = archive
     calendar_a = {
         "id": "daily",
@@ -840,30 +1010,32 @@ def test_google_poll_rotates_calendars_and_preserves_imported_zone(archive, monk
     }
     store.sync_calendars("account-a", [calendar_a])
     store.sync_calendars("account-b", [calendar_b])
-    client = google.Google(store, lambda *args: events.append(args))
+    store.put("accounts", {"id": "account-a"})
+    store.put("accounts", {"id": "account-b"})
+    client, auth = calendar_sync_fixture(store, lambda *args: events.append(args), monkeypatch)
     client.visible_range = ("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
     refreshed = []
 
-    def pages(url, params, key, token):
-        calendar = url.split("/")[-2]
-        refreshed.append((calendar, token, params["timeMin"], params["timeMax"]))
-        return [
+    def plugin_call(_, action, fields, credential, *, expected):
+        assert expected.id == GOOGLE_PLUGIN
+        assert action == "events"
+        calendar = fields["calendar"]
+        refreshed.append((calendar, credential, fields["start"], fields["end"]))
+        return {"items": [
             {
                 "id": calendar,
                 "summary": f"Meeting {len(refreshed)}",
                 "start": {"dateTime": "2026-01-14T10:00:00"},
                 "end": {"dateTime": "2026-01-14T11:00:00"},
             }
-        ]
-
-    monkeypatch.setattr(client, "access", lambda account: account)
-    monkeypatch.setattr(client, "pages", pages)
+        ]}
+    monkeypatch.setattr(client.plugins, "call", plugin_call)
     for _ in range(3):
         client.poll()
     assert refreshed == [
-        ("daily", "account-a", *client.visible_range),
-        ("team", "account-b", *client.visible_range),
-        ("daily", "account-a", *client.visible_range),
+        ("daily", "Bearer account-a", *client.visible_range),
+        ("team", "Bearer account-b", *client.visible_range),
+        ("daily", "Bearer account-a", *client.visible_range),
     ]
     rows = {row["calendar"]: row for row in store.records("events")}
     assert rows["daily"]["start"] == "2026-01-14T07:00:00+00:00"
@@ -875,7 +1047,7 @@ def test_google_poll_rotates_calendars_and_preserves_imported_zone(archive, monk
     def offline(_):
         raise URLError("offline")
 
-    monkeypatch.setattr(client, "access", offline)
+    monkeypatch.setattr(auth, "access", offline)
     client.poll()
     team = next(row for row in store.records("calendars") if row["id"] == "team")
     daily = next(row for row in store.records("calendars") if row["id"] == "daily")
@@ -887,17 +1059,37 @@ def test_google_poll_rotates_calendars_and_preserves_imported_zone(archive, monk
     assert len(refreshed) == 3
 
 
-def test_google_reconnect_uses_original_client_and_clears_expiration(archive, monkeypatch):
+@pytest.mark.parametrize(
+    ("existing_full_drive", "upgrade"), [
+        (True, {}), (False, {"full_drive": True}),
+        (True, {"calendar_plugin": GOOGLE_PLUGIN, "calendar_write": True}),
+    ],
+)
+def test_google_reconnect_uses_original_client_and_clears_expiration(
+    archive, monkeypatch, existing_full_drive, upgrade,
+):
     store, _, _ = archive
     email = "person@example.test"
-    store.put("accounts", {"id": "target", "email": email, "full_drive": True})
+    store.put("accounts", {"id": "target", "email": email, "full_drive": existing_full_drive})
     keys = {"google:target": json.dumps({"client_id": "original", "refresh_token": "old"})}
     completed = Event()
     syncs = []
     client = google.Google(store, lambda event, _: completed.set() if event == "account" else None)
     monkeypatch.setattr(google, "secret", lambda key: keys.get(key, ""))
     monkeypatch.setattr(google, "save_secret", keys.__setitem__)
-    monkeypatch.setattr(client, "sync", lambda: syncs.append(True))
+    client.on_authorized = lambda: syncs.append(True)
+    calendar_read = "https://www.googleapis.com/auth/calendar.readonly"
+    calendar_write = "https://www.googleapis.com/auth/calendar.events"
+    if upgrade.get("calendar_plugin"):
+        store.set_calendar_connected("target", "", False)
+        plugin = CalendarPluginManifest(
+            api=1, id=GOOGLE_PLUGIN, name="Google", version="1.1.0",
+            origin="https://www.googleapis.com", auth="google", write=True,
+            read_scopes=(calendar_read,), write_scopes=(calendar_read, calendar_write),
+        )
+        monkeypatch.setattr(
+            client.plugins, "get", lambda id: plugin if id == GOOGLE_PLUGIN else None,
+        )
 
     def token(values):
         if values["grant_type"] == "refresh_token":
@@ -912,17 +1104,48 @@ def test_google_reconnect_uses_original_client_and_clears_expiration(archive, mo
         client.access("target")
     assert Store(store.path).record("accounts", "target")["needs_sign_in"]
 
-    query = parse_qs(urlsplit(client.authorize(account="target")).query)
+    query = parse_qs(urlsplit(client.authorize(account="target", **upgrade)).query)
     assert query["client_id"] == ["original"]
     assert query["login_hint"] == [email]
     assert "https://www.googleapis.com/auth/drive" in query["scope"][0].split()
+    if upgrade.get("calendar_plugin"):
+        assert {calendar_read, calendar_write} <= set(query["scope"][0].split())
     parameters = urlencode({"state": query["state"][0], "code": "test"})
     with urlopen(query["redirect_uri"][0] + "?" + parameters, timeout=3) as response:
         assert response.status == 200
     assert completed.wait(3)
     assert "needs_sign_in" not in store.record("accounts", "target")
+    assert store.record("accounts", "target")["full_drive"]
     assert client.access("target") == "new"
     assert syncs == [True]
+    if upgrade.get("calendar_plugin"):
+        assert ("target", "") not in store.disconnected_calendars()
+        assert store.record("accounts", "target")["calendar_plugin"] == GOOGLE_PLUGIN
+        assert store.record("accounts", "target")["calendar_write"]
+
+
+def test_drive_browser_lists_nested_folders_across_pages(archive, monkeypatch):
+    store, _, _ = archive
+    client = google.Google(store, lambda *_: None)
+    monkeypatch.setattr(client, "access", lambda _: "fixture")
+
+    def request(path, **_):
+        query = parse_qs(urlsplit(path).query)
+        assert query["includeItemsFromAllDrives"] == ["true"]
+        assert query["q"] == ["mimeType = 'application/vnd.google-apps.folder' and trashed = false"]
+        if query.get("pageToken") == ["next"]:
+            return 200, {}, {"files": [{
+                "id": "nested", "name": "Weekly calls", "parents": ["parent"],
+                "capabilities": {"canAddChildren": True},
+            }]}
+        return 200, {}, {"nextPageToken": "next", "files": [{"id": "parent", "name": "Parent"}]}
+
+    monkeypatch.setattr(google, "request", request)
+    assert client.folders("fixture", browse=True) == [
+        {"id": "parent", "name": "Parent", "parent": None, "writable": False},
+        {"id": "nested", "name": "Weekly calls", "parent": "parent", "writable": True},
+    ]
+    assert client.folders("fixture") == [{"id": "nested", "name": "Weekly calls"}]
 
 
 def test_obs_test_explains_missing_websocket_server(monkeypatch):

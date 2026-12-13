@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { CalendarPlus, Copy, FolderPlus, HardDrive, Link2, MonitorPlay, RefreshCw } from '@lucide/svelte'
+  import { CalendarPlus, Copy, FolderPlus, HardDrive, Link2, MonitorPlay } from '@lucide/svelte'
   import type { Desktop, MediaKind, Snapshot, Theme } from '../../../shared/contracts'
   import { callClients } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
@@ -7,13 +7,15 @@
   import PcmProbe from './PcmProbe.svelte'
   import DictationSettings from './DictationSettings.svelte'
   import Diagnostics from './Diagnostics.svelte'
-  import CalendarDriveSettings from './CalendarDriveSettings.svelte'
+  import CalendarPluginsSettings from './CalendarPluginsSettings.svelte'
+  import PluginsSettings from './PluginsSettings.svelte'
   import type { SettingsSection } from './sections'
-  let { snapshot, words, api, notice, refresh, signInAgain, section }: {
+  let { snapshot, words, api, notice, refresh, signInAgain, section, openHarness }: {
     snapshot: Snapshot; words: Words; api: Desktop; notice: (text: string, error?: boolean) => void
     refresh: () => Promise<void>
     signInAgain: (account: string) => void
     section: SettingsSection
+    openHarness?: (id: string) => void
   } = $props()
   let obsPath = $state('')
   let obsHost = $state('127.0.0.1')
@@ -89,13 +91,6 @@
     })
   }
 
-  function editCalendar(field: 'calendar_zones' | 'calendar_colors' | 'account_labels' | 'calendar_labels' | 'calendar_detectors', key: string, value: string) {
-    const entries: Record<string, string> = { ...snapshot.settings[field] }
-    if (value.trim()) entries[key] = value.trim()
-    else delete entries[key]
-    preferences({ [field]: entries })
-  }
-
   function addLocal() {
     void action(async () => {
       const path = await api.choose('directory')
@@ -111,6 +106,9 @@
   }
 </script>
 
+{#if section === 'plugins'}
+  <PluginsSettings {api} {words} {snapshot} {refresh} {openHarness} />
+{:else}
 <div class="settings-rows">
   {#if section === 'appearance'}
   <section>
@@ -160,6 +158,10 @@
         </label>
       {/if}
     </div>
+    <label class="check"><input type="checkbox" checked={snapshot.settings.meeting_panel_protected ?? false}
+      onchange={(event) => preferences({ meeting_panel_protected: event.currentTarget.checked })} />
+      {words.hideMeetingPanelFromShare}
+    </label>
   </section>
   <PcmProbe {api} {words} disabled={snapshot.recording?.active} input={snapshot.settings.audio_input ?? ''}
     output={snapshot.settings.audio_output ?? ''} />
@@ -201,6 +203,10 @@
   {/if}
   {#if section === 'calendars'}
   <section>
+    <div><h2>{words.calendarConnections}</h2><p>{words.calendarDisconnectHint}</p></div>
+    <CalendarPluginsSettings {api} {words} {refresh} {snapshot} />
+  </section>
+  <section>
     <div><h2>{words.timeZones}</h2><p>{words.calendarZoneHint}</p></div>
     <div class="form">
       <label class="field">{words.calendarZone}
@@ -214,61 +220,6 @@
       </datalist>
       <label class="check"><input type="checkbox" checked={snapshot.settings.calendar_poll ?? true}
         onchange={(event) => preferences({ calendar_poll: event.currentTarget.checked })} />{words.calendarPoll}</label>
-    </div>
-  </section>
-  <section>
-    <div><h2>{words.accountCalendars}</h2></div>
-    <div class="form">
-      {#each snapshot.accounts as provider (provider.id)}
-        <details class="account-settings" open>
-          <summary>{snapshot.settings.account_labels?.[provider.id] || provider.name}
-            <small class="muted">{provider.email}</small></summary>
-          <div class="form account-fields">
-            <label class="field">{words.localName}
-              <input disabled={busy} maxlength="120" placeholder={provider.name} value={snapshot.settings.account_labels?.[provider.id] ?? ''}
-                onchange={(event) => editCalendar('account_labels', provider.id, event.currentTarget.value)} />
-            </label>
-            {#each snapshot.calendars.filter((item) => item.account === provider.id) as calendar (calendar.id)}
-              {@const key = calendar.account + '/' + calendar.id}
-              <div class="calendar-fields">
-                <strong>{calendar.name}</strong>
-                <div class="form-grid">
-                  <label class="field">{words.localName}
-                    <input disabled={busy} maxlength="120" placeholder={calendar.name} value={snapshot.settings.calendar_labels?.[key] ?? ''}
-                      onchange={(event) => editCalendar('calendar_labels', key, event.currentTarget.value)} />
-                  </label>
-                  <label class="field">{words.eventCalendarZone}
-                    <input disabled={busy} list="iana-zones" placeholder={calendar.timeZone ?? words.importedZone}
-                      value={snapshot.settings.calendar_zones?.[key] ?? ''}
-                      onchange={(event) => editCalendar('calendar_zones', key, event.currentTarget.value)} />
-                  </label>
-                  <label class="field">{words.calendarDetector}
-                    <select disabled={busy} value={snapshot.settings.calendar_detectors?.[key] ?? ''}
-                      onchange={(event) => editCalendar('calendar_detectors', key, event.currentTarget.value)}>
-                      <option value="">{words.clientDefault}</option>
-                      <option value="off">{words.off}</option><option value="observe">{words.observe}</option>
-                      <option value="auto">{words.auto}</option>
-                    </select>
-                  </label>
-                </div>
-                <div class="row wrap calendar-color">
-                  <label class="row small muted">{words.calendarColor}
-                    <input type="color" disabled={busy}
-                      value={snapshot.settings.calendar_colors?.[key] ?? calendar.color}
-                      onchange={(event) => editCalendar('calendar_colors', key, event.currentTarget.value)} />
-                  </label>
-                  {#if snapshot.settings.calendar_colors?.[key]}
-                    <Button disabled={busy} onclick={() => editCalendar('calendar_colors', key, '')}>{words.resetCalendarColor}</Button>
-                  {/if}
-                </div>
-                <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]} destinations={snapshot.destinations}
-                  accounts={snapshot.accounts} {words} {busy} save={(destination, kinds) => void action(() =>
-                    api.call('calendarDrive', { calendar: key, destination, kinds }))} />
-              </div>
-            {/each}
-          </div>
-        </details>
-      {:else}<p>{words.emptyCalendars}</p>{/each}
     </div>
   </section>
   {/if}
@@ -306,11 +257,6 @@
       <div class="row wrap">
         <Button tone="primary" disabled={busy || snapshot.google_authorizing}
           onclick={connect}><CalendarPlus />{words.addGoogleAccount}</Button>
-        {#if snapshot.accounts.length}
-          <Button disabled={busy || snapshot.syncing} onclick={() => void action(() => api.call('sync'))}>
-            <RefreshCw />{snapshot.syncing ? words.syncing : words.sync}
-          </Button>
-        {/if}
       </div>
       {#if snapshot.google_authorizing}
         <div class="row wrap"><small role="status">{words.googleWaiting}</small>
@@ -461,6 +407,8 @@
   {/if}
 </div>
 
+{/if}
+
 <style>
   .chrome-status { gap: 8px; margin: 0; align-items: center; }
   .connection-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
@@ -473,14 +421,6 @@
   section h2 { font-size: 16px; }
   .account-row { padding: 8px 0; border-bottom: 1px solid var(--line); }
   .tight { gap: 3px; }
-  .account-settings { border: 1px solid var(--line); border-radius: 7px; }
-  .account-settings summary { padding: 9px 12px; cursor: pointer; font-weight: 620; overflow-wrap: anywhere; }
-  .account-settings summary small { font-weight: 400; margin-left: 8px; }
-  .account-fields { padding: 0 12px 12px; }
-  .calendar-fields { border-top: 1px solid var(--line); padding-top: 8px; }
-  .calendar-fields strong { display: block; margin-bottom: 6px; overflow-wrap: anywhere; }
-  .calendar-color { margin-top: 8px; }
-  .calendar-color input { width: 38px; height: 30px; padding: 2px 4px; }
   .path-select { align-items: end; }
   .path-select label { flex: 1; }
   @media (max-width: 820px) { section, :global(.settings-pcm-probe) { grid-template-columns: minmax(0, 1fr); gap: 12px; } }

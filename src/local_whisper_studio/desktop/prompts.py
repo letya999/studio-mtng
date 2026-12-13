@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -166,6 +167,38 @@ class Prompts:
     def history(self, id: str) -> list[Record]:
         self.get(id)
         return self.store.prompt_versions(id)
+
+    def import_folder(self, path: str) -> Record:
+        folder = Path(path)
+        if not folder.is_absolute() or not folder.is_dir():
+            raise ValueError("Choose a folder containing Markdown or text prompts.")
+        imported = []
+        skipped = 0
+        failed = 0
+        known = {item["id"] for item in self.list()}
+        root = folder.resolve()
+        managed = root == self.folder.resolve()
+        for file in sorted(folder.iterdir(), key=lambda item: item.name.casefold()):
+            if file.name.startswith(".") or file.suffix.lower() not in {".md", ".markdown", ".txt"}:
+                continue
+            if file.is_dir():
+                continue
+            try:
+                if file.is_symlink() or file.is_junction() or file.resolve().parent != root:
+                    raise ValueError("Choose a regular prompt file.")
+                body = self._read(file)
+                digest = sha256(body.encode()).hexdigest()
+                id = uuid5(NAMESPACE_URL, f"studio-mtng/import/{file.name.casefold()}/{digest}").hex
+                if id in known or (managed and file.suffix.lower() == ".md"):
+                    skipped += 1
+                    continue
+                self.save(file.stem.strip()[:120] or "Prompt", body, id=id)
+            except (OSError, ValueError):
+                failed += 1
+            else:
+                known.add(id)
+                imported.append(id)
+        return {"imported": imported, "skipped": skipped, "failed": failed}
 
     def remove(self, id: str) -> None:
         if id == "meeting":

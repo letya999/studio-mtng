@@ -145,3 +145,35 @@ def test_direct_prompt_file_import_and_summary_preview(archive):
     saved = summaries.set(JOB, markdown=body)
     assert summaries.markdown(JOB) == body + "\n"
     assert Path(saved["path"]).parent == transcript.parent
+
+
+def test_folder_import_preserves_source_files_and_local_prompt_revisions(archive, tmp_path):
+    summaries, transcript = archive
+    source = tmp_path / "incoming"
+    source.mkdir()
+    markdown = source / "План.md"
+    markdown.write_bytes("\ufeff# План\r\n\r\n- [ ] Отправить материалы".encode())
+    original = markdown.read_bytes()
+    (source / "Review.txt").write_text("Review action items.", encoding="utf-8")
+    (source / "Broken.md").write_bytes(b"\xff")
+    (source / "notes.json").write_text("{}", encoding="utf-8")
+    (source / "nested").mkdir()
+    (source / "nested" / "Ignored.md").write_text("Ignored", encoding="utf-8")
+
+    prompts = summaries.prompts
+    result = prompts.import_folder(str(source))
+    assert len(set(result["imported"])) == 2
+    assert (result["skipped"], result["failed"]) == (0, 1)
+    imported = {prompts.get(id)["name"]: prompts.get(id) for id in result["imported"]}
+    assert set(imported) == {"План", "Review"}
+    plan = imported["План"]
+    assert plan["body"] == "# План\n\n- [ ] Отправить материалы"
+    assert prompts.history(plan["id"])[0]["body"] == plan["body"]
+    saved = prompts.save("План", "# Локальные правки", plan["id"], plan["version"])
+    assert prompts.import_folder(str(source)) == {"imported": [], "skipped": 2, "failed": 1}
+    assert prompts.get(plan["id"])["body"] == saved["body"]
+    task = summaries.prepare(
+        transcript_path=str(transcript), prompt_id=plan["id"], agent_id="cli:devin",
+    )
+    assert task["prompt"].startswith(saved["body"])
+    assert markdown.read_bytes() == original

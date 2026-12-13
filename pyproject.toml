@@ -17,6 +17,7 @@ diarization = [
   "sherpa-onnx>=1.12",
 ]
 desktop = [
+    "extism>=1.1,<2",
     "keyring>=25.6",
     "mcp>=1.26,<2",
     "tzdata>=2025.1; sys_platform == 'win32'",
@@ -25,6 +26,7 @@ desktop = [
 ]
 bundle = ["pyinstaller>=6.11"]
 dev = [
+  "extism>=1.1,<2",
   "pytest>=8.2",
   "ruff>=0.5",
   "tzdata>=2025.1; sys_platform == 'win32'",

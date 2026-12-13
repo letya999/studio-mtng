@@ -1,16 +1,16 @@
 <script lang="ts">
   import { ArrowLeft, ChevronDown, Pencil, Plus, Search, Tags, X } from '@lucide/svelte'
-  import { tick } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import type { TagColor } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import TagChip from './TagChip.svelte'
   import { distinctTags, tagKey, tagName } from './tagSelection'
 
-  let { options, value, words, label, colors = {}, change, save, rename }: {
+  let { options, value, words, label, colors = {}, change, save, rename, dismiss }: {
     options: string[]; value: string[]; words: Words; label: string; colors?: Record<string, TagColor>
     change?: (tags: string[]) => void; save?: (tags: string[]) => Promise<void>
-    rename?: (old: string, next: string) => Promise<void>
+    rename?: (old: string, next: string) => Promise<void>; dismiss?: () => void
   } = $props()
   const id = $props.id()
   let popover = $state<HTMLDivElement>()
@@ -34,6 +34,8 @@
   const nameExists = $derived(!!editing && names.some((tag) =>
     tagKey(tag) === tagKey(nextName) && tagKey(tag) !== tagKey(editing ?? '')))
 
+  onMount(() => { if (dismiss) void onToggle(true) })
+
   function set(next: string[]) {
     if (save) draft = next
     else change?.(next)
@@ -55,6 +57,7 @@
   }
 
   function close() {
+    if (dismiss) { dismiss(); return }
     if (popover?.matches(':popover-open')) popover.hidePopover()
     trigger?.focus()
   }
@@ -114,7 +117,7 @@
   }
 </script>
 
-<div class="tag-picker" class:standalone={!save}>
+{#if !dismiss}<div class="tag-picker" class:standalone={!save}>
   <button bind:this={trigger} type="button" class="trigger" aria-haspopup="dialog" popovertarget={id}>
     {#if save}<Pencil />{:else}<Tags />{/if}
     <span>{label}</span>
@@ -131,15 +134,16 @@
       {/each}
     </div>
   {/if}
-</div>
+</div>{/if}
 
-<div bind:this={popover} {id} class="picker" role="dialog" aria-label={label} tabindex="-1"
-  popover="auto" ontoggle={(event) => void onToggle(event.newState === 'open')} onkeydown={navigate}>
-  <header>
+<div bind:this={popover} {id} class:picker={!dismiss} class:embedded={!!dismiss}
+  role={dismiss ? 'group' : 'dialog'} aria-label={dismiss ? undefined : label} tabindex="-1"
+  popover={dismiss ? undefined : 'auto'} ontoggle={(event) => void onToggle(event.newState === 'open')} onkeydown={navigate}>
+  {#if !dismiss || editing}<header>
     {#if editing}<Button tone="icon" label={words.selectTags} disabled={busy} onclick={() => void returnToList()}><ArrowLeft /></Button>{/if}
     <strong>{editing ? words.editTag + ' · ' + editing : label}</strong>
-    <Button tone="icon" label={words.close} onclick={close}><X /></Button>
-  </header>
+    {#if !dismiss}<Button tone="icon" label={words.close} onclick={close}><X /></Button>{/if}
+  </header>{/if}
   {#if editing}
     <form class="stack" onsubmit={(event) => { event.preventDefault(); void renameSelected() }}>
       <p class="small muted">{words.renameTagScope}</p>
@@ -209,7 +213,7 @@
     inset: auto; margin: 4px 0; width: min(328px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto;
     border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px; color: var(--ink);
     background: var(--surface); box-shadow: 0 10px 24px #0004; }
-  .picker:popover-open { display: grid; gap: 7px; }
+  .picker:popover-open, .embedded { display: grid; gap: 7px; }
   header { display: flex; align-items: center; gap: 6px; }
   header strong { flex: 1; overflow-wrap: anywhere; }
   .search { position: relative; }

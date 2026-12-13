@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { CalendarDays, Check, Download, ExternalLink, FolderPlus, Video } from '@lucide/svelte'
+  import { CalendarDays, Check, Download, ExternalLink, FolderOpen, FolderPlus, Video } from '@lucide/svelte'
   import type { AttendeeContact, Desktop, Destination, Locale, MediaKind, Meeting, Person, Segment, Snapshot, Transcript } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { dateLabel, meetingTime, time } from '../../shared/dates'
@@ -15,6 +15,7 @@
   import RecordingTags from '../../entities/recording/RecordingTags.svelte'
   import RecordingTabs, { type RecordingTab } from './RecordingTabs.svelte'
   import LibraryFiles from './LibraryFiles.svelte'
+  import DriveFolderPicker from './DriveFolderPicker.svelte'
   import MeetingTimeline from '../../entities/meeting/MeetingTimeline.svelte'
   import TranscriptPane from './TranscriptPane.svelte'
   import SpeakerPicker from './SpeakerPicker.svelte'
@@ -22,13 +23,13 @@
   import SummaryCard from '../../entities/summary/SummaryCard.svelte'
   import { transcriptPlainText } from './transcriptText'
   let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting,
-    summarize, removeTranscript, rename, editAssociation, exportRequest, materialFocus, renameTag }: {
+    summarize, removeTranscript, rename, editAssociation, exportRequest, materialFocus, renameTag, editTags }: {
     content: Transcript; snapshot: Snapshot; words: Words; locale: Locale; api: Desktop
     notice: (text: string, error?: boolean) => void; updated: (id?: string) => Promise<void>
-    settings: () => void; review?: number; retry: () => void
+    settings: (section?: 'destinations' | 'googleIntegration') => void; review?: number; retry: () => void
     showMeeting: (event: Meeting) => void; summarize: () => void; removeTranscript: () => void
     rename?: () => void; editAssociation?: () => void; exportRequest?: { id: string; nonce: number }
-    renameTag?: (old: string, next: string) => Promise<void>
+    renameTag?: (old: string, next: string) => Promise<void>; editTags?: () => void
     materialFocus?: 'recording' | 'transcript' | 'summary'
   } = $props()
   let editing = $state(false)
@@ -69,6 +70,12 @@
     return () => cancelAnimationFrame(frame)
   })
   let exportOpen = $state(false)
+  let targetType = $state<Destination['type']>('local')
+  let pickDriveFor = $state<MediaKind>()
+  let addedFolders = $state<Record<string, Destination>>({})
+  let removal = $state<{ destination: string; path: string }>()
+  let removing = $state(false)
+  let removalError = $state('')
   let moveKind = $state<MediaKind>()
   let transfer = $state<{ email: string; from: Person; to: Person }>()
   let destinations = $state<Record<MediaKind, string>>({ video: '', transcript: '', summary: '' })
@@ -76,6 +83,11 @@
   const kinds: MediaKind[] = ['video', 'transcript', 'summary']
   let remove = $state(false)
   const job = $derived(content.job)
+  const localPaths = $derived({
+    video: content.source_available ? job.source : undefined,
+    transcript: job.transcript_path,
+    summary: job.summary_path,
+  })
   $effect(() => {
     if (review) untrack(() => selectTab('transcript'))
   })
@@ -83,7 +95,7 @@
   $effect(() => {
     if (!exportRequest || exportRequest.id !== job.id || exportRequest.nonce === handledExport) return
     handledExport = exportRequest.nonce
-    exportOpen = true
+    openExport()
   })
 
   const progress = $derived(Object.values(snapshot.export_progress).filter((item) => item.id === job.id))
@@ -91,7 +103,8 @@
   const people = $derived(snapshot.people ?? [])
   const processing = $derived(snapshot.jobs.find((item) => item.id === job.id) ?? job)
   const separating = $derived(processing.diarization_state === 'queued' || processing.diarization_state === 'running')
-  const savedFolders = $derived([...snapshot.destinations].sort((a, b) =>
+  const savedFolders = $derived([...snapshot.destinations, ...Object.values(addedFolders)
+    .filter((item) => !snapshot.destinations.some((folder) => folder.id === item.id))].sort((a, b) =>
     Number(Boolean(event && b.account === event.account)) - Number(Boolean(event && a.account === event.account))))
   const tags = $derived(snapshot.recording_tags?.[job.id] ?? [])
   const allTags = $derived(snapshot.tag_catalog ?? Object.values(snapshot.recording_tags ?? {}).flat())
@@ -175,6 +188,49 @@
     exportOpen = false
     confirmed = { video: false, transcript: false, summary: false }
     remove = false
+  }
+
+  function openExport(type: Destination['type'] = 'local') {
+    targetType = type
+    exportOpen = true
+  }
+
+  async function chooseDriveFolder(account: string, folder: string) {
+    const kind = pickDriveFor
+    if (!kind) return
+    const destination = await api.call<Destination>('driveFolder', { account, folder, kind })
+    addedFolders[destination.id] = destination
+    selectDestination(kind, destination.id)
+    pickDriveFor = undefined
+  }
+
+  async function authorizeDrive(account: string, fullDrive?: boolean) {
+    const url = await api.call<string>('authorize', { account, ...(fullDrive ? { full_drive: true } : {}) })
+    try { await api.openLink(url) }
+    catch (error) { await api.call('cancelAuthorize'); throw error }
+    await updated(job.id)
+  }
+
+  function closeRemoval() {
+    if (removing) return
+    removal = undefined
+    removalError = ''
+  }
+
+  async function removeLocalOriginal() {
+    if (!removal || removing) return
+    const id = job.id
+    removing = true
+    removalError = ''
+    try {
+      await api.call('removeDriveOriginal', { id, destination: removal.destination })
+      removal = undefined
+      await action(() => updated(id))
+    } catch (error) {
+      removalError = error instanceof Error ? error.message : String(error)
+    } finally {
+      removing = false
+    }
   }
 
   function destinationAccount(item: Destination) {
@@ -297,7 +353,7 @@
       </div>
       <RecordingActions {job} {api} {words} act={action} {showMeeting} linked={event}
         remove={removeTranscript} transcribe={retry} {rename} {editAssociation} {summarize}
-        exportFiles={() => { exportOpen = true }} />
+        {editTags} exportFiles={() => openExport()} />
     </div>
     <RecordingTags {tags} {allTags} colors={snapshot.tag_colors} {words}
       saveTags={async (tags) => { await api.call('setRecordingTags', { id: job.id, tags }); await updated() }}
@@ -366,11 +422,14 @@
             {activeIndex} {playing} {review} speakerName={(line) => speaker(line.speaker)}
             separationSettings={content.audio || content.source_available ? openNames : undefined}
             recognize={job.diarization_state === 'ready' ? recognize : undefined} recognizing={content.recognizing}
-            {copy} play={playChunk} download={() => download('result')}
+            {copy} play={playChunk} download={localPaths.transcript ? () => download('result') : undefined}
+            openDrive={!localPaths.transcript && job.transcript_url
+              ? () => void action(() => api.openLink(job.transcript_url!)) : undefined}
             saveText={(line, index, text) => editLine(job.id, line, index, { text })}
             assign={(line, index, choice) => editLine(job.id, line, index, choice)} assignGroup={editGroup} />
         {:else if panel === 'summary'}
-          <SummaryCard summary={snapshot.summaries?.[job.id]} {words} open={() => void action(() => api.call('openSummary', { id: job.id }))}
+          <SummaryCard summary={snapshot.summaries?.[job.id]} driveUrl={job.summary_url} {words}
+            open={() => void action(() => api.call('openSummary', { id: job.id }))}
             load={(id) => api.call('summaryMarkdown', { id })} openLink={(url) => void action(() => api.openLink(url))}
             create={summarize} copy={(text) => void action(() => navigator.clipboard.writeText(text))} download={() => download('summary')} />
         {:else}
@@ -378,8 +437,8 @@
             reveal={(kind) => void action(() => api.reveal(job.id, kind))}
             openExport={(destination) => void action(() => api.call('showLocalExport', { id: job.id, destination }))}
             moveOriginal={(kind) => { moveKind = kind }}
-            updateDrive={(kind, destination) => { selectDestination(kind, destination); exportOpen = true }}
-            openLink={(url) => void action(() => api.openLink(url))} exportFiles={() => { exportOpen = true }}>
+            updateDrive={(kind, destination) => { selectDestination(kind, destination); openExport('drive') }}
+            openLink={(url) => void action(() => api.openLink(url))} exportFiles={() => openExport()}>
             {#snippet calendarDrive()}
               {#if driveFolder && drivePolicy}
                 <div class="stack drive-policy">
@@ -408,11 +467,21 @@
 </article>
 
 {#snippet exportStatus(onlyProgress = false)}
-  {#each onlyProgress ? [] : content.exports.filter((item) => item.url || item.path) as item}
-      <div class="row wrap"><span class="pill ok"><Check />{words.uploadDone}</span>
+  {#each onlyProgress ? [] : content.exports.filter((item) => item.url || item.path || item.error) as item}
+      {@const original = localPaths[item.kind]}
+      {@const inProgress = progress.some((upload) => upload.destination === item.destination)}
+      <div class="row wrap">
+        {#if !item.error && !item.pending && !inProgress}<span class="pill ok"><Check />{words.uploadDone}</span>{/if}
         <small>{item.kind === 'video' ? words.video : item.kind === 'summary' ? words.summaryTask : words.textFile}</small>
-        {#if item.url}<Button onclick={() => void action(() => api.openLink(item.url!))}><ExternalLink />Drive</Button>
+        {#if item.url}<Button onclick={() => void action(() => api.openLink(item.url!))}><ExternalLink />{words.openInDrive}</Button>
         {:else}<small class="muted overflow">{item.path}</small>{/if}
+        {#if item.error}<small role="alert">{item.error}</small>{/if}
+        {#if item.verified && original && !item.stale && !item.pending && !item.error && !progress.length
+            && (item.kind !== 'video' || job.origin !== 'history')}
+          <Button onclick={() => { removal = { destination: item.destination, path: original } }}>
+            {words.removeDriveOriginal}
+          </Button>
+        {/if}
       </div>
   {/each}
   {#each progress as item}
@@ -420,22 +489,54 @@
   {/each}
 {/snippet}
 
-{#if exportOpen}
+{#if removal}
+  <Modal title={words.confirmDriveRemoval} label={words.close} close={closeRemoval}>
+    <div class="stack">
+      <p>{words.driveRemovalDetail}</p>
+      <p class="muted overflow">{removal.path}</p>
+      {#if removing}<p class="muted" role="status">{words.driveVerifying}</p>{/if}
+      {#if removalError}<p class="overflow" role="alert">{removalError}</p>{/if}
+      <div class="modal-footer">
+        <Button disabled={removing} onclick={closeRemoval}>{words.cancel}</Button>
+        <Button tone="record" disabled={removing} onclick={removeLocalOriginal}>{words.deleteItem}</Button>
+      </div>
+    </div>
+  </Modal>
+{:else if pickDriveFor}
+  <Modal title={words.driveFolderList} label={words.close} close={() => { pickDriveFor = undefined }}>
+    <DriveFolderPicker accounts={snapshot.accounts}
+      preferred={savedFolders.find((row) => row.id === destinations[pickDriveFor!])?.account ?? event?.account}
+      {api} {words} select={chooseDriveFolder} authorize={authorizeDrive} authorizing={snapshot.google_authorizing}
+      close={() => { pickDriveFor = undefined }} />
+  </Modal>
+{:else if exportOpen}
   <Modal title={words.exportFiles} label={words.close} close={closeExport}>
     <div class="stack">
+      <div class="row wrap" role="radiogroup" aria-label={words.exportDestination}>
+        <label class="check"><input type="radio" name={paneId + '-export'} value="local" bind:group={targetType} />{words.exportLocalFolder}</label>
+        <label class="check"><input type="radio" name={paneId + '-export'} value="drive" bind:group={targetType} />{words.drive}</label>
+      </div>
+      {#if targetType === 'drive' && !snapshot.accounts.length}
+        <div><Button onclick={() => settings('googleIntegration')}>{words.driveConnectAccount}</Button></div>
+      {/if}
       <div class="form-grid">
-        {#each kinds as kind}
-          {@const destination = savedFolders.find((item) => item.id === destinations[kind])}
-          {#if (kind !== 'video' || content.source_available) && (kind !== 'summary' || snapshot.summaries?.[job.id]?.available)}
+        {#each kinds.filter((kind) => localPaths[kind]) as kind}
+          {@const folders = savedFolders.filter((item) => item.kind === kind && item.type === targetType)}
+          {@const destination = folders.find((item) => item.id === destinations[kind])}
+          {@const label = kind === 'video' ? words.video : kind === 'summary' ? words.summaryTask : words.textFile}
           <div class="stack" data-export-kind={kind}>
-            <label class="field">{kind === 'video' ? words.video : kind === 'summary' ? words.summaryTask : words.textFile}
-              <select value={destinations[kind]} onchange={(change) => selectDestination(kind, change.currentTarget.value)}>
-                <option value="">{words.chooseFolder}</option>
-                {#each savedFolders.filter((item) => item.kind === kind) as item}
-                  <option value={item.id}>{item.label} · {destinationAccount(item)}</option>
-                {/each}
-              </select>
-            </label>
+            {#if folders.length}
+              <label class="field">{label}
+                <select value={destination?.id ?? ''} onchange={(change) => selectDestination(kind, change.currentTarget.value)}>
+                  <option value="">{words.chooseFolder}</option>
+                  {#each folders as item}
+                    <option value={item.id}>{item.label} · {destinationAccount(item)}</option>
+                  {/each}
+                </select>
+              </label>
+            {:else}
+              <strong>{label}</strong>
+            {/if}
             {#if destination && needsConfirmation(destination)}
               <label class="check"><input type="checkbox" bind:checked={confirmed[kind]} />
                 {words.confirmDriveAccount} {destinationAccount(destination)}</label>
@@ -444,7 +545,11 @@
               <label class="check"><input type="checkbox" bind:checked={remove} />{words.removeVideo}</label>
             {/if}
             <div class="row wrap">
-              <Button onclick={() => addLocal(kind)}><FolderPlus />{words.chooseFolder}</Button>
+              {#if targetType === 'local'}
+                <Button onclick={() => addLocal(kind)}><FolderPlus />{words.chooseFolder}</Button>
+              {:else if snapshot.accounts.length}
+                <Button onclick={() => { pickDriveFor = kind }}><FolderOpen />{words.browseDriveFolders}</Button>
+              {/if}
               {#if destination}
                 <Button tone="primary" disabled={(needsConfirmation(destination) && !confirmed[kind])
                   || progress.some((item) => item.destination === destination.id)}
@@ -452,12 +557,13 @@
               {/if}
             </div>
           </div>
-          {/if}
+        {:else}
+          <p class="muted">{words.noFilesToUpload}</p>
         {/each}
       </div>
       {@render exportStatus()}
       <div class="modal-footer">
-        <Button onclick={settings}>{words.useSettings}</Button>
+        <Button onclick={() => settings('destinations')}>{words.useSettings}</Button>
         <Button onclick={closeExport}>{words.later}</Button>
       </div>
     </div>

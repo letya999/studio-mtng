@@ -2,7 +2,7 @@
   import { calendarCopies, preferredCalendarCopy } from './entities/meeting/calendarCopies'
   import { onMount, setContext } from 'svelte'
   import {
-    ArrowUpRight, Bot, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
+    ArrowUpRight, Bot, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
     FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2,
     Square, Users, X,
   } from '@lucide/svelte'
@@ -14,6 +14,7 @@
   import { applyTheme } from './shared/theme'
   import { audioOutput } from './shared/audioOutput'
   import CalendarGrid from './features/calendar/CalendarGrid.svelte'
+  import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
   import CalendarSyncStatus from './features/calendar/CalendarSyncStatus.svelte'
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
@@ -61,6 +62,7 @@
   let section = $state<'calendar' | 'inbox' | 'library' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
   let settingsSection = $state<SettingsSection>('calendars')
   let settingsReturn: Exclude<typeof section, 'settings'> = 'calendar'
+  let harnessToConfigure = $state('')
   const calendarUIKey = 'studio.calendar-layout'
   type CalendarLayout = {
     sidebarClosed?: boolean; detailMode?: 'dialog' | 'side'
@@ -79,6 +81,12 @@
   let pageTitle = $state('')
   let lastSync = ''
   let activeMeeting = $state<Meeting>()
+  let calendarAction = $state<'create' | 'copy' | 'update' | 'delete' | 'link'>()
+  const calendarAccounts = $derived(snapshot.calendar_accounts ?? snapshot.accounts)
+  const disconnectedAccounts = $derived(new Set(calendarAccounts
+    .filter((item) => item.calendar_connected === false).map((item) => item.id)))
+  const connectedAccounts = $derived(calendarAccounts.filter((item) => !disconnectedAccounts.has(item.id)))
+  const connectedCalendars = $derived(snapshot.calendars.filter((item) => item.connected !== false))
   const presentedMeeting = $derived(activeMeeting
     ? snapshot.events.find((item) => item.id === activeMeeting?.id) ?? activeMeeting : undefined)
   const calendarZones = $derived(Object.fromEntries(snapshot.calendars.map((item) => {
@@ -122,6 +130,7 @@
   let selectedJob = $state('')
   let selectedTaskId = $state('')
   let exportRequest = $state<{ id: string; nonce: number }>()
+  let tagTarget = $state<Job>()
   let noticeText = $state('')
   let problem = $state(false)
   let timeout: ReturnType<typeof setTimeout>
@@ -145,7 +154,9 @@
   const calendarEvents = $derived([...eventCopies.values()].flatMap((copies) => {
     const visible = copies.filter((item) => {
       const key = item.account + '/' + item.calendar
-      return !layout.hiddenAccounts?.[item.account] && calendarVisible(key, availableCalendars.get(key))
+      const calendar = availableCalendars.get(key)
+      return !item.calendar_removed && !disconnectedAccounts.has(item.account) && calendar?.connected !== false
+        && !layout.hiddenAccounts?.[item.account] && calendarVisible(key, calendar)
     })
     const item = preferredCalendarCopy(visible)
     return item ? [{ ...item, copy_ids: copies.map((copy) => copy.id),
@@ -196,11 +207,16 @@
     return taskEntries.find(({ task }) => task.id === selectedTaskId)?.task
       ?? (selectedTaskId ? undefined : taskEntries.find(({ job }) => job.id === selected.id)?.task)
   })
-  const related = $derived(activeMeeting ? snapshot.jobs.filter((item) =>
-    item.id === activeMeeting?.local_job_id
-    || (item.event_key && (activeMeeting?.copy_ids ?? [activeMeeting?.id]).includes(item.event_key))) : [])
+  const related = $derived.by(() => {
+    const meeting = presentedMeeting
+    if (!meeting) return []
+    const ids = eventCopies.get(meeting.occurrence ?? meeting.id)?.map((copy) => copy.id) ?? [meeting.id]
+    return snapshot.jobs.filter((item) =>
+      item.id === meeting.local_job_id || (item.event_key && ids.includes(item.event_key)))
+  })
   const uiLabels = $derived(new Map(Object.entries(words).map(([key, value]) => [value, key])))
   const elapsedSeconds = $derived.by(() => {
+    if (snapshot.recording?.elapsed !== undefined) return Math.floor(snapshot.recording.elapsed)
     const started = snapshot.recording?.started ?? snapshot.obs.started
     const since = started ? new Date(started).getTime() : clock
     return Math.max(0, Math.floor((clock - since) / 1000))
@@ -227,6 +243,10 @@
       if (light) {
         next.events = snapshot.events
         next.event_tags = snapshot.event_tags
+      }
+      if (filterCalendar && filterCalendar !== localCalendarKey
+        && !next.calendars.some((item) => item.account + '/' + item.id === filterCalendar)) {
+        filterCalendar = ''
       }
       snapshot = next
       connectivity = ''
@@ -412,6 +432,7 @@
   })
 
   function go(next: typeof section, subsection?: SettingsSection) {
+    harnessToConfigure = ''
     if (next === 'settings') {
       if (section !== 'settings') settingsReturn = section
       if (subsection) settingsSection = subsection
@@ -657,7 +678,10 @@
 {/snippet}
 
 {#snippet meetingBody(meeting: Meeting)}
-  {@const account = snapshot.accounts.find((item) => item.id === meeting.account)}
+  {@const account = calendarAccounts.find((item) => item.id === meeting.account)}
+  {@const remote = !meeting.local_job_id && snapshot.events.some((item) => item.id === meeting.id)}
+  {@const editable = remote && meeting.remote_id && !meeting.series && !meeting.attendees.length
+    && availableCalendars.get(meeting.account + '/' + meeting.calendar)?.writable}
   <MeetingDetails {meeting} {locale} {words} {api} zone={eventZone}
     tagColors={snapshot.tag_colors} allTags={tagCatalog} {renameTag}
     setTagColor={async (tag, color) => { await api?.call('setTagColor', { tag, color }); await refresh() }}
@@ -667,6 +691,11 @@
     close={() => { activeMeeting = undefined }}
     switchView={() => { layout.detailMode = detailMode === 'side' ? 'dialog' : 'side' }}
     importRecording={importMeetingRecording} recordMeeting={recordMeeting}
+    copyEvent={remote ? () => { calendarAction = 'copy' } : undefined}
+    editEvent={editable ? () => { calendarAction = 'update' } : undefined}
+    deleteEvent={editable ? () => { calendarAction = 'delete' } : undefined}
+    linkEvent={remote && snapshot.events.some((item) => !item.calendar_removed && item.id !== meeting.id
+      && (!meeting.occurrence || item.occurrence !== meeting.occurrence)) ? () => { calendarAction = 'link' } : undefined}
     tags={snapshot.event_tags?.[meeting.id] ?? []}
     recordings={related} summaries={snapshot.summaries} openRecording={openMeetingMaterial}
     transcribe={(job) => void act(() => { activeMeeting = undefined; return showDraft(job.id) })}
@@ -736,9 +765,9 @@
       <div class="work-calendars">
         <div class="row spread">
           <h3>{words.calendars}</h3>
-          <Button tone="icon" label={words.connect} onclick={() => go('settings', 'googleIntegration')}><Plus /></Button>
+          <Button tone="icon" label={words.connect} onclick={() => go('settings', 'calendars')}><Plus /></Button>
         </div>
-        {#each snapshot.accounts as account (account.id)}
+        {#each connectedAccounts as account (account.id)}
           <div class="account-group">
             <div class="account-switch row">
               <label title={account.email}>
@@ -753,7 +782,7 @@
               </button>
             </div>
             {#if !layout.closedAccounts?.[account.id]}
-            {#each snapshot.calendars.filter((item) => item.account === account.id) as item (item.id)}
+            {#each connectedCalendars.filter((item) => item.account === account.id) as item (item.id)}
               {@const key = item.account + '/' + item.id}
               <button class="calendar-filter" type="button" aria-pressed={calendarVisible(key, item)} data-log="calendar.filter"
                 disabled={layout.hiddenAccounts?.[account.id]} onclick={() => selectCalendar(key, item)}>
@@ -774,8 +803,8 @@
             {#if calendarVisible(localCalendarKey)}<CircleCheck />{/if}
           </button>
         {/if}
-        {#if !snapshot.accounts.length}
-          <button class="text-link" type="button" onclick={() => go('settings', 'googleIntegration')}>{words.connect}<ArrowUpRight /></button>
+        {#if !connectedAccounts.length}
+          <button class="text-link" type="button" onclick={() => go('settings', 'calendars')}>{words.connect}<ArrowUpRight /></button>
         {/if}
       </div>
       {/if}
@@ -806,13 +835,16 @@
             <select class="calendar-view" aria-label={words.calendarView} bind:value={view}>
               {#each views as mode}<option value={mode.id}>{words[mode.label]}</option>{/each}
             </select>
+            {#if api && snapshot.calendars.some((item) => item.writable)}
+              <Button onclick={() => { calendarAction = 'create' }}><CalendarPlus />{words.createCalendarEvent}</Button>
+            {/if}
           {/if}
         </div>
         <div class="row top-actions">
           {@render recordButton()}
           <WorkspaceActions {words} available={Boolean(api)} importFile={addMedia}
             dictationDisabled={recording} openDictation={() => { if (api) void act(() => api.dictation('open')) }}
-            syncing={snapshot.syncing} syncDisabled={!snapshot.accounts.length}
+            syncing={snapshot.syncing} syncDisabled={!connectedAccounts.length}
             sync={() => { if (api) void act(() => api.call('sync')) }} />
         </div>
       </header>
@@ -822,9 +854,9 @@
       {/if}
       {#if section === 'calendar'}
         {#if api}
-          <CalendarSyncStatus {locale} {words} accounts={snapshot.accounts} calendars={snapshot.calendars}
+          <CalendarSyncStatus {locale} {words} accounts={connectedAccounts} calendars={connectedCalendars}
             accountLabels={snapshot.settings.account_labels} calendarLabels={snapshot.settings.calendar_labels}
-            authorizing={snapshot.google_authorizing} syncing={snapshot.syncing} signIn={signInAgain}
+            authorizing={snapshot.google_authorizing} syncing={snapshot.syncing} signIn={() => go('settings', 'calendars')}
             retry={() => void act(() => api.call('sync'))} cancelSignIn={() => void act(() => api.call('cancelAuthorize'))} />
         {/if}
         <div class="calendar-frame" class:expanded={presentedMeeting && detailMode === 'side'}>
@@ -832,7 +864,7 @@
             <CalendarGrid events={calendarEvents} jobs={snapshot.jobs}
               {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
               select={(event) => { activeMeeting = event }} />
-            {#if !snapshot.accounts.length && !localEvents.length}
+            {#if !connectedAccounts.length && !localEvents.length}
               <div class="calendar-empty"><CalendarDays /><span>{words.emptyCalendars}</span></div>
             {/if}
           </div>
@@ -851,11 +883,13 @@
         </div>
       {:else if (section === 'prompts' || section === 'aiAgents') && api}
         <div class="scroll-pane">
-          {#if section === 'prompts'}<PromptWorkspace {api} {words} />{:else}<AgentSettings {api} {words} />{/if}
+          {#if section === 'prompts'}<PromptWorkspace {api} {words} />
+          {:else}<AgentSettings {api} {words} initialHarness={harnessToConfigure} openPlugins={() => go('settings', 'plugins')} />{/if}
         </div>
       {:else if section === 'settings' && api}
         <div class="scroll-pane">
-          {#key settingsSection}<Settings section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain} />{/key}
+          {#key settingsSection}<Settings section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain}
+            openHarness={(id) => { go('aiAgents'); harnessToConfigure = id }} />{/key}
         </div>
       {:else if section === 'models'}
         <div class="scroll-pane"><ModelCatalog {api} {snapshot} {words} {locale} {act} refresh={() => refresh()} /></div>
@@ -891,7 +925,8 @@
                 summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}
                 transcribe={() => showDraft(item.id)} rename={() => askRename(item)}
                 editAssociation={section === 'library' ? () => void act(() => showDraft(item.id, '', true)) : undefined}
-                exportFiles={section === 'library' ? () => openRecordingExport(item) : undefined} />
+                exportFiles={section === 'library' ? () => openRecordingExport(item) : undefined}
+                editTags={section === 'library' ? () => { tagTarget = item } : undefined} />
             {:else}
               <div class="empty">
                 {#if section === 'inbox'}<Inbox />{:else}<Captions />{/if}
@@ -909,11 +944,12 @@
               {#key content.job.id}
                 <TranscriptView {content} {snapshot} {locale} {words} {api} {notice} {review}
                   showMeeting={showCalendarEvent} {exportRequest} {materialFocus} {renameTag}
+                  editTags={() => { tagTarget = content?.job }}
                   editAssociation={() => void act(() => showDraft(content!.job.id, '', true))}
                   summarize={() => { summaryTarget = content!.job }}
                   removeTranscript={() => askDelete(content!.job)} rename={() => askRename(content!.job)}
                   retry={() => void act(() => showDraft(content!.job.id))}
-                  settings={() => go('settings')} updated={async (id = content?.job.id) => {
+                  settings={(subsection) => go('settings', subsection)} updated={async (id = content?.job.id) => {
                     if (id && content?.job.id === id) {
                       const latest = await api.call<Transcript>('transcript', { id })
                       if (content?.job.id === id) content = latest
@@ -955,6 +991,15 @@
           onclick={() => void submitBatch()}><Captions />{words.transcribe}</Button>
       </div>
     </div>
+  </Modal>
+{/if}
+
+{#if tagTarget && snapshot && api}
+  {@const id = tagTarget.id}
+  <Modal title={words.editRecordingTags} label={words.close} close={() => { tagTarget = undefined }}>
+    <TagPicker options={tagCatalog} value={snapshot.recording_tags?.[id] ?? []} colors={snapshot.tag_colors}
+      {words} label={words.editRecordingTags} dismiss={() => { tagTarget = undefined }} rename={renameTag}
+      save={async (tags) => { await api.call('setRecordingTags', { id, tags }); await refresh() }} />
   </Modal>
 {/if}
 
@@ -1026,8 +1071,20 @@
   </Modal>
 {/if}
 
+{#if calendarAction && api}
+  <CalendarEventDialog action={calendarAction} meeting={calendarAction === 'create' ? undefined : presentedMeeting}
+    calendars={snapshot.calendars} accounts={calendarAccounts} events={snapshot.events} {api} {words}
+    openSettings={() => { calendarAction = undefined; go('settings', 'calendars') }}
+    close={() => { calendarAction = undefined }} saved={async (event) => {
+      if (calendarAction === 'delete') activeMeeting = undefined
+      if (event) showCalendarEvent(event)
+      calendarAction = undefined
+      await refresh()
+    }} />
+{/if}
+
 {#if draft && api}
-  <RecordingCard job={draft} {api} {locale} {words} models={snapshot.models} accounts={snapshot.accounts}
+  <RecordingCard job={draft} {api} {locale} {words} models={snapshot.models} accounts={calendarAccounts}
     defaultModel={snapshot.settings.model ?? snapshot.default_model} candidates={matching} associationOnly={draftAssociation}
     match={(url) => { if (api) void act(async () => {
       matching = await api.call('match', { id: draft!.id, url })

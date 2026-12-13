@@ -1,0 +1,37 @@
+{
+  "api": 1,
+  "id": "agy",
+  "name": "Antigravity",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "agy",
+    "directories": [
+      ".local/bin",
+      "AppData/Local/agy/bin"
+    ]
+  },
+  "args": [
+    "--output-format",
+    "text",
+    "--mode",
+    "plan",
+    "--sandbox",
+    "--print-timeout",
+    "140s",
+    "--disable-slash-commands",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "-p",
+    "{instruction}"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--effort",
+    "{reasoning}"
+  ]
+}

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Bookmark, Captions, ChevronDown, Circle, GripHorizontal, GripVertical, PanelLeftOpen, PanelRightOpen, Square, X } from '@lucide/svelte'
+  import { Bookmark, Captions, ChevronDown, Circle, GripHorizontal, GripVertical, PanelLeftOpen, PanelRightOpen, Pause, Play, Square, X } from '@lucide/svelte'
   import type { Desktop, MeetingPanel as PanelData, MeetingWidgetState } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import { calendarMarkdown } from '../../shared/markdown'
@@ -24,7 +24,7 @@
   let dragging = $state(false)
   let fraction = $state(51)
   let issue = $state('')
-  let pending = $state<'start' | 'stop'>()
+  let pending = $state<'start' | 'stop' | 'pause' | 'resume'>()
   let agendaIssue = $state(false)
   let body = $state<HTMLDivElement>()
   const drag = widgetGesture((phase) => api.meetingWidget({ action: 'gesture', gesture: 'move', phase }),
@@ -80,14 +80,14 @@
     }
   }
 
-  async function record(action: 'start' | 'stop') {
+  async function record(action: 'start' | 'stop' | 'pause' | 'resume') {
     const id = session?.id ?? ''
-    if (pending || (action === 'stop' && !id)) return
+    if (pending || (action !== 'start' && !id)) return
     pending = action
     issue = ''
     try {
-      const next = await api.meetingWidget<MeetingWidgetState>(action === 'stop'
-        ? { action, id } : { action })
+      const next = await api.meetingWidget<MeetingWidgetState>(action === 'start'
+        ? { action } : { action, id })
       update(next)
     } catch (error) {
       issue = error instanceof Error ? error.message : String(error)
@@ -135,7 +135,7 @@
       <button class="launch" type="button" disabled={!session} aria-label={words.meetingPanel}
         title={session?.live?.state === 'warming' ? words.meetingLiveWarming : words.meetingPanel}
         {...drag.handlers} onclick={(event) => { if (!event.detail || !drag.wasDragged()) size(true) }}>
-        <Captions size={20} />{#if session?.active}<i class="dot"></i>{/if}
+        <Captions size={20} />{#if session?.active && !session.paused}<i class="dot"></i>{/if}
       </button>
     </FloatingWidgetButton>
   </div>
@@ -148,15 +148,22 @@
     </div>
     {#if session?.id}
       <div class="row clock" title={session.active ? session.source : words.meetingRecordingEnded}>
-        {#if session.active}<i class="dot"></i>{/if}
+        {#if session.active && !session.paused}<i class="dot"></i>{/if}
         <time>{clockText(session.elapsed)}</time>
       </div>
       {#if session.active || pending === 'stop'}
+        <Button tone="icon" label={session.paused ? words.resumeRecording : words.pauseRecording}
+          disabled={Boolean(pending)} onclick={() => void record(session?.paused ? 'resume' : 'pause')}>
+          {#if session.paused}<Play />{:else}<Pause />{/if}
+        </Button>
         <Button tone="record" disabled={Boolean(pending)} onclick={() => void record('stop')}>
           <Square size={14} fill="currentColor" />{pending === 'stop' ? words.meetingRecordingSaving : words.stopRecording}
         </Button>
       {:else}
         <span class="ended muted" role="status">{words.meetingRecordingEnded}</span>
+        <Button tone="record" disabled={Boolean(pending)} onclick={() => void record('start')}>
+          <Circle size={14} fill="currentColor" />{pending === 'start' ? words.meetingRecordingStarting : words.startRecording}
+        </Button>
       {/if}
       {#if session.active && panel}
         <Button tone="icon" label={words.meetingNotes} expanded={tools} onclick={() => { tools = !tools }}><Bookmark /></Button>
@@ -166,6 +173,7 @@
     <Button tone="icon" label={words.close} onclick={close}><X /></Button>
   </header>
   {#if issue}<small class="muted" role="alert">{issue}</small>{/if}
+  {#if session?.notice}<small class="muted" role="status">{session.notice}</small>{/if}
   {#if session && !session.id}
     <div class="idle">
       <p class="muted" role="status">{words.meetingRecordingIdle}</p>

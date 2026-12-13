@@ -1,0 +1,50 @@
+{
+  "api": 1,
+  "id": "devin",
+  "name": "Devin CLI",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "devin",
+    "directories": [
+      ".local/bin",
+      "AppData/Local/devin/cli/bin"
+    ]
+  },
+  "args": [
+    "--process-model",
+    "in-process",
+    "--permission-mode",
+    "auto",
+    "--respect-workspace-trust",
+    "false",
+    "--verbosity",
+    "0",
+    "{model_args}",
+    "{extra}",
+    "--prompt-file",
+    "{prompt_file}",
+    "-p"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "timeout": 300,
+  "login": "devin auth login",
+  "directAnswer": true,
+  "requireStdout": true,
+  "models": {
+    "gpt-5.4": "GPT-5.4",
+    "gpt-5.3-codex": "GPT-5.3 Codex",
+    "gpt-5.2": "GPT-5.2",
+    "gpt-5.1": "GPT-5.1",
+    "claude-opus-4.6": "Claude Opus 4.6",
+    "claude-sonnet-4.6": "Claude Sonnet 4.6",
+    "claude-haiku-4.5": "Claude Haiku 4.5",
+    "opus": "Claude Opus",
+    "sonnet": "Claude Sonnet",
+    "codex": "OpenAI Codex",
+    "gemini": "Gemini"
+  }
+}

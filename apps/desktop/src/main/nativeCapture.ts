@@ -12,8 +12,10 @@ type Capture = {
   mode: CaptureMode
   started: string
   clock: number
+  pausedAt?: number
   bytes: number
   metadata: Record<string, unknown>
+  writing?: Promise<void>
   writeMetadata?: Promise<void>
 }
 
@@ -54,8 +56,11 @@ export class NativeCapture {
       || !bytes.byteLength || bytes.byteLength > 64 * 1024 * 1024) {
       throw new Error('No matching recording is open for this audio or video chunk.')
     }
-    await capture.file.writeFile(bytes)
-    capture.bytes += bytes.byteLength
+    capture.writing = (capture.writing ?? Promise.resolve()).then(async () => {
+      await capture.file.writeFile(bytes)
+      capture.bytes += bytes.byteLength
+    })
+    await capture.writing
   }
 
   async updateMetadata(metadata: Record<string, unknown>) {
@@ -75,6 +80,23 @@ export class NativeCapture {
     return true
   }
 
+  async pause(paused: boolean) {
+    const capture = this.current
+    if (!capture?.started || paused === (capture.pausedAt !== undefined)) return
+    const now = performance.now()
+    await capture.owner.executeJavaScript(`window.studioRecorder.pause(${paused})`)
+    if (paused) capture.pausedAt = now
+    else if (capture.pausedAt !== undefined) {
+      capture.clock += now - capture.pausedAt
+      capture.pausedAt = undefined
+    }
+  }
+
+  elapsed() {
+    const capture = this.current
+    return capture?.started ? Math.max(0, ((capture.pausedAt ?? performance.now()) - capture.clock) / 1000) : 0
+  }
+
   async stop() {
     const capture = this.current
     if (!capture) return
@@ -89,6 +111,7 @@ export class NativeCapture {
     const capture = this.current
     if (!capture) return
     this.current = undefined
+    await capture.writing?.catch(() => {})
     await capture.writeMetadata?.catch(() => {})
     try { if (capture.bytes) await capture.file.sync() }
     finally { await capture.file.close() }

@@ -55,6 +55,8 @@ def main() -> None:
         "onnxruntime",
         "--collect-all",
         "sherpa_onnx",
+        "--collect-all",
+        "extism_sys",
         "--collect-data",
         "tzdata",
         "--add-data",

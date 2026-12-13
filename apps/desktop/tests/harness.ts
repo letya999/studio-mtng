@@ -1,8 +1,9 @@
 import { createRawSnippet, mount, type Component } from 'svelte'
 import { FileText } from '@lucide/svelte'
 import { messages } from '../src/shared/i18n'
-import { agendaMarkdown, api, calls, detectedCall, driveFolder, dictationAudio, dictationModel, finished, finishRecognition, finishSummary, emitStudioEvent, fixtureLive, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
+import { agendaMarkdown, api, calls, detectedCall, driveFolder, dictationAudio, dictationModel, finished, finishDriveUpload, finishRecognition, finishSummary, emitStudioEvent, fixtureLive, job, markdown, mediaSelection, meeting, options, pendingJob, snapshot, transcript } from './desktopFixture'
 import '../src/renderer/theme.css'
+import { calendarPlugin, calendarPluginPicker, calendarPreview, pluginCalendar } from './desktopFixture'
 
 const modules = import.meta.glob<{ default: Component<Record<string, unknown>> }>('../src/renderer/**/*.svelte')
 const componentName = (path: string) => path.split('/').at(-1)!.replace('.svelte', '')
@@ -22,6 +23,8 @@ const props: Record<string, Record<string, unknown>> = {
   ActionMenu: { id: 'actions', label: 'Test actions',
     children: content('<div><button type="button" role="menuitem">Save</button><button type="button" role="menuitem">Close</button></div>') },
   Modal: { title: 'Test dialog', label: 'Close', children: content('<p>Dialog body</p>'), close: emit('closed') },
+  PluginInstaller: { candidate: calendarPreview, confirm: emit('pluginConfirmed'), close: emit('pluginClosed') },
+  PluginsSettings: { snapshot, refresh: async () => emit('pluginsChanged')() },
   Markdown: {
     text: markdown + '\n\n[Open](https://docs.example.test/page) [Invalid](javascript:alert%281%29)\n\n<script>window.unsafe=1</script>\n\n![Remote](https://docs.example.test/beacon)',
   },
@@ -44,6 +47,10 @@ const props: Record<string, Record<string, unknown>> = {
     calendars: [{ ...snapshot.calendars[0], sync_error: 'permission', last_synced_at: meeting.start }],
     retry: emit('retrySync'), signIn: emit('signIn'), cancelSignIn: noOp,
   },
+  CalendarPluginsSettings: { snapshot: { ...snapshot, calendar_plugins: [calendarPlugin], calendar_accounts: [] },
+    refresh: async () => emit('pluginsChanged')() },
+  CalendarEventDialog: { action: 'copy', meeting, calendars: [pluginCalendar], accounts: [], events: [],
+    close: emit('closed'), saved: async (event: unknown) => emit('calendarSaved')(event) },
   WorkspaceActions: { importFile: emit('file'), openDictation: emit('dictation'), sync: emit('syncCalendars') },
   CalendarOverlapList: {
     group: { id: 'overlap', start: Date.parse(meeting.start), end: Date.parse(meeting.end),
@@ -68,7 +75,7 @@ const props: Record<string, Record<string, unknown>> = {
     recordings: [job], openRecording: emit('openRecording'),
   },
   RecordingActions: { job, linked: meeting, api, words: messages, act, showMeeting: emit('meeting'),
-    exportFiles: emit('exportFiles'), remove: emit('remove'), transcribe: emit('transcribe'),
+    exportFiles: emit('exportFiles'), editTags: emit('editTags'), remove: emit('remove'), transcribe: emit('transcribe'),
     rename: emit('rename'), editAssociation: emit('editAssociation') },
   RecordingMeta: { job, snapshot, showMeeting: emit('meeting'), reveal: emit('reveal'), saveTags: async () => {}, renameTag: async () => {} },
   RecordingRow: { item: job, section: 'library', linked: meeting, active: true, act, select: emit('selected'),
@@ -98,6 +105,12 @@ const props: Record<string, Record<string, unknown>> = {
   TagPicker: { options: ['Offline', 'Release'], value: ['Offline'], label: messages.filterByTags, change: emit('filterTags') },
   RecordingTags: { tags: ['Release'], allTags: ['Release'], setColor: emit('tagColor'), saveTags: emit('saveTags') },
   RecordingTabs: { id: 'story', active: 'details', select: emit('tab') },
+  DriveFolderPicker: {
+    accounts: [{ id: 'fixture', email: 'work@example.test', name: 'Work', full_drive: false },
+      { id: 'backup-drive-account', email: 'backup@example.test', name: 'Backup', full_drive: true }],
+    close: emit('close'), select: async (account: string, folder: string) => emit('driveSelection')({ account, folder }),
+    authorize: async (account: string, full: boolean) => emit('driveAuthorization')({ account, full }),
+  },
   FileLocationRow: { label: 'Recording · raw.webm', detail: '/demo/raw.webm', kind: 'video', open: emit('fileFolder') },
   LibraryFiles: {
     content: { ...transcript, exports: [{ kind: 'transcript', destination: 'drive', url: 'https://drive.google.com/file/d/report' }] },
@@ -148,6 +161,7 @@ const props: Record<string, Record<string, unknown>> = {
 
 const harness = {
   calls,
+  finishDriveUpload,
   holdDictationModel() {
     dictationModel.ready = new Promise((resolve) => { dictationModel.release = resolve })
   },
@@ -160,6 +174,7 @@ const harness = {
   snapshot,
   transcript,
   mediaSelection,
+  calendarPluginPicker,
   finishRecognition, finishSummary, emitStudioEvent,
   files: Object.keys(modules).map(componentName).sort(),
   disconnectMic: noOp,

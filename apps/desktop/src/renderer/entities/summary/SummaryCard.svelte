@@ -4,8 +4,8 @@
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import Markdown from '../../shared/ui/Markdown.svelte'
-  let { summary, words, open, load, openLink, create, copy, download }: {
-    summary?: MeetingSummary; words: Words; open: () => void
+  let { summary, driveUrl, words, open, load, openLink, create, copy, download }: {
+    summary?: MeetingSummary; driveUrl?: string | null; words: Words; open: () => void
     load: (id: string) => Promise<string>; openLink: (url: string) => void
     create?: () => void; copy?: (text: string) => void; download?: () => void
   } = $props()
@@ -35,6 +35,7 @@
         {#if copy}<Button disabled={!text} onclick={() => copy(text)}><Copy />{words.copyDocument}</Button>{/if}
         <Button onclick={download}><Download />{words.download}</Button>
       {:else if summary?.available}<Button onclick={open}><ExternalLink />{words.openSummary}</Button>
+      {:else if driveUrl}<Button onclick={() => openLink(driveUrl!)}><ExternalLink />{words.openInDrive}</Button>
       {:else if create && summary?.status !== 'running'}
         <Button tone="primary" onclick={create}>{summary?.status === 'failed' ? words.retry : words.sendSummary}</Button>
       {/if}
@@ -44,9 +45,9 @@
     <p class="small muted" role="status">{words.summaryRunning}</p>
   {:else if summary?.status === 'failed'}
     <p class="small overflow" role="status">{words.summaryFailed} · {summary.error}</p>
-  {:else if !summary}
+  {:else if !summary && !driveUrl}
     <p class="small muted">{words.summaryMissing}</p>
-  {:else if !summary.available}
+  {:else if !summary?.available && !driveUrl}
     <p class="small muted">{words.summaryFileMissing}</p>
   {/if}
   {#if summary?.available}

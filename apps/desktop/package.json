@@ -6,8 +6,9 @@
   "author": "studio-mtng",
   "main": "./dist/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "dev": "bun run build:harness-packages && electron-vite dev",
+    "build": "bun run build:harness-packages && electron-vite build",
+    "build:harness-packages": "uv run --no-sync --project ../.. python ../../scripts/build-plugins.py --type harness --out resources/harness-packages",
     "check": "svelte-check --tsconfig tsconfig.json",
     "test": "bun test src",
     "test:ui": "node node_modules/@playwright/test/cli.js test",
@@ -49,7 +50,8 @@
     ],
     "extraResources": [
       {"from": "resources/runtime", "to": "runtime"},
-      {"from": "resources/meet-extension", "to": "meet-extension"}
+      {"from": "resources/meet-extension", "to": "meet-extension"},
+      {"from": "resources/harness-packages", "to": "harness-packages", "filter": ["*.stplug"]}
     ],
     "win": {"target": "nsis", "icon": "resources/icon.png"},
     "nsis": {"include": "resources/installer.nsh"},

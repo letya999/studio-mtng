@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { FolderOpen, Plus, RefreshCw, Star } from '@lucide/svelte'
+  import { FolderInput, FolderOpen, Plus, RefreshCw, Star } from '@lucide/svelte'
   import type { Desktop, SummaryPrompt, SummarySettings } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
@@ -12,10 +12,15 @@
   let selection = $state('')
   let creating = $state(false)
   let error = $state('')
+  let importing = $state(false)
+  let imported = $state('')
+  let request = 0
   const prompt = $derived(creating ? blank : settings?.prompts.find((item) => item.id === selection))
 
   async function load(id?: string) {
+    const current = ++request
     const updated = await api.call<SummarySettings>('summarySettings')
+    if (current !== request) return
     settings = updated
     if (id || !updated.prompts.some((item) => item.id === selection)) {
       selection = id || updated.default_prompt || updated.prompts[0]?.id || ''
@@ -28,6 +33,26 @@
     catch (reason) { error = (reason as Error).message }
   }
 
+  async function importFolder() {
+    if (importing) return
+    importing = true
+    imported = ''
+    try {
+      await action(async () => {
+        const result = await api.call<{ imported: string[]; skipped: number; failed: number } | null>(
+          'importPromptFolder',
+        )
+        if (!result) return
+        imported = [words.importedPrompts.replace('{count}', String(result.imported.length)),
+          result.skipped ? words.skippedPrompts.replace('{count}', String(result.skipped)) : '',
+          result.failed ? words.failedPrompts.replace('{count}', String(result.failed)) : '',
+        ].filter(Boolean).join(' · ')
+        // Keep the current editor mounted when importing alongside an unsaved prompt.
+        await load(creating || selection ? undefined : result.imported[0])
+      })
+    } finally { importing = false }
+  }
+
   onMount(() => { void action(load) })
 </script>
 
@@ -36,10 +61,12 @@
 <div class="stack workspace-prompts">
   <div class="row wrap">
     <Button tone="primary" onclick={() => { creating = true }}><Plus />{words.addPrompt}</Button>
+    <Button disabled={importing} onclick={() => void importFolder()}><FolderInput />{words.importPromptFolder}</Button>
     <Button onclick={() => void action(() => api.call('openPromptDirectory'))}><FolderOpen />{words.openPromptsFolder}</Button>
     <Button label={words.reloadPrompts} tone="icon" onclick={() => void action(load)}><RefreshCw /></Button>
   </div>
   {#if error}<p class="small overflow" role="alert">{error}</p>{/if}
+  {#if imported}<p class="small muted" role="status">{imported}</p>{/if}
 
   <div class="prompt-grid">
     <nav class="stack" aria-label={words.prompts}>

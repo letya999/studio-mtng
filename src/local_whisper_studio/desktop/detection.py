@@ -32,6 +32,11 @@ WINDOWS_APPS = {
 CLIENTS = frozenset([MEET, *WINDOWS_APPS.values()])
 MODES = {"off", "observe", "auto"}
 BROWSER_CLIENTS = frozenset({MEET, "Zoom", "Yandex Telemost", "Slack"})
+SHARING_CONTROL = re.compile(
+    r"^(?:stop (?:presenting|(?:screen )?shar(?:e|ing))|ид[её]т демонстрация|"
+    r"(?:остановить|завершить|прекратить) (?:демонстрацию|показ|трансляцию))(?:$|[\s:.,(])",
+    re.IGNORECASE,
+)
 
 
 def call_controls(names: list[str], platform: str) -> bool:
@@ -129,8 +134,12 @@ def windows_calls(active: set[str]) -> dict[str, tuple[str, str, bool | None]]:
                     queue.extend((child, depth + 1) for child in control.GetChildren())
             joined = call_controls(controls, platform)
             waiting = any(label.casefold().startswith((
-                "join now", "join meeting", "ask to join", "подключиться", "присоединиться",
+                "join now", "join meeting", "ask to join", "rejoin",
+                "подключиться", "присоединиться",
             )) for label in controls)
+            if any(SHARING_CONTROL.match(label.strip()) for label in controls):
+                # A separate presentation toolbar can outlive the regular meeting window.
+                found[f"native:{platform}:{pid}:sharing"] = (platform, "", None)
             if joined or waiting:
                 # Native clients sometimes expose the meeting number in the window name.
                 match = re.search(r"(?<!\d)(?:\d[ -]?){8,14}\d(?!\d)", window.Name)
@@ -335,7 +344,13 @@ class Detection:
                 if before == "ended":
                     del self.calls[key]
                     continue
+                if value is None and source == "native:" and call["started"]:
+                    toolbar = values.get(f"{key.rpartition(':')[0]}:sharing")
+                    if toolbar:
+                        value = (toolbar[0], "", True)
                 if value and value[2] is None:
+                    if before == "reconnecting":
+                        call["since"] = now
                     continue
                 if value and value[1] and not call["reference"]:
                     call["reference"] = value[1]
@@ -347,7 +362,9 @@ class Detection:
                         call["started"] = datetime.now(UTC).isoformat()
                     else:
                         state = "joining"
-                elif before == "active" or before == "reconnecting" and now - call["since"] < 12:
+                elif before == "active" or before == "reconnecting" and now - call["since"] < (
+                    75 if source == "native:" and value is None else 12
+                ):
                     state = "reconnecting"
                 elif before == "reconnecting":
                     state = "ended"

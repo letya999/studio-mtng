@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { messages as words } from '../src/shared/i18n'
-import { job, meeting, pendingJob } from './desktopFixture'
+import { job, meeting, pendingJob, pluginCalendar, pluginPath, rejectedPluginPath } from './desktopFixture'
 import type {} from './harness'
 
 const covered: string[] = []
@@ -22,6 +22,66 @@ component('Button', async (page) => {
   expect(await call(page, 'clicked')).toBeDefined()
 })
 
+component('CalendarPluginsSettings', async (page) => {
+  await expect(button(page, words.installStudioPlugin)).toHaveCount(0)
+  await button(page, words.calendarAddAccount + ' · Fixture Calendar').click()
+  await expect(page.getByLabel(words.calendarAccessToken)).toBeVisible()
+})
+
+component('PluginInstaller', async (page) => {
+  const preview = page.getByRole('dialog', { name: words.pluginReview })
+  await expect(preview).toContainText('https://caldav.example.test')
+  await preview.getByText(words.pluginContents, { exact: true }).click()
+  await button(page, words.pluginOpenManifest).click()
+  await expect(preview.getByRole('textbox', { name: 'manifest.json' })).toHaveValue(/"type": "calendar"/)
+  await button(page, words.pluginShowImports).click()
+  await expect(preview.getByRole('textbox', { name: 'connector.wasm' })).toHaveValue('extism:host/user · calendar_http')
+  await button(page, words.pluginInstallConfirm).click()
+  expect((await call(page, 'pluginConfirmed'))?.fields).toEqual({ value: false })
+})
+
+component('PluginsSettings', async (page) => {
+  const browse = button(page, words.installStudioPlugin)
+  const preview = page.getByRole('dialog', { name: words.pluginReview })
+  await expect(page.getByRole('region', { name: words.aiAgents }).getByRole('button', { name: words.pluginActions + ' · Codex' })).toBeVisible()
+  await page.evaluate(() => { window.testHarness.calendarPluginPicker.path = 'C:/fixture/damaged.stplug' })
+  await browse.click()
+  await expect(page.getByRole('alert')).toHaveText('Invalid Studio plugin file.')
+  await expect(preview).toBeHidden()
+  expect(await call(page, 'installStudioPlugin')).toBeUndefined()
+
+  await page.evaluate((path) => { window.testHarness.calendarPluginPicker.path = path }, rejectedPluginPath)
+  await browse.click()
+  await expect(preview.getByRole('alert')).toHaveText(words.pluginWasmImports)
+  await expect(preview.getByRole('button', { name: words.pluginInstallConfirm })).toBeDisabled()
+  await preview.getByText(words.pluginContents, { exact: true }).click()
+  await preview.getByRole('button', { name: words.pluginShowImports }).click()
+  await expect(preview.getByRole('textbox', { name: 'connector.wasm' })).toHaveValue(/path_open/)
+  await preview.getByRole('button', { name: words.cancel }).click()
+  expect(await call(page, 'installStudioPlugin')).toBeUndefined()
+
+  await page.evaluate((path) => { window.testHarness.calendarPluginPicker.path = path }, pluginPath)
+  await browse.click()
+  await expect(preview).toContainText('Fixture Calendar')
+  await preview.getByRole('button', { name: words.pluginInstallConfirm }).click()
+  await expect(preview).toBeHidden()
+  await expect(page.getByRole('status')).toHaveText('Installed Fixture Calendar')
+  expect((await call(page, 'installStudioPlugin'))?.fields).toEqual({ digest: 'fixture-calendar', approve: false })
+})
+
+component('CalendarEventDialog', async (page) => {
+  const dialog = page.getByRole('dialog', { name: words.copyCalendarEvent })
+  await expect(dialog.getByLabel(words.calendarEventTitle)).toHaveValue(meeting.title)
+  await expect(button(page, words.save)).toBeDisabled()
+  await dialog.getByLabel(words.calendars).selectOption({ label: pluginCalendar.name + ' · ' + pluginCalendar.account })
+  await button(page, words.save).click()
+  expect((await call(page, 'calendarWrite'))?.fields).toMatchObject({
+    action: 'create', original: meeting.id, account: pluginCalendar.account, calendar: pluginCalendar.id,
+    values: { summary: meeting.title, location: meeting.meeting_url },
+  })
+  expect(await call(page, 'calendarSaved')).toBeDefined()
+})
+
 component('StoryButton', async (page) => {
   await expect(button(page, 'Unavailable')).toBeDisabled()
 })
@@ -39,6 +99,37 @@ component('RichMarkdownEditor', async (page) => {
   await expect(page.getByRole('table')).toContainText('Ship on Tuesday')
   await page.getByRole('checkbox', { name: 'Check delivery' }).click()
   expect((await call(page, 'richEdit'))?.fields?.value).toContain('- [x] Check delivery')
+  const editor = page.getByRole('textbox', { name: words.editAgenda })
+  const task = editor.locator('li.task').filter({ hasText: 'Check delivery' })
+  await task.click()
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('Follow up')
+  await expect(editor.getByRole('checkbox', { name: 'Follow up' })).not.toBeChecked()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await button(page, words.insertBulletedList).click()
+  await page.keyboard.insertText('First point')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('Second point')
+  await expect(editor.locator('ul').filter({ hasText: 'First point' }).locator(':scope > li:not(.task)')).toHaveCount(2)
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await button(page, words.insertNumberedList).click()
+  await page.keyboard.insertText('First step')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('Second step')
+  await expect(editor.locator('ol').filter({ hasText: 'First step' }).locator('li')).toHaveCount(2)
+  await page.getByRole('cell', { name: 'Ship on Tuesday' }).click()
+  await button(page, words.addTableColumn).click()
+  await page.keyboard.insertText('Owner')
+  await expect(page.getByRole('cell', { name: 'Owner' })).toBeVisible()
+  await button(page, words.addTableRow).click()
+  await expect(page.getByRole('row')).toHaveCount(3)
+  const markdown = await page.evaluate(() => window.testHarness.calls.filter((entry) => entry.name === 'richEdit').at(-1)?.fields?.value)
+  expect(markdown).toContain('1. First step\n2. Second step')
+  expect(markdown).toContain('- [ ] Follow up')
+  expect(markdown).toContain('| Ship on Tuesday | Owner | Alex |')
   await button(page, 'Markdown').click()
   await expect(page.getByRole('textbox', { name: words.editAgenda })).toHaveValue(/Launch decisions/)
 })
@@ -256,7 +347,7 @@ component('MeetingDetails', async (page) => {
 component('RecordingActions', async (page) => {
   await button(page, words.rowActions).press('ArrowDown')
   await expect(page.getByRole('menuitem')).toHaveText([
-    words.showLinkedMeeting, words.changeCalendarEvent, words.renameRecording, words.exportFiles, words.deleteTranscript,
+    words.showLinkedMeeting, words.changeCalendarEvent, words.renameRecording, words.exportFiles, words.editRecordingTags, words.deleteTranscript,
   ])
   await page.getByRole('menuitem', { name: words.changeCalendarEvent }).click()
   expect(await call(page, 'editAssociation')).toBeDefined()
@@ -361,6 +452,21 @@ component('RecordingTabs', async (page) => {
   await page.getByRole('tab', { name: words.meetingDetailsTab }).press('End')
   await expect(page.getByRole('tab', { name: words.libraryFiles })).toBeFocused()
   expect(await call(page, 'tab')).toMatchObject({ fields: { value: 'files' } })
+})
+
+component('DriveFolderPicker', async (page) => {
+  await button(page, words.driveAllowAllFolders).click()
+  expect((await call(page, 'driveAuthorization'))?.fields?.value).toEqual({ account: 'fixture', full: true })
+  await page.getByRole('searchbox', { name: words.driveFolderSearch }).fill('weekly')
+  await button(page, /Projects \/ Weekly calls/).click()
+  await expect(button(page, words.driveUseFolder)).toBeEnabled()
+  await button(page, words.driveFolderParent).click()
+  await expect(button(page, words.driveUseFolder)).toBeDisabled()
+  await page.getByRole('combobox', { name: words.account }).selectOption('backup-drive-account')
+  await button(page, /Backup/).click()
+  await button(page, words.driveUseFolder).click()
+  expect((await call(page, 'driveSelection'))?.fields?.value)
+    .toEqual({ account: 'backup-drive-account', folder: 'backup' })
 })
 
 component('FileLocationRow', async (page) => {
@@ -582,7 +688,7 @@ component('PromptEditor', async (page) => {
   await expect(page.getByRole('heading', { name: 'First revision' })).toBeVisible()
   await button(page, words.downloadPrompt).click()
   expect(await call(page, 'downloadPrompt')).toEqual({ name: 'downloadPrompt', fields: { id: 'release' } })
-  await button(page, words.markdownSource).click()
+  await button(page, 'Markdown').click()
   await page.getByRole('textbox', { name: words.promptText }).fill('## Edited revision')
   await button(page, words.save).click()
   expect(await call(page, 'saveSummaryPrompt')).toMatchObject({
@@ -607,7 +713,7 @@ component('AgentSettings', async (page) => {
   await button(page, words.save).click()
   expect(await call(page, 'saveSummaryAgent')).toMatchObject({ fields: { model: 'gpt-5.4', reasoning: 'low' } })
   await page.getByText('Devin CLI', { exact: true }).locator('../../..').getByRole('button', { name: words.editAgent }).click()
-  await expect(page.getByText(words.devinReasoning)).toBeVisible()
+  await expect(page.getByText(words.harnessReasoning)).toBeVisible()
   await expect(page.getByRole('combobox', { name: words.agentReasoning, exact: true })).toHaveCount(0)
   await page.getByLabel(words.agentModel).fill('Claude Opus 4.6')
   await button(page, words.save).click()

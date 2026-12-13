@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "id": "studio.yandex-calendar",
+  "name": "Яндекс Календарь",
+  "version": "1.2.0",
+  "origin": "https://caldav.yandex.ru",
+  "auth": "token",
+  "token_scheme": "OAuth",
+  "oauth_api": "yandex-calendar-mcp",
+  "oauth_url": "https://oauth.yandex.ru/authorize?client_id=d5fff53202474631801939f538932a5c&response_type=token",
+  "write": true
+}

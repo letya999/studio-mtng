@@ -53,7 +53,7 @@
             problem={job.state === 'failed'} action={job.state === 'failed' ? words.retry : words.transcribe}
             activate={() => transcribe(job)} />
         {/if}
-        {#if summary?.status === 'ready' && summary.available}
+        {#if (summary?.status === 'ready' && summary.available) || job.summary_url}
           <MeetingMaterialRow icon={Sparkles} name={words.summaryTask}
             activate={openRecording && (() => openRecording(job, 'summary'))} />
         {:else if summary?.status === 'running'}

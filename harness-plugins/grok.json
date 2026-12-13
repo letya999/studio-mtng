@@ -1,0 +1,35 @@
+{
+  "api": 1,
+  "id": "grok",
+  "name": "Grok Build",
+  "version": "1.1.0",
+  "kind": "cli",
+  "detect": {
+    "executable": "grok",
+    "directories": [
+      ".grok/bin",
+      ".local/bin"
+    ]
+  },
+  "args": [
+    "--no-auto-update",
+    "--no-alt-screen",
+    "--output-format",
+    "plain",
+    "--tools",
+    "Read",
+    "{model_args}",
+    "{reasoning_args}",
+    "{extra}",
+    "-p",
+    "{instruction}"
+  ],
+  "modelArgs": [
+    "--model",
+    "{model}"
+  ],
+  "reasoningArgs": [
+    "--reasoning-effort",
+    "{reasoning}"
+  ]
+}

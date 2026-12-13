@@ -178,7 +178,7 @@ def test_cancel_interrupts_insertion_while_the_worker_is_busy(monkeypatch):
 
     monkeypatch.setattr("sys.stdin", commands())
     requests = dictation_requests()
-    _, cancelled = next(requests)
+    _, cancelled, paused = next(requests)
     backend = WindowsInput.__new__(WindowsInput)
 
     class User32:
@@ -204,7 +204,8 @@ def test_cancel_interrupts_insertion_while_the_worker_is_busy(monkeypatch):
     monkeypatch.setattr(backend, "focused_field", slow_focus)
     assert turn.update("Последние слова.", final=True)["target"] == "paused"
     assert turn.sent == ""
-    assert [command["method"] for command, _ in requests] == ["cancel"]
+    assert not paused.is_set()
+    assert [command["method"] for command, _, _ in requests] == ["cancel"]
 
 
 def test_slow_field_delivery_never_blocks_recognition_or_types_after_stop():
@@ -248,7 +249,68 @@ def test_slow_field_delivery_never_blocks_recognition_or_types_after_stop():
     assert writes == []
 
 
-def test_notepad_native_edit_requires_an_enabled_writable_field(monkeypatch):
+def test_stop_delivery_pauses_streaming_without_cancelling_final_text(monkeypatch):
+    from threading import Event
+
+    release = Event()
+
+    def commands():
+        yield '{"id":1,"method":"pin"}'
+        yield '{"id":2,"method":"stopDelivery"}'
+        yield '{"id":3,"method":"finish"}'
+        assert release.wait(3)
+
+    monkeypatch.setattr("sys.stdin", commands())
+    requests = dictation_stream.dictation_requests()
+    try:
+        _, cancelled, paused = next(requests)
+        assert next(requests)[0]["method"] == "stopDelivery"
+        assert paused.is_set()
+        assert not cancelled.is_set()
+        assert next(requests)[0]["method"] == "finish"
+        assert not cancelled.is_set()
+    finally:
+        release.set()
+        list(requests)
+
+
+@pytest.mark.parametrize("state", ["original", "another", "cancelled", "draft"])
+def test_finish_delivers_one_word_or_keeps_it_in_the_draft(state):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from local_whisper_studio.desktop.dictation_input import StreamingDelivery
+
+    original = FocusedField(20, 40, (12, 100))
+    writes = []
+
+    class Input:
+        focused = original
+
+        def focused_field(self):
+            return self.focused
+
+        def insert(self, text, target, cancelled):
+            if self.focused != target or cancelled():
+                return "paused"
+            writes.append(text)
+            return "ready"
+
+    backend = Input()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        delivery = StreamingDelivery(
+            DictationInput(backend, pin=state != "draft", cancelled=lambda: True), executor,
+        )
+        assert delivery.update("Проверка")["draft"] == "Проверка"
+        if state == "another":
+            backend.focused = FocusedField(20, 40, (12, 102))
+        result = delivery.finish("Проверка.", lambda: state == "cancelled")
+        assert result["confirmed"] == "Проверка."
+        assert result["inserted"] is (state == "original")
+        assert writes == (["Проверка."] if state == "original" else [])
+
+
+@pytest.mark.parametrize("window_class", ["RichEditD2DPT", "Edit"])
+def test_native_edit_requires_an_enabled_writable_field(monkeypatch, window_class):
     class User32:
         style = 0x50000000
         enabled = True
@@ -262,7 +324,7 @@ def test_notepad_native_edit_requires_an_enabled_writable_field(monkeypatch):
 
     backend = WindowsInput.__new__(WindowsInput)
     backend.user32 = User32()
-    monkeypatch.setattr(backend, "window_class", lambda window: "RichEditD2DPT")
+    monkeypatch.setattr(backend, "window_class", lambda window: window_class)
     monkeypatch.setattr(backend, "native_focus", lambda: (20, 40))
     assert backend.focused_field() == FocusedField(20, 40, (40,))
     for rejected_style in (0, 0x50000800, 0x50000020):
@@ -278,12 +340,16 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     from types import SimpleNamespace
 
     control = SimpleNamespace(
-        ControlType=1, ClassName="TermControl", HasKeyboardFocus=True, IsEnabled=True,
+        ControlType=1, ClassName="TermControl", Name="", HasKeyboardFocus=True, IsEnabled=True,
         IsPassword=False, GetRuntimeId=lambda: [42, 12, 4, 2],
     )
     read_only = SimpleNamespace(GetAttributeValue=lambda _: False)
     def pattern_value(pattern):
-        return SimpleNamespace(DocumentRange=read_only) if pattern == 2 else None
+        if control.ClassName == "TermControl":
+            raise AssertionError("Terminal recognition should not query document patterns")
+        if pattern == 2:
+            return SimpleNamespace(DocumentRange=read_only, GetSelection=lambda: [])
+        return None
 
     control.GetPattern = pattern_value
     ui = SimpleNamespace(
@@ -299,7 +365,8 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     monkeypatch.setattr(backend, "window_class", lambda _: "CASCADIA_HOSTING_WINDOW_CLASS")
     monkeypatch.setattr(backend, "window_app", lambda _: "WindowsTerminal.exe")
     target = backend.focused_field()
-    assert target == FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
+    assert target == FocusedField(20, 40, (42, 12, 4, 2), terminal=True,
+                                  terminal_paste="ctrl-shift-v")
     control.GetRuntimeId = lambda: [42, 12, 5, 2]
     assert backend.focused_field() != target
     control.ClassName = "TextBlock"
@@ -313,11 +380,37 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     assert backend.focused_field().terminal
     control.ClassName = "monaco-editor"
     assert not backend.focused_field().terminal
+    control.ClassName = ""
+    control.Name = "Terminal 1, PowerShell"
+    assert backend.focused_field().terminal
+    control.IsPassword = True
+    assert backend.focused_field() is None
 
 
-def test_terminal_pastes_one_line_without_delivering_to_another_pane():
-    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
-    other = FocusedField(20, 40, (42, 12, 5, 2), terminal=True)
+def test_editability_follows_the_selection_in_a_mixed_document():
+    from types import SimpleNamespace
+
+    read_only = SimpleNamespace(GetAttributeValue=lambda _: True)
+    writable = SimpleNamespace(GetAttributeValue=lambda _: False)
+    selection = [writable]
+    text = SimpleNamespace(DocumentRange=read_only, GetSelection=lambda: selection)
+    ui = SimpleNamespace(
+        ControlType=SimpleNamespace(EditControl=1, DocumentControl=2),
+        PatternId=SimpleNamespace(ValuePattern=1, TextPattern=2),
+        TextAttributeId=SimpleNamespace(IsReadOnlyAttribute=1),
+    )
+    control = SimpleNamespace(
+        ControlType=2, GetPattern=lambda pattern: text if pattern == 2 else None,
+    )
+    assert WindowsInput.editable_control(control, ui)
+    selection.append(read_only)
+    assert not WindowsInput.editable_control(control, ui)
+
+
+@pytest.mark.parametrize("shortcut", ["ctrl-v", "ctrl-shift-v"])
+def test_terminal_pastes_one_line_without_delivering_to_another_pane(shortcut):
+    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True, terminal_paste=shortcut)
+    other = FocusedField(20, 40, (42, 12, 5, 2), terminal=True, terminal_paste=shortcut)
     pasted = []
 
     class Terminal:
@@ -335,7 +428,7 @@ def test_terminal_pastes_one_line_without_delivering_to_another_pane():
     backend = Terminal()
     turn = DictationInput(backend)
     assert turn.deliver("Тест\r\nnext\x1b") == "ready"
-    assert pasted == [("ctrl-v", "Тест  next ")]
+    assert pasted == [(shortcut, "Тест  next ")]
     backend.active = other
     assert turn.deliver("Тест\r\nnext\x1b again") == "paused"
     assert len(pasted) == 1
