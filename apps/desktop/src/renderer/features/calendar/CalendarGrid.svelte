@@ -15,12 +15,13 @@
   import { calendarOverlaps, type CalendarOverlap } from './calendarOverlaps'
   import CalendarOverlapList from './CalendarOverlapList.svelte'
 
-  let { events, jobs, locale, words, view, date, changed, select, timeZone = 'local', zones = {} }: {
+  let { events, jobs, locale, words, view, date, changed, select, timeZone = 'local', zones = {}, sourceLabels = {} }: {
     events: Meeting[]; jobs: Job[]; locale: Locale; words: Words; view: string; date: Date
     changed: (title: string, date: Date, start: string, end: string) => void
     select: (event: Meeting) => void
     timeZone?: string
     zones?: Record<string, string>
+    sourceLabels?: Record<string, string>
   } = $props()
   let host: HTMLDivElement
   let widget = $state.raw<Calendar>()
@@ -65,6 +66,7 @@
     const wrap = document.createElement('div')
     wrap.className = 'event-cell'
     const meeting = arg.event.extendedProps.meeting as Meeting
+    const source = arg.event.extendedProps.source as string | undefined
     wrap.dataset.log = meeting.local_job_id ? 'calendar.local_recording' : 'calendar.meeting'
     const hasText = Boolean(arg.event.extendedProps.hasText)
     const tint = /^#[\da-f]{6}$/i.test(meeting.color) ? meeting.color : '#4667ab'
@@ -72,6 +74,7 @@
     const title = document.createElement('div')
     title.className = 'event-title'
     title.textContent = meeting.title || words.noMeeting
+    if (source) wrap.title = title.textContent + '\n' + source
     wrap.append(title)
     if (!meeting.all_day) {
       const clock = document.createElement('div')
@@ -166,6 +169,7 @@
       id: event.id, title: event.title, start: event.start_date ?? event.start,
       end: event.end_date ?? event.end, allDay: event.all_day,
       color: 'transparent', extendedProps: { meeting: event,
+        source: sourceLabels[event.id],
         hasText: (event.copy_ids ?? [event.id]).some((id) => linked.has(id)),
         clock: event.all_day ? '' : meetingTime(event.start, event.end, zones[event.account + '/' + event.calendar] ?? timeZone) },
     }))

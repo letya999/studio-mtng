@@ -248,10 +248,25 @@ export const api: Desktop = {
         snapshot.calendars = [...snapshot.calendars, pluginCalendar]
         break
       case 'calendarWrite': {
+        if (fields?.action === 'delete') {
+          snapshot.events = snapshot.events.filter((event) => event.id !== fields.id)
+          result = { deleted: true }
+          break
+        }
         const values = fields?.values as { summary: string } | undefined
-        const copy = { ...meeting, id: 'fixture-copy', title: values?.summary ?? meeting.title,
-          account: pluginCalendar.account, calendar: pluginCalendar.id, calendar_name: pluginCalendar.name,
-          attendees: [], remote_id: 'remote-copy', occurrence: meeting.occurrence ?? meeting.id }
+        if (fields?.action === 'update') {
+          const current = snapshot.events.find((event) => event.id === fields.id)!
+          result = { ...current, title: values?.summary ?? current.title }
+          snapshot.events = snapshot.events.map((event) => event.id === current.id ? result as Meeting : event)
+          break
+        }
+        const target = snapshot.calendars.find((row) => row.id === fields?.calendar && row.account === fields?.account) ?? pluginCalendar
+        const original = snapshot.events.find((event) => event.id === fields?.original) ?? meeting
+        const occurrence = original.occurrence ?? original.id
+        const copy = { ...original, id: 'fixture-copy', title: values?.summary ?? original.title,
+          account: target.account, calendar: target.id, calendar_name: target.name, calendar_plugin: target.plugin,
+          attendees: [], attendee_contacts: [], organizer_copy: true, remote_id: 'remote-copy', occurrence }
+        snapshot.events = snapshot.events.map((event) => event.id === original.id ? { ...event, occurrence } : event)
         snapshot.events = [...snapshot.events, copy]
         result = copy
         break

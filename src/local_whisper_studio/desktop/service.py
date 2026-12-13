@@ -281,30 +281,37 @@ class Studio:
                        if row["id"] == calendar and row["account"] == account), None)
         if not target or not target.get("writable"):
             raise ValueError("Choose a calendar with editing enabled.")
-        event = self.store.record("events", id) if id else None
-        if action != "create" and (
-            not event or event["account"] != account or event["calendar"] != calendar
-            or not event.get("remote_id") or event.get("series") or event.get("attendees")
-        ):
-            raise ValueError("Choose a single event in this calendar without invited guests.")
-        if original:
-            self.store.record("events", original)
         with self.calendars.event_locks.setdefault((account, calendar), Lock()):
+            event = self.store.record("events", id) if id and action != "create" else None
+            if action != "create" and (
+                not event or event["account"] != account or event["calendar"] != calendar
+                or not event.get("remote_id") or event.get("series")
+                or event.get("has_guests", bool(event.get("attendees")))
+            ):
+                raise ValueError("Choose a single event in this calendar without invited guests.")
             if original:
+                if action != "create":
+                    raise ValueError("Choose a copy destination for the original event.")
+                events = self.calendar_events()
+                source = next((row for row in events if row["id"] == original), None)
+                if source is None:
+                    raise ValueError("The original event is no longer available.")
                 links = self.store.calendar_links()
                 root = links.get(original, original)
                 existing = next(
-                    (row for row in self.store.records("events")
-                     if links.get(row["id"], row["id"]) == root
-                     and row["account"] == account and row["calendar"] == calendar), None,
+                    (row for row in events
+                     if row["account"] == account and row["calendar"] == calendar
+                     and (links.get(row["id"], row["id"]) == root
+                          or row["occurrence"] == source["occurrence"])),
+                    None,
                 )
                 if existing:
-                    return existing
+                    return self.store.record("events", existing["id"])
                 original = root
             if action == "create" and not re.fullmatch(r"[a-f0-9-]{36}", operation):
                 raise ValueError("Invalid calendar operation.")
             remote = event["remote_id"] if event else uuid5(
-                NAMESPACE_URL, f"studio-calendar/{account}/{calendar}/{original or operation}"
+                NAMESPACE_URL, f"studio-calendar/{account}/{calendar}/{operation}"
             ).hex
             payload: Record = {"calendar": calendar, "id": remote, "version": (
                 event.get("remote_version") if event else None
@@ -332,7 +339,11 @@ class Studio:
             if action == "delete":
                 if result.get("deleted") is not True:
                     raise RuntimeError("The calendar did not confirm deletion.")
-                self.store.remove_calendar_event(id)
+                events = self.calendar_events()
+                occurrence = next((row["occurrence"] for row in events if row["id"] == id), None)
+                remaining = unique_events([row for row in events if row["id"] != id
+                                           and row["occurrence"] == occurrence])
+                self.store.remove_calendar_event(id, remaining[0]["id"] if remaining else "")
                 saved = {"deleted": True}
             else:
                 saved = calendar_event(account, target, result["event"])

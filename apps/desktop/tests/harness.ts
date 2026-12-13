@@ -49,7 +49,8 @@ const props: Record<string, Record<string, unknown>> = {
   },
   CalendarPluginsSettings: { snapshot: { ...snapshot, calendar_plugins: [calendarPlugin], calendar_accounts: [] },
     refresh: async () => emit('pluginsChanged')() },
-  CalendarEventDialog: { action: 'copy', meeting, calendars: [pluginCalendar], accounts: [], events: [],
+  CalendarEventDialog: { action: 'copy', meeting, calendars: [pluginCalendar], events: [], plugins: [calendarPlugin],
+    accounts: [{ id: pluginCalendar.account, name: 'Calendar owner', email: 'owner@example.test', full_drive: false }],
     close: emit('closed'), saved: async (event: unknown) => emit('calendarSaved')(event) },
   WorkspaceActions: { importFile: emit('file'), openDictation: emit('dictation'), sync: emit('syncCalendars') },
   CalendarOverlapList: {
@@ -66,12 +67,16 @@ const props: Record<string, Record<string, unknown>> = {
   MeetingPresentation: {
     mode: 'dialog', title: 'Meeting presentation', children: content('<p>Meeting body</p>'), close: emit('closed'),
   },
-  StoryCalendar: { theme: 'dark', empty: true },
+  StoryCalendar: { empty: false },
+  MeetingSource: {
+    source: { calendar: 'Release calendar', provider: 'Bitrix24 Calendar', account: 'work@example.test' }, color: '#568d76',
+  },
   MiniCalendar: { date: new Date(2026, 10, 23), select: (date: Date) => emit('date')(date.getDate()) },
   MeetingDetails: {
     meeting: { ...meeting, meeting_url: 'https://meet.google.com/abc-defg-hij' },
     calendar: 'Release calendar', zone: 'UTC', alternate: 'side', tags: ['Release'],
     switchView: emit('switch'), close: noOp, importRecording: noOp, saveTags: async () => {},
+    editEvent: emit('editEvent'), deleteEvent: emit('deleteEvent'),
     recordings: [job], openRecording: emit('openRecording'),
   },
   RecordingActions: { job, linked: meeting, api, words: messages, act, showMeeting: emit('meeting'),

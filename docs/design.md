@@ -5,7 +5,7 @@ The workspace opens to a week calendar with seven equal day columns, a collapsib
 | Level | Components |
 | --- | --- |
 | Atom | Button, icon, input, label, tag chip |
-| Molecule | Action menu, date navigation, meeting material row, file location row, recording tabs |
+| Molecule | Action menu, date navigation, meeting calendar source, meeting material row, file location row, recording tabs |
 | Cell | Workspace actions, overlap list, meeting description and participants, meeting materials, recording tags, transcript segment, file locations |
 | Organism | Calendar grid, meeting details, recording confirmation, speaker review, transcript pane, library recording |
 | Layout | Calendar workspace, meeting dialog and side panel, two-pane library, compact tray panel |
@@ -19,6 +19,13 @@ Electron and Svelte share the English and Russian string catalog in `apps/deskto
 The dialog and side panel share one mounted details component. Switching presentation retains the selected meeting, expanded sections, and edits. Longer descriptions and participant lists expand in place. Missing description and participant sections are omitted.
 
 Each material row presents the action available in its current state. Ready rows open the recording, transcript, or summary. Pending rows describe progress, and failed rows offer retry. File attachment and import are available when there is no transcript. Library navigation targets the linked recording. Calendar event links and conference links have independent provider labels.
+
+#### Calendar component playbook
+
+- Compose the event dialog from shared buttons, fields, menus, and dialogs. Keep the reusable calendar source row in `entities/meeting`. The event card shows its calendar and provider. The edit and delete dialogs additionally show the account for the fixed event. The calendar feature owns the actions. The app shell supplies meeting data and links.
+- Keep user-facing strings in the shared English and Russian catalog. Use theme tokens for surfaces, focus, and status. The source color comes from the calendar and can be overridden in its settings.
+- In Storybook, use the theme toolbar to review **Meeting calendar source**, **Calendar**, **Meeting details**, and **Calendar event dialog**. Check the source in both presentations, the menu action group, the permission prompt, and delete confirmation.
+- Register each new Svelte component in `apps/desktop/tests/harness.ts` and `components.spec.ts`. Scenario tests verify that a linked event occupies one slot, the visible primary calendar supplies its source, and edit and delete use the event that the user opened. Run `just check` before shipping.
 
 ### Library recording
 

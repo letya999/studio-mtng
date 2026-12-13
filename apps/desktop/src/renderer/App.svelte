@@ -1,5 +1,6 @@
 <script lang="ts">
   import { calendarCopies, preferredCalendarCopy } from './entities/meeting/calendarCopies'
+  import { calendarSource, calendarSourceLabel } from './entities/meeting/calendarSource'
   import { onMount, setContext } from 'svelte'
   import {
     ArrowUpRight, Bot, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
@@ -158,10 +159,26 @@
       return !item.calendar_removed && !disconnectedAccounts.has(item.account) && calendar?.connected !== false
         && !layout.hiddenAccounts?.[item.account] && calendarVisible(key, calendar)
     })
-    const item = preferredCalendarCopy(visible)
+    const primary = visible.filter((item) => availableCalendars.get(item.account + '/' + item.calendar)?.primary)
+    const item = preferredCalendarCopy(primary.length ? primary : visible)
     return item ? [{ ...item, copy_ids: copies.map((copy) => copy.id),
       color: snapshot.settings.calendar_colors?.[item.account + '/' + item.calendar] ?? item.color }] : []
   }))
+  const calendarSources = $derived(Object.fromEntries(calendarEvents.map((event) =>
+    [event.id, calendarSourceLabel(eventSource(event), false)])))
+
+  function eventSource(event: Meeting) {
+    const key = event.account + '/' + event.calendar
+    return calendarSource(availableCalendars.get(key), calendarAccounts.find((row) => row.id === event.account),
+      snapshot.calendar_plugins ?? [], event, snapshot.settings.calendar_labels?.[key],
+      snapshot.settings.account_labels?.[event.account])
+  }
+
+  function syncedCopies(event: Meeting) {
+    return (eventCopies.get(event.occurrence ?? event.id) ?? []).filter((copy) => !copy.calendar_removed
+      && !copy.local_job_id && !disconnectedAccounts.has(copy.account)
+      && availableCalendars.get(copy.account + '/' + copy.calendar)?.connected !== false)
+  }
   const libraryRecordings = $derived(snapshot.jobs.filter((job) =>
     job.result && ['ready', 'review'].includes(job.state)))
   const recordingTagOptions = $derived(distinctTags(libraryRecordings.flatMap((job) =>
@@ -678,15 +695,17 @@
 {/snippet}
 
 {#snippet meetingBody(meeting: Meeting)}
-  {@const account = calendarAccounts.find((item) => item.id === meeting.account)}
-  {@const remote = !meeting.local_job_id && snapshot.events.some((item) => item.id === meeting.id)}
-  {@const editable = remote && meeting.remote_id && !meeting.series && !meeting.attendees.length
-    && availableCalendars.get(meeting.account + '/' + meeting.calendar)?.writable}
+  {@const key = meeting.account + '/' + meeting.calendar}
+  {@const source = eventSource(meeting)}
+  {@const sourceCalendar = availableCalendars.get(key)}
+  {@const remote = !meeting.calendar_removed && !meeting.local_job_id && snapshot.events.some((item) => item.id === meeting.id)}
+  {@const editable = remote && meeting.remote_id && !meeting.series && !(meeting.has_guests ?? meeting.attendees.length > 0)
+    && !disconnectedAccounts.has(meeting.account) && sourceCalendar && sourceCalendar.connected !== false
+    && (sourceCalendar.writable || sourceCalendar.can_authorize_write)}
   <MeetingDetails {meeting} {locale} {words} {api} zone={eventZone}
     tagColors={snapshot.tag_colors} allTags={tagCatalog} {renameTag}
     setTagColor={async (tag, color) => { await api?.call('setTagColor', { tag, color }); await refresh() }}
-    calendar={snapshot.settings.calendar_labels?.[meeting.account + '/' + meeting.calendar] ?? meeting.calendar_name}
-    account={account ? snapshot.settings.account_labels?.[account.id] || account.email : undefined}
+    {...source} sourceColor={snapshot.settings.calendar_colors?.[key] ?? meeting.color}
     folder={snapshot.settings.meeting_files_dir} alternate={detailMode === 'side' ? 'dialog' : 'side'}
     close={() => { activeMeeting = undefined }}
     switchView={() => { layout.detailMode = detailMode === 'side' ? 'dialog' : 'side' }}
@@ -861,7 +880,7 @@
         {/if}
         <div class="calendar-frame" class:expanded={presentedMeeting && detailMode === 'side'}>
           <div class="grid-shell">
-            <CalendarGrid events={calendarEvents} jobs={snapshot.jobs}
+            <CalendarGrid events={calendarEvents} jobs={snapshot.jobs} sourceLabels={calendarSources}
               {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
               select={(event) => { activeMeeting = event }} />
             {#if !connectedAccounts.length && !localEvents.length}
@@ -1073,7 +1092,10 @@
 
 {#if calendarAction && api}
   <CalendarEventDialog action={calendarAction} meeting={calendarAction === 'create' ? undefined : presentedMeeting}
-    calendars={snapshot.calendars} accounts={calendarAccounts} events={snapshot.events} {api} {words}
+    calendars={snapshot.calendars} accounts={calendarAccounts} events={snapshot.events}
+    plugins={snapshot.calendar_plugins} copies={presentedMeeting ? syncedCopies(presentedMeeting) : []}
+    calendarLabels={snapshot.settings.calendar_labels} accountLabels={snapshot.settings.account_labels}
+    authorizing={snapshot.google_authorizing} syncing={snapshot.syncing} zone={eventZone} {locale} {api} {words}
     openSettings={() => { calendarAction = undefined; go('settings', 'calendars') }}
     close={() => { calendarAction = undefined }} saved={async (event) => {
       if (calendarAction === 'delete') activeMeeting = undefined

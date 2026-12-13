@@ -820,8 +820,10 @@ class Store:
                     event["id"], original,
                 ))
 
-    def remove_calendar_event(self, id: str) -> None:
+    def remove_calendar_event(self, id: str, replacement: str = "") -> None:
         with self.connection() as conn:
+            if replacement:
+                conn.execute("UPDATE jobs SET event_key = ? WHERE event_key = ?", (replacement, id))
             conn.execute("DELETE FROM events WHERE id = ?", (id,))
 
     def people(self) -> list[Record]:

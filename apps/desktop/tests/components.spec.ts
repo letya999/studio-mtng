@@ -73,7 +73,7 @@ component('CalendarEventDialog', async (page) => {
   const dialog = page.getByRole('dialog', { name: words.copyCalendarEvent })
   await expect(dialog.getByLabel(words.calendarEventTitle)).toHaveValue(meeting.title)
   await expect(button(page, words.save)).toBeDisabled()
-  await dialog.getByLabel(words.calendars).selectOption({ label: pluginCalendar.name + ' · ' + pluginCalendar.account })
+  await dialog.getByLabel(words.calendars).selectOption({ label: pluginCalendar.name + ' · Fixture Calendar · owner@example.test' })
   await button(page, words.save).click()
   expect((await call(page, 'calendarWrite'))?.fields).toMatchObject({
     action: 'create', original: meeting.id, account: pluginCalendar.account, calendar: pluginCalendar.id,
@@ -325,8 +325,8 @@ component('MeetingPresentation', async (page) => {
 
 component('StoryCalendar', async (page) => {
   await expect(page.getByRole('table', { name: 'November 2026' })).toBeVisible()
-  await expect(page.getByText('Weekly planning', { exact: true })).toHaveCount(0)
-  await expect(page.locator('[data-theme=dark]')).toBeVisible()
+  const card = page.getByTitle(/Weekly planning\s+Product · Google Calendar$/)
+  await expect(card).toBeVisible()
 })
 
 component('MiniCalendar', async (page) => {
@@ -336,12 +336,29 @@ component('MiniCalendar', async (page) => {
 
 component('MeetingDetails', async (page) => {
   await expect(page.getByText('Discuss the launch')).toBeVisible()
+  await expect(page.getByRole('group', { name: words.calendarEventSource })).toHaveText('Release calendar')
   await expect(page.getByText('Alex', { exact: true })).toBeVisible()
   await expect(page.getByText('Release', { exact: true })).toBeVisible()
+  await expect(button(page, words.editCalendarEvent)).toHaveCount(0)
+  await expect(button(page, words.deleteCalendarEvent)).toHaveCount(0)
+  await button(page, words.meetingActions).click()
+  const actions = page.getByRole('menu', { name: words.meetingActions })
+  await expect(actions.getByRole('separator')).toBeVisible()
+  await actions.getByRole('menuitem', { name: words.editCalendarEvent }).click()
+  expect(await call(page, 'editEvent')).toBeDefined()
   await button(page, words.joinGoogleMeet).click()
   expect(await call(page, 'openLink')).toMatchObject({ fields: { url: 'https://meet.google.com/abc-defg-hij' } })
   await button(page, words.goToLibraryRecording).click()
   expect(await call(page, 'openRecording')).toMatchObject({ fields: { value: { id: job.id } } })
+})
+
+component('MeetingSource', async (page) => {
+  await page.setViewportSize({ width: 320, height: 500 })
+  const source = page.getByRole('group', { name: words.calendarEventSource })
+  await expect(source).toHaveText('Release calendar · Bitrix24 Calendar')
+  await expect(source).toHaveAttribute('title', 'work@example.test')
+  await expect(source.getByRole('combobox')).toHaveCount(0)
+  expect(await source.evaluate((row) => row.scrollWidth)).toBeLessThanOrEqual(320)
 })
 
 component('RecordingActions', async (page) => {

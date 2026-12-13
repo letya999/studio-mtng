@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { messages } from '../../../shared/i18n'
+  import { wordsFor } from '../../../shared/i18n'
   import type { Locale } from '../../../shared/contracts'
   import { demo } from '../../shared/fixture'
   import CalendarGrid from './CalendarGrid.svelte'
-  let { locale, theme, empty }: { locale: Locale; theme: 'light' | 'dark'; empty: boolean } = $props()
-  $effect(() => { document.documentElement.dataset.theme = theme })
+  let { locale, empty }: { locale: Locale; empty: boolean } = $props()
+  const sourceLabels = { [demo.events[0].id]: 'Product · Google Calendar' }
 </script>
 
 <div style="height: 610px; background: var(--surface)">
-  <CalendarGrid events={empty ? [] : demo.events} jobs={[]} {locale} words={messages}
+  <CalendarGrid events={empty ? [] : demo.events} jobs={[]} {sourceLabels} {locale} words={wordsFor(locale)}
     view="timeGridWeek" date={new Date(2026, 10, 25)} changed={() => {}} select={() => {}} />
 </div>

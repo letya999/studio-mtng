@@ -109,10 +109,12 @@ export type Meeting = {
   account: string
   calendar: string
   calendar_name: string
+  calendar_plugin?: string | null
   color: string
   title: string
   description: string
   attendees: string[]
+  has_guests?: boolean
   attendee_contacts?: AttendeeContact[]
   organizer?: string
   start: string
@@ -138,7 +140,7 @@ export type Account = {
   sync_error?: CalendarSyncError
 }
 export type WorkCalendar = {
-  plugin?: string; writable?: boolean; connected?: boolean
+  plugin?: string; writable?: boolean; can_authorize_write?: boolean; connected?: boolean
   id: string; account: string; name: string; color: string; primary: boolean
   selected?: boolean
   timeZone?: string; last_synced_at?: string; sync_error?: CalendarSyncError; sync_event_count?: number

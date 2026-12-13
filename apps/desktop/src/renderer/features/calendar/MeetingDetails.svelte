@@ -1,21 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { ArrowUpRight, Captions, Circle, FileText, FolderOpen, Link2, PanelRight, SquareArrowOutUpRight, Video, X } from '@lucide/svelte'
+  import { ArrowUpRight, Captions, Circle, Copy, FileText, FolderOpen, Link2, PanelRight, Pencil, SquareArrowOutUpRight, Trash2, Video, X } from '@lucide/svelte'
   import type { Desktop, Job, Locale, Meeting, MeetingFile, MeetingSummary, SuggestedMeetingFile, TagColor } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
-  import { meetingTime, shortDate } from '../../shared/dates'
   import ActionMenu from '../../shared/ui/ActionMenu.svelte'
   import Button from '../../shared/ui/Button.svelte'
+  import Modal from '../../shared/ui/Modal.svelte'
   import MeetingAbout from '../../entities/meeting/MeetingAbout.svelte'
+  import MeetingSource from '../../entities/meeting/MeetingSource.svelte'
   import RecordingTags from '../../entities/recording/RecordingTags.svelte'
+  import TagPicker from '../../entities/recording/TagPicker.svelte'
   import MeetingMaterials from './MeetingMaterials.svelte'
   import { eventLabel, joinLabel, webLink } from '../../entities/meeting/meetingLinks'
+  import { meetingSchedule } from '../../entities/meeting/meetingSchedule'
 
-  let { meeting, calendar, account, zone, locale, words, api, folder, alternate, switchView, close,
+  let { meeting, calendar, provider = '', account = '', sourceColor,
+    zone, locale, words, api, folder, alternate, switchView, close,
     importRecording, recordMeeting, tags, saveTags, tagColors = {}, allTags = [], renameTag, setTagColor,
     recordings = [], summaries = {},
     openRecording, transcribe, summarize, copyEvent, editEvent, deleteEvent, linkEvent }: {
-    meeting: Meeting; calendar: string; account?: string; zone: string; locale: Locale; words: Words
+    meeting: Meeting; calendar: string; provider?: string; account?: string; sourceColor?: string
+    zone: string; locale: Locale; words: Words
     api?: Pick<Desktop, 'call' | 'choose' | 'openLink' | 'openMeetingFile'>
     folder?: string; alternate: 'dialog' | 'side'; switchView: () => void; close: () => void
     importRecording: (path: string) => Promise<void>; recordMeeting?: (meeting: Meeting) => Promise<void>
@@ -36,17 +41,13 @@
   let error = $state('')
   let notice = $state('')
   let editing = $state<'link'>()
+  let editingTags = $state(false)
   let link = $state('')
   const folderToScan = $derived(sourceFolder || folder)
   const conference = $derived(webLink(meeting.meeting_url))
   const event = $derived(webLink(meeting.url))
   const eventAction = $derived(event ? eventLabel(event) : undefined)
   const showAbout = $derived(Boolean(meeting.description.trim() || meeting.attendees.some((name) => name.trim())))
-  const start = $derived(meeting.all_day && meeting.start_date
-    ? shortDate(meeting.start_date + 'T12:00:00', locale) : shortDate(meeting.start, locale, zone))
-  const end = $derived(meeting.all_day && meeting.end_date
-    ? shortDate(new Date(new Date(meeting.end_date + 'T12:00:00').getTime() - 86_400_000), locale)
-    : shortDate(meeting.end, locale, zone))
 
   async function perform(task: () => Promise<unknown>) {
     if (busy) return
@@ -86,44 +87,49 @@
   <header class="meeting-header">
     <div>
       <h2>{meeting.title || words.noMeeting}</h2>
-      <p class="meta">
-        <span>{start}{#if end !== start} – {end}{/if} · {meeting.all_day ? words.allDay : meetingTime(meeting.start, meeting.end, zone)}</span>
-        {#if calendar || account || eventAction === 'openOutlookEvent'}
-          <span title={account}>{calendar || account}{#if eventAction === 'openOutlookEvent' && (calendar || account) !== 'Outlook'}{calendar || account ? ' · ' : ''}Outlook{/if}</span>
-        {/if}
-      </p>
+      <p class="meta">{meetingSchedule(meeting, locale, zone, words.allDay)}</p>
     </div>
     <div class="meeting-controls">
-      <Button onclick={switchView}>
-        {#if alternate === 'side'}<PanelRight />{words.meetingInPanel}
-        {:else}<SquareArrowOutUpRight />{words.meetingInDialog}{/if}
-      </Button>
-      {#if api && (event && event.href !== conference?.href || conference || attached || copyEvent || editEvent || linkEvent)}
-        <ActionMenu id={'event-menu-' + id} label={words.meetingActions} log="calendar.meeting-actions">
-          {#if event && eventAction && event.href !== conference?.href}
-            <button type="button" role="menuitem" tabindex="-1" onclick={() => open(event)}>
-              <ArrowUpRight />{words[eventAction]}
-            </button>
-          {/if}
-          {#if conference}
-            <button type="button" role="menuitem" tabindex="-1" onclick={() => void perform(async () => {
-              await navigator.clipboard.writeText(conference.href)
-              notice = words.meetingLinkCopied
-            })}><Link2 />{words.copyMeetingLink}</button>
-          {/if}
-          {#if attached}
-            <button type="button" role="menuitem" tabindex="-1" disabled={busy}
-              onclick={() => void perform(() => attach({}))}><X />{words.removeTranscriptAttachment}</button>
-          {/if}
-          {#if copyEvent}<button type="button" role="menuitem" tabindex="-1" onclick={copyEvent}>{words.copyCalendarEvent}</button>{/if}
-          {#if editEvent}<button type="button" role="menuitem" tabindex="-1" onclick={editEvent}>{words.editCalendarEvent}</button>{/if}
-          {#if linkEvent}<button type="button" role="menuitem" tabindex="-1" onclick={linkEvent}>{words.linkCalendarEvents}</button>{/if}
-          {#if deleteEvent}<button type="button" role="menuitem" tabindex="-1" onclick={deleteEvent}>{words.deleteCalendarEvent}</button>{/if}
-        </ActionMenu>
-      {/if}
+      <ActionMenu id={'event-menu-' + id} label={words.meetingActions} log="calendar.meeting-actions">
+        <button type="button" role="menuitem" tabindex="-1" onclick={switchView}>
+          {#if alternate === 'side'}<PanelRight />{words.meetingInPanel}
+          {:else}<SquareArrowOutUpRight />{words.meetingInDialog}{/if}
+        </button>
+        {#if api}<button type="button" role="menuitem" tabindex="-1" onclick={() => { editingTags = true }}>
+          <Pencil />{words.editMeetingTags}
+        </button>{/if}
+        {#if event && eventAction && event.href !== conference?.href}
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => open(event)}>
+            <ArrowUpRight />{words[eventAction]}
+          </button>
+        {/if}
+        {#if conference}
+          <button type="button" role="menuitem" tabindex="-1" onclick={() => void perform(async () => {
+            await navigator.clipboard.writeText(conference.href)
+            notice = words.meetingLinkCopied
+          })}><Link2 />{words.copyMeetingLink}</button>
+        {/if}
+        {#if attached}
+          <button type="button" role="menuitem" tabindex="-1" disabled={busy}
+            onclick={() => void perform(() => attach({}))}><X />{words.removeTranscriptAttachment}</button>
+        {/if}
+        {#if copyEvent}<button type="button" role="menuitem" tabindex="-1" onclick={copyEvent}><Copy />{words.copyCalendarEvent}</button>{/if}
+        {#if linkEvent}<button type="button" role="menuitem" tabindex="-1" onclick={linkEvent}><Link2 />{words.linkCalendarEvents}</button>{/if}
+        {#if editEvent || deleteEvent}<hr />{/if}
+        {#if editEvent}<button type="button" role="menuitem" tabindex="-1" onclick={editEvent}>
+          <Pencil />{words.editCalendarEvent}
+        </button>{/if}
+        {#if deleteEvent}<button type="button" role="menuitem" tabindex="-1" class="delete-event" onclick={deleteEvent}>
+          <Trash2 />{words.deleteCalendarEvent}
+        </button>{/if}
+      </ActionMenu>
       <Button tone="icon" label={words.close} onclick={close}><X /></Button>
     </div>
   </header>
+
+  {#if calendar || provider || account}
+    <div class="event-source"><MeetingSource source={{ calendar, provider, account }} color={sourceColor} {words} /></div>
+  {/if}
 
   {#if api && (conference || recordMeeting && !meeting.local_job_id && !recordings.some((job) => job.source))}
     <div class="row wrap call-actions">
@@ -137,10 +143,9 @@
       {/if}
     </div>
   {/if}
-  {#if tags.length || api}
+  {#if tags.length}
     <div class="tags">
-      <RecordingTags {tags} {allTags} colors={tagColors} {words} label={words.editMeetingTags}
-        saveTags={api ? saveTags : undefined} {renameTag} setColor={setTagColor} />
+      <RecordingTags {tags} {allTags} colors={tagColors} {words} setColor={setTagColor} />
     </div>
   {/if}
 
@@ -179,6 +184,13 @@
   {#if notice}<p role="status">{notice}</p>{/if}
 </div>
 
+{#if editingTags}
+  <Modal title={words.editMeetingTags} label={words.close} close={() => { editingTags = false }}>
+    <TagPicker options={allTags} value={tags} colors={tagColors} {words} label={words.editMeetingTags}
+      save={saveTags} rename={renameTag} dismiss={() => { editingTags = false }} />
+  </Modal>
+{/if}
+
 {#snippet materialActions()}
   {#if api}
     <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => void perform(async () => {
@@ -210,8 +222,9 @@
   .meeting-info { font-size: 13px; min-width: 0; }
   .meeting-header { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
   h2 { font-size: 23px; overflow-wrap: anywhere; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 6px; display: flex; gap: 7px; flex-wrap: wrap; }
-  .meta span + span { border-left: 1px solid var(--line-strong); padding-left: 8px; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .event-source { margin-top: 9px; }
+  .delete-event { color: var(--danger); }
   .meeting-controls { display: flex; gap: 3px; align-items: center; }
   .meeting-controls :global(.button) { min-height: 31px; font-size: 12px; padding: 0 6px; }
   .meeting-controls :global(.button.icon) { width: 32px; }

@@ -31,7 +31,8 @@ const meta = {
   title: 'Organisms/Meeting details',
   component: MeetingDetails,
   args: {
-    meeting, calendar: meeting.calendar_name, words: wordsFor('ru'), locale: 'ru', zone: 'local',
+    meeting, calendar: meeting.calendar_name, provider: 'Google Calendar', account: 'work@example.test',
+    sourceColor: '#568d76', words: wordsFor('ru'), locale: 'ru', zone: 'local',
     alternate: 'side', api: bridge, tags: [], switchView: noop, close: noop,
     saveTags: async () => {}, importRecording: async () => {}, recordMeeting: async () => {},
     openRecording: noop, transcribe: noop, summarize: noop,
@@ -54,9 +55,14 @@ export const Empty: Story = {
     meeting: { ...meeting, title: 'Планирование релиза', description: '', attendees: [],
       meeting_url: 'https://teams.microsoft.com/l/meetup-join/demo', url: 'https://outlook.office.com/calendar/item/demo' },
     calendar: 'Календарь команды',
+    provider: 'Bitrix24 Calendar',
   },
 }
 
 export const Processing: Story = {
   args: { recordings: [{ ...recording, state: 'running', progress: 0.42, result: null }] },
+}
+
+export const CalendarActions: Story = {
+  args: { meeting: { ...meeting, attendees: [] }, editEvent: noop, deleteEvent: noop },
 }

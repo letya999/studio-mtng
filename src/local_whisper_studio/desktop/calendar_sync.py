@@ -498,6 +498,11 @@ class CalendarSync:
                     "plugin": plugin,
                     "occurrence_namespace": manifest.occurrence_namespace or plugin,
                     "writable": bool(can_write and row.get("accessRole") in {"owner", "writer"}),
+                    "can_authorize_write": bool(
+                        manifest.write and manifest.auth == "google" and not can_write
+                        and not record.get("calendar_connection")
+                        and row.get("accessRole") in {"owner", "writer"}
+                    ),
                 }
                 for row in result["items"]
                 if row.get("accessRole") not in {"freeBusyReader", "none"}

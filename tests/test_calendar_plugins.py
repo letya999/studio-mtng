@@ -784,11 +784,14 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
                 assert uri.query == "sendUpdates=none" and "attendees" not in item
                 google_resources[item["id"]] = item
                 return {"status": 200, "body": json.dumps(item)}
-            items = [{"id": "primary", "summary": "Work", "accessRole": "owner"}]
+            items = [{"id": "primary", "summary": "Work", "accessRole": "owner"},
+                     {"id": "shared", "summary": "Shared", "accessRole": "reader"}]
             if uri.path.endswith("/events"):
-                items = [{"id": "meeting-1", "summary": "Planning", "iCalUID": "planning",
-                          "start": {"dateTime": EVENT_START}, "end": {"dateTime": EVENT_END}}]
-                items.extend(google_resources.values())
+                items = []
+                if "/primary/" in uri.path:
+                    items = [{"id": "meeting-1", "summary": "Planning", "iCalUID": "planning",
+                              "start": {"dateTime": EVENT_START}, "end": {"dateTime": EVENT_END}}]
+                    items.extend(google_resources.values())
             return {"status": 200, "body": json.dumps({"items": items})}
         assert uri.hostname == "caldav.yandex.ru"
         authorization = headers["Authorization"]
@@ -833,9 +836,14 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
     client.plugins = CalendarPlugins(client.plugins.directory)
     client._sync_account(google_id, START, END)
     assert studio.store.record("events", legacy_event_id)["title"] == "Planning"
-    google_cal = next(row for row in studio.store.records("calendars")
-                      if row["account"] == google_id)
-    assert not google_cal["writable"]
+    google_cals = {
+        row["id"]: row for row in studio.store.records("calendars") if row["account"] == google_id
+    }
+    assert not google_cals["primary"]["writable"]
+    assert google_cals["primary"]["can_authorize_write"]
+    assert not google_cals["shared"]["can_authorize_write"]
+    original = studio.store.record("events", legacy_event_id)
+    assert original["calendar_plugin"] == "studio.google-calendar"
     plugin = "studio.yandex-calendar"
     dav_account = uuid5(NAMESPACE_URL, f"calendar/{plugin}/qa@example.test").hex
     studio.store.put("accounts", {"id": dav_account, "name": "qa@example.test",
@@ -873,18 +881,31 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
     google_account = studio.store.record("accounts", google_id)
     studio.store.put("accounts", {**google_account, "calendar_write": True})
     client._sync_account(google_id, START, END)
+    google_cal = next(row for row in studio.store.records("calendars") if row["id"] == "primary")
+    assert google_cal["writable"] and not google_cal["can_authorize_write"]
+    with pytest.raises(ValueError, match="Choose a single event in this calendar"):
+        studio.calendar_write("delete", google_id, "primary", operation, id=copied["id"])
     found = studio.calendar_write("create", google_id, "primary", operation,
                                   values=values, original=copied["id"])
     assert found["id"] == legacy_event_id and not google_resources
+    studio.store.patch(job_id, event_key=copied["id"])
     studio.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=copied["id"])
     assert not resources and [row["id"] for row in studio.calendar_events()] == [legacy_event_id]
+    assert studio.store.job(job_id)["event_key"] == legacy_event_id
+    recopy = studio.calendar_write(
+        "create", dav_account, DAV_CALENDAR, str(uuid5(NAMESPACE_URL, "recopy")),
+        values=values, original=legacy_event_id,
+    )
+    assert recopy["remote_id"] != copied["remote_id"]
+    studio.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=recopy["id"])
     created = studio.calendar_write("create", google_id, "primary", operation, values=values)
     assert created["remote_id"] in google_resources and created["id"] != legacy_event_id
 
     connection = {"account": google_id, "calendar": "primary"}
     studio.dispatch("calendarConnection", {**connection, "connected": False})
     client._sync_account(google_id, START, END)
-    assert not any(row["account"] == google_id for row in client._active_calendars())
+    assert not any(row["account"] == google_id and row["id"] == "primary"
+                   for row in client._active_calendars())
     assert studio.store.record("events", legacy_event_id)["title"] == "Planning"
     with pytest.raises(ValueError, match="Reconnect this calendar"):
         studio.calendar_write("create", google_id, "primary", operation, values=values)

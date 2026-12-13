@@ -128,11 +128,15 @@ def calendar_event(account: str, calendar: Record, raw: Record) -> Record:
         "account": account,
         "calendar": calendar["id"],
         "calendar_name": calendar["name"],
+        "calendar_plugin": calendar.get("plugin"),
         "color": calendar["color"],
         "title": raw.get("summary") or "",
         "description": "".join(description.parts).strip(),
         "description_html": raw.get("description") or "",
         "event_location": raw.get("location") or "",
+        "has_guests": bool(raw.get("attendeesOmitted")) or any(
+            not attendee.get("organizer") for attendee in raw.get("attendees", [])
+        ),
         "attendees": [
             a.get("displayName") or a["email"]
             for a in raw.get("attendees", [])
