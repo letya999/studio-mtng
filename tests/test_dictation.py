@@ -339,9 +339,12 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     import sys
     from types import SimpleNamespace
 
+    host = SimpleNamespace(NativeWindowHandle=20, GetParentControl=lambda: None)
+    bridge = SimpleNamespace(NativeWindowHandle=25, GetParentControl=lambda: host)
     control = SimpleNamespace(
         ControlType=1, ClassName="TermControl", Name="", HasKeyboardFocus=True, IsEnabled=True,
         IsPassword=False, GetRuntimeId=lambda: [42, 12, 4, 2],
+        NativeWindowHandle=0, GetParentControl=lambda: bridge, AutomationId="",
     )
     read_only = SimpleNamespace(GetAttributeValue=lambda _: False)
     def pattern_value(pattern):
@@ -361,23 +364,46 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     monkeypatch.setitem(sys.modules, "uiautomation", ui)
     monkeypatch.setitem(sys.modules, "comtypes", SimpleNamespace(COMError=OSError))
     backend = WindowsInput.__new__(WindowsInput)
+    writes = []
+
+    def send_input(count, inputs, _size):
+        writes.extend((entry.value.keyboard.scan, entry.value.keyboard.flags) for entry in inputs)
+        return count
+
+    backend.user32 = SimpleNamespace(GetAsyncKeyState=lambda _key: 0, SendInput=send_input)
     monkeypatch.setattr(backend, "native_focus", lambda: (20, 40))
     monkeypatch.setattr(backend, "window_class", lambda _: "CASCADIA_HOSTING_WINDOW_CLASS")
     monkeypatch.setattr(backend, "window_app", lambda _: "WindowsTerminal.exe")
     target = backend.focused_field()
-    assert target == FocusedField(20, 40, (42, 12, 4, 2), terminal=True,
-                                  terminal_paste="ctrl-shift-v")
+    assert target == FocusedField(20, 0, (42, 12, 4, 2), terminal=True)
+    monkeypatch.setattr(backend, "native_focus", lambda: (20, 0))
+    assert backend.focused_field() == target
+    assert backend.insert("Я", target, lambda: False) == "ready"
+    assert writes == [(ord("Я"), 4), (ord("Я"), 6)]
+    host.NativeWindowHandle = 30
+    assert backend.focused_field() is None
+    host.NativeWindowHandle = 20
     control.GetRuntimeId = lambda: [42, 12, 5, 2]
-    assert backend.focused_field() != target
+    assert backend.focused_field() == FocusedField(20, 0, (42, 12, 5, 2), terminal=True)
+    assert backend.insert("Я", target, lambda: False) == "paused"
+    assert len(writes) == 2
     control.ClassName = "TextBlock"
     assert backend.focused_field() is None
     control.ClassName = "TermControl"
     monkeypatch.setattr(backend, "window_app", lambda _: "notepad.exe")
     assert backend.focused_field() is None
+    control.ControlType = ui.ControlType.DocumentControl
+    control.ClassName = "Text Area"
+    control.AutomationId = "Text Area"
+    monkeypatch.setattr(backend, "window_class", lambda _: "ConsoleWindowClass")
+    assert backend.focused_field() == FocusedField(20, 0, (42, 12, 5, 2), terminal=True)
+    control.AutomationId = "Find"
+    assert backend.focused_field() is None
+    monkeypatch.setattr(backend, "native_focus", lambda: (20, 40))
     control.ClassName = "xterm-helper-textarea"
     control.ControlType = ui.ControlType.EditControl
     monkeypatch.setattr(backend, "window_app", lambda _: "Code.exe")
-    assert backend.focused_field().terminal
+    assert backend.focused_field().terminal_method == "ctrl-v"
     control.ClassName = "monaco-editor"
     assert not backend.focused_field().terminal
     control.ClassName = ""
@@ -385,6 +411,30 @@ def test_windows_terminal_accepts_only_the_focused_console_pane(monkeypatch):
     assert backend.focused_field().terminal
     control.IsPassword = True
     assert backend.focused_field() is None
+
+
+@pytest.mark.parametrize("switch_window", [False, True])
+def test_dictation_waits_for_terminal_pane_only_in_original_window(monkeypatch, switch_window):
+    from local_whisper_studio.desktop import dictation_input
+
+    target = FocusedField(20, 0, (42, 12, 4, 2), terminal=True)
+    new_target = FocusedField(30, 0, (42, 12, 5, 2), terminal=True)
+    native = iter([(20, 0), (30, 50) if switch_window else (20, 40)])
+    candidates = iter([None, new_target if switch_window else target])
+    backend = WindowsInput.__new__(WindowsInput)
+    monkeypatch.setattr(backend, "native_focus", lambda: next(native))
+    monkeypatch.setattr(backend, "focused_field", lambda: next(candidates))
+    monkeypatch.setattr(backend, "window_class", lambda _: "CASCADIA_HOSTING_WINDOW_CLASS")
+    monkeypatch.setattr(dictation_input, "monotonic", lambda: 0)
+    monkeypatch.setattr(dictation_input, "sleep", lambda _: None)
+
+    captured = backend.capture_field((20, 0), lambda: False)
+
+    if switch_window:
+        assert captured is None
+        assert next(candidates) == new_target
+    else:
+        assert captured == target
 
 
 def test_editability_follows_the_selection_in_a_mixed_document():
@@ -409,8 +459,8 @@ def test_editability_follows_the_selection_in_a_mixed_document():
 
 @pytest.mark.parametrize("shortcut", ["ctrl-v", "ctrl-shift-v"])
 def test_terminal_pastes_one_line_without_delivering_to_another_pane(shortcut):
-    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True, terminal_paste=shortcut)
-    other = FocusedField(20, 40, (42, 12, 5, 2), terminal=True, terminal_paste=shortcut)
+    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
+    other = FocusedField(20, 40, (42, 12, 5, 2), terminal=True)
     pasted = []
 
     class Terminal:
@@ -426,12 +476,40 @@ def test_terminal_pastes_one_line_without_delivering_to_another_pane(shortcut):
             return "ready"
 
     backend = Terminal()
-    turn = DictationInput(backend)
+    turn = DictationInput(backend, method=shortcut)
     assert turn.deliver("Тест\r\nnext\x1b") == "ready"
     assert pasted == [(shortcut, "Тест  next ")]
     backend.active = other
     assert turn.deliver("Тест\r\nnext\x1b again") == "paused"
     assert len(pasted) == 1
+
+
+def test_windows_terminal_dictates_unicode_without_accessing_the_clipboard():
+    original = FocusedField(20, 40, (42, 12, 4, 2), terminal=True)
+    written = []
+
+    class Terminal:
+        active = original
+
+        def focused_field(self):
+            return self.active
+
+        def insert(self, text, target, cancelled):
+            if self.active != target or cancelled():
+                return "paused"
+            written.append(text)
+            return "ready"
+
+        def paste(self, *_args):
+            pytest.fail("Direct dictation should work even if the clipboard contains a screenshot")
+
+    backend = Terminal()
+    turn = DictationInput(backend)
+    assert turn.deliver("Проверка\nCLI\x1b") == "ready"
+    assert turn.deliver("Проверка\nCLI\x1b ещё") == "ready"
+    backend.active = FocusedField(20, 40, (42, 12, 5, 2), terminal=True)
+    assert turn.deliver("Проверка\nCLI\x1b ещё слово") == "paused"
+    assert written == ["Проверка CLI ", " ещё"]
 
 
 def test_notepad_rich_edit_inserts_directly_and_never_retries_an_uncertain_write(monkeypatch):

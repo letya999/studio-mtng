@@ -20,7 +20,7 @@ class FocusedField:
     focus: int
     element: tuple[int, ...]
     terminal: bool = False
-    terminal_paste: str = "ctrl-v"
+    terminal_method: str = "direct"
 
 
 class InputBackend(Protocol):
@@ -39,9 +39,10 @@ class DictationInput:
         previous_target: FocusedField | None = None,
         cancelled: Callable[[], bool] = lambda: False,
         method: str = "direct",
+        target: FocusedField | None = None,
     ):
         self.backend = backend
-        self.target = backend.focused_field() if backend and pin else None
+        self.target = backend.focused_field() if backend and pin else target
         self.separator = " " if self.target is not None and self.target == previous_target else ""
         self.written = ""
         self.blocked = False
@@ -82,7 +83,7 @@ class DictationInput:
             # Keep control characters and line breaks out of a shell's input buffer.
             chunk = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", chunk)
             if method == "direct":
-                method = self.target.terminal_paste
+                method = self.target.terminal_method
         status = (
             self.backend.insert(chunk, self.target, cancelled) if method == "direct"
             else self.backend.paste(chunk, self.target, cancelled, method)
@@ -309,21 +310,41 @@ class WindowsInput:
         info = GuiThreadInfo(size=ctypes.sizeof(GuiThreadInfo))
         if not window or not self.user32.GetGUIThreadInfo(0, ctypes.byref(info)):
             return None
-        if not info.focus or info.flags & 0x1E:
+        if info.flags & 0x1E:
             return None
-        return window, info.focus
+        return window, info.focus or 0
 
     def window_class(self, window: int) -> str:
         name = ctypes.create_unicode_buffer(64)
         self.user32.GetClassNameW(window, name, len(name))
         return name.value
 
+    def capture_field(
+        self, native: tuple[int, int], cancelled: Callable[[], bool],
+    ) -> FocusedField | None:
+        window, focus = native
+        terminal = self.window_class(window) in {
+            "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass",
+        }
+        deadline = monotonic() + 0.3
+        while not cancelled():
+            current = self.native_focus()
+            if current is None or current[0] != window or (not terminal and current != native):
+                return None
+            field = self.focused_field()
+            if field and field.window == window and (field.focus == focus or not field.focus):
+                return field if not cancelled() else None
+            if not terminal or monotonic() >= deadline:
+                return None
+            sleep(0.03)
+        return None
+
     def focused_field(self) -> FocusedField | None:
         native = self.native_focus()
         if native is None:
             return None
         window, focus = native
-        if self.window_class(focus).casefold() in {
+        if focus and self.window_class(focus).casefold() in {
             "edit", "richedit20w", "richedit50w", "richeditd2dpt",
         }:
             # This is a native edit window, so its HWND identifies the control.
@@ -346,27 +367,38 @@ class WindowsInput:
                 or control.IsPassword
             ):
                 return None
-            terminal_paste = self.terminal_paste(window, control, ui.ControlType)
-            if not terminal_paste and not self.editable_control(control, ui):
+            terminal_method = self.terminal_method(window, control, ui.ControlType)
+            # These console panes are virtual UIA controls. Their host HWND can briefly be unset.
+            virtual = terminal_method == "direct"
+            if virtual and not self.belongs_to_window(control, window):
                 return None
-            if terminal_paste and control.ControlType == ui.ControlType.EditControl:
+            if not focus and not virtual:
+                return None
+            if not terminal_method and not self.editable_control(control, ui):
+                return None
+            if terminal_method and control.ControlType == ui.ControlType.EditControl:
                 value = control.GetPattern(ui.PatternId.ValuePattern)
                 if value is not None and value.IsReadOnly:
                     return None
             element = tuple(control.GetRuntimeId())
-            if element and self.native_focus() == native:
+            current = self.native_focus()
+            if element and current and (current[0] == window if virtual else current == native):
                 return FocusedField(
-                    *native, element, bool(terminal_paste), terminal_paste or "ctrl-v",
+                    window, 0 if virtual else focus, element, bool(terminal_method),
+                    terminal_method or "direct",
                 )
         except (COMError, OSError):
             pass
         return None
 
-    def terminal_paste(self, window: int, control, types) -> str:
+    def terminal_method(self, window: int, control, types) -> str:
         if (control.ControlType == types.TextControl and control.ClassName == "TermControl"
                 and self.window_class(window) == "CASCADIA_HOSTING_WINDOW_CLASS"
                 and (self.window_app(window) or "").casefold() == "windowsterminal.exe"):
-            return "ctrl-shift-v"
+            return "direct"
+        if (control.ControlType == types.DocumentControl and control.AutomationId == "Text Area"
+                and self.window_class(window) == "ConsoleWindowClass"):
+            return "direct"
         # Chromium may expose the accessible name without the textarea's CSS class.
         if (control.ControlType == types.EditControl
                 and (control.ClassName == "xterm-helper-textarea"
@@ -375,6 +407,16 @@ class WindowsInput:
                 and (self.window_app(window) or "").casefold() in {"code.exe", "codex.exe"}):
             return "ctrl-v"
         return ""
+
+    @staticmethod
+    def belongs_to_window(control, window: int) -> bool:
+        for _ in range(12):
+            if control is None:
+                break
+            if control.NativeWindowHandle == window:
+                return True
+            control = control.GetParentControl()
+        return False
 
     @staticmethod
     def editable_control(control, ui) -> bool:
@@ -397,7 +439,8 @@ class WindowsInput:
     def insert(self, text: str, target: FocusedField, cancelled: Callable[[], bool]) -> str:
         if "\0" in text:
             return "blocked"
-        if self.native_focus() != (target.window, target.focus):
+        native = self.native_focus()
+        if not native or native[0] != target.window or (target.focus and native[1] != target.focus):
             return "paused"
         if any(
             self.user32.GetAsyncKeyState(key) & 0x8000 for key in (0x10, 0x11, 0x12, 0x5B, 0x5C)

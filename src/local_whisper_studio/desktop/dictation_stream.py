@@ -396,12 +396,10 @@ def serve(models_dir: Path) -> None:
             return StreamingDelivery(fallback, input_executor)
 
         def capture() -> DictationInput:
-            if cancelled.is_set() or backend.native_focus() != native:
-                return fallback
-            insertion = DictationInput(
-                backend, previous_target=previous_target, cancelled=stop_stream, method=method,
+            return DictationInput(
+                backend, pin=False, previous_target=previous_target, cancelled=stop_stream,
+                method=method, target=backend.capture_field(native, stop_stream),
             )
-            return insertion if backend.native_focus() == native else fallback
 
         future = input_executor.submit(capture)
         try:
