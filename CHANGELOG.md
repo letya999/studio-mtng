@@ -26,6 +26,7 @@ transcription engine, and Studio plugins into one versioned source tree.
   supports GigaAM, Parakeet, and optional speaker diarization.
 - The source distribution uses AGPLv3 with the Studio Meeting attribution
   notice. See [NOTICE.md](NOTICE.md).
+- The recording tag picker keeps search input entered immediately after opening.
 
 ### Install
 

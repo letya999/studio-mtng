@@ -31,10 +31,10 @@ def release_notes(tag: str) -> str:
     raise SystemExit(f"Add non-empty release notes for {tag} to CHANGELOG.md.")
 
 
-def smoke() -> None:
+def smoke(payload: Path) -> None:
     workers = [
         path
-        for path in (ROOT / "apps/desktop/release").rglob("studio-mtng-engine*")
+        for path in payload.rglob("studio-mtng-engine*")
         if path.name in {"studio-mtng-engine", "studio-mtng-engine.exe"}
         and path.parent.name == "studio-mtng-engine"
         and path.is_file()
@@ -62,9 +62,10 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("check", choices=("smoke", "notes", "version"))
     parser.add_argument("ref", nargs="?")
+    parser.add_argument("--payload", type=Path, default=ROOT / "apps/desktop/release")
     args = parser.parse_args()
     if args.check == "smoke":
-        smoke()
+        smoke(args.payload)
         return
     tag = f"v{version()}"
     notes = release_notes(tag)

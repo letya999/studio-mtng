@@ -31,6 +31,8 @@ a commit on `main`. It runs the desktop checks, packages installer payloads
 on native runners, runs each packaged CPU worker's health check, and builds
 and tests the project plugins. The health check uses an empty temporary data
 directory and loads no speech models.
+If your local release directory contains old packages, target the unpacked
+payload with `uv run python scripts/check-release.py smoke --payload PATH`.
 
 Publishing uploads Windows NSIS, macOS DMG for arm64 and x64, Linux AppImage,
 and `.stplug` packages. The release also includes:
@@ -40,9 +42,9 @@ and `.stplug` packages. The release also includes:
 - A source archive of the exact commit used for the packages.
 
 A failed build leaves the tag for investigation. Retry failed jobs for
-transient failures. Fix source failures in a new commit and release with a
-new version. The publish job can resume an incomplete draft and refuses to
-overwrite a published release.
+transient failures. Fix source failures in a new commit. If the affected tag
+is already public, use a new version. The publish job can resume an
+incomplete draft and refuses to overwrite a published release.
 
 ## Distribution and issue triage
 

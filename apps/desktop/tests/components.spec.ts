@@ -444,10 +444,18 @@ component('TagChip', async (page) => {
 
 component('TagPicker', async (page) => {
   const trigger = button(page, words.filterByTags)
-  await trigger.click()
+  await trigger.evaluate((element) => {
+    const button = element as HTMLButtonElement
+    button.focus()
+    button.click()
+    const input = button.popoverTargetElement?.querySelector('input')
+    if (!input) throw new Error('Tag picker search field is missing')
+    input.value = 'rele'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
   const search = page.getByRole('searchbox', { name: words.findTag })
   await expect(search).toBeFocused()
-  await search.fill('rele')
+  await expect(search).toHaveValue('rele')
   await expect(page.getByRole('checkbox', { name: 'Offline' })).toHaveCount(0)
   await search.press('ArrowDown')
   await expect(page.getByRole('checkbox', { name: 'Release' })).toBeFocused()
@@ -604,6 +612,8 @@ component('PcmProbe', async (page) => {
 component('DictationWidget', async (page) => {
   const widget = page.getByRole('main')
   const text = page.getByRole('log', { name: words.dictation })
+  await page.addStyleTag({ content: 'main[data-size="button"] { width: 86px; height: 76px; }' })
+  await page.mouse.move(200, 100)
   await expect(widget).toHaveAttribute('data-size', 'button')
   await expect(button(page, words.close)).toBeHidden()
   await button(page, words.stopRecording).hover()

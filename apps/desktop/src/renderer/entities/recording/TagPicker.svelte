@@ -34,7 +34,7 @@
   const nameExists = $derived(!!editing && names.some((tag) =>
     tagKey(tag) === tagKey(nextName) && tagKey(tag) !== tagKey(editing ?? '')))
 
-  onMount(() => { if (dismiss) void onToggle(true) })
+  onMount(() => { if (dismiss) void prepare() })
 
   function set(next: string[]) {
     if (save) draft = next
@@ -46,8 +46,7 @@
     else if (!save || selection.length < 20) set([...selection, tag])
   }
 
-  async function onToggle(open: boolean) {
-    if (!open) return
+  async function prepare() {
     draft = [...value]
     query = ''
     editing = undefined
@@ -138,7 +137,9 @@
 
 <div bind:this={popover} {id} class:picker={!dismiss} class:embedded={!!dismiss}
   role={dismiss ? 'group' : 'dialog'} aria-label={dismiss ? undefined : label} tabindex="-1"
-  popover={dismiss ? undefined : 'auto'} ontoggle={(event) => void onToggle(event.newState === 'open')} onkeydown={navigate}>
+  popover={dismiss ? undefined : 'auto'} onbeforetoggle={(event) => {
+    if (event.newState === 'open') void prepare()
+  }} onkeydown={navigate}>
   {#if !dismiss || editing}<header>
     {#if editing}<Button tone="icon" label={words.selectTags} disabled={busy} onclick={() => void returnToList()}><ArrowLeft /></Button>{/if}
     <strong>{editing ? words.editTag + ' · ' + editing : label}</strong>

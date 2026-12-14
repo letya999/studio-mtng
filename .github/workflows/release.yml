@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
       - id: version
@@ -27,6 +28,7 @@ jobs:
         env:
           RELEASE_REF: ${{ github.ref }}
         run: |
+          [[ "$(git rev-parse HEAD)" == "$(git rev-parse "$GITHUB_SHA^{commit}")" ]]
           if [[ "$RELEASE_REF" == refs/tags/* ]]; then
             git merge-base --is-ancestor HEAD origin/main
             [[ "$(git cat-file -t "$RELEASE_REF")" == tag ]]

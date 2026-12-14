@@ -737,6 +737,7 @@ test('closing the dictation widget cancels in-flight audio before hiding', async
 })
 
 test('stop returns to idle while a decoder packet is still blocked', async ({ page }) => {
+  await page.clock.install()
   await page.goto('/tests/harness.html')
   await page.evaluate(() => window.testHarness.render('DictationWidget'))
   await page.getByRole('button', { name: words.stopRecording, exact: true }).hover()
@@ -747,7 +748,8 @@ test('stop returns to idle while a decoder packet is still blocked', async ({ pa
     ({ name, fields }) => name === 'dictation.audio' && fields?.held === true,
   ))).toBe(true)
   await page.getByRole('button', { name: words.stopRecording, exact: true }).click()
-  await expect(page.getByRole('button', { name: words.dictation, exact: true })).toBeEnabled({ timeout: 3000 })
+  await page.clock.fastForward(6000)
+  await expect(page.getByRole('button', { name: words.dictation, exact: true })).toBeEnabled()
   await expect(page.getByRole('log', { name: words.dictation })).toHaveText('Live partial text')
   expect(await page.evaluate(() => window.testHarness.calls.some(
     ({ name, fields }) => name === 'dictation.problem' && fields?.value === 'finishTimeout',
