@@ -60,18 +60,39 @@ jobs:
         with:
           node-version: '24'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - name: Install FFmpeg for the worker smoke test
-        if: runner.os != 'Windows'
+      - name: Install FFmpeg for the Linux worker smoke test
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           if ! command -v ffmpeg >/dev/null; then
-            if [[ "$RUNNER_OS" == Linux ]]; then
-              sudo apt-get update
-              sudo apt-get install -y ffmpeg
-            else
-              brew install ffmpeg
-            fi
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
           fi
+      - name: Install verified FFmpeg for the macOS worker smoke test
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if command -v ffmpeg >/dev/null; then exit 0; fi
+          # Test-only executable from the imageio-ffmpeg 0.8.2 wheel.
+          case "$RUNNER_ARCH" in
+            ARM64)
+              wheel_path=dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl
+              digest=113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3
+              ;;
+            X64)
+              wheel_path=9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl
+              digest=f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5
+              ;;
+            *) exit 1 ;;
+          esac
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location \
+            "https://files.pythonhosted.org/packages/$wheel_path" --output ffmpeg.whl
+          printf '%s  %s\n' "$digest" ffmpeg.whl | shasum -a 256 -c
+          unzip -p ffmpeg.whl 'imageio_ffmpeg/binaries/ffmpeg-*' > ffmpeg
+          chmod +x ffmpeg
+          "$RUNNER_TEMP/ffmpeg" -version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Install FFmpeg for the Windows worker smoke test
         if: runner.os == 'Windows'
         shell: pwsh
@@ -185,6 +206,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          tag_object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
+          tagged_commit="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq .object.sha)"
+          [[ "$tagged_commit" == "$(git rev-parse HEAD)" ]]
           if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"; then
             [[ "$draft" == true ]] || { echo 'Release already published'; exit 1; }
           else
