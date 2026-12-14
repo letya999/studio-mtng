@@ -10,7 +10,7 @@
 
 ## Quick start
 
-1. Get the installer for your platform from [GitHub Releases](https://github.com/letya999/studio-mtng/releases). The release notes list platform prerequisites and checksums.
+1. Get the Windows x64, macOS Apple Silicon, or Linux x64 installer from [GitHub Releases](https://github.com/letya999/studio-mtng/releases). The release notes list prerequisites and checksums.
 2. Open Studio Meeting, select **Add file**, and choose a short WAV, MP3, or MP4 with audible speech.
 3. Pick **GigaAM** for Russian or **Parakeet** for English and other supported languages. Select **Transcribe**. The first run downloads the selected model.
 4. Open the result in **Library**. Click a timestamp to play that part of the recording, or save the transcript as Markdown.

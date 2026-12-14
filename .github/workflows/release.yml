@@ -49,7 +49,6 @@ jobs:
         include:
           - {runner: windows-2025, platform: win-x64, extension: exe}
           - {runner: macos-15, platform: mac-arm64, extension: dmg}
-          - {runner: macos-15-intel, platform: mac-x64, extension: dmg}
           - {runner: ubuntu-24.04, platform: linux-x86_64, extension: AppImage}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -74,17 +73,8 @@ jobs:
         run: |
           if command -v ffmpeg >/dev/null; then exit 0; fi
           # Test-only executable from the imageio-ffmpeg 0.8.2 wheel.
-          case "$RUNNER_ARCH" in
-            ARM64)
-              wheel_path=dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl
-              digest=113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3
-              ;;
-            X64)
-              wheel_path=9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl
-              digest=f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5
-              ;;
-            *) exit 1 ;;
-          esac
+          wheel_path=dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0/imageio_ffmpeg-0.8.2-py3-none-macosx_12_0_arm64.whl
+          digest=113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3
           cd "$RUNNER_TEMP"
           curl --fail --silent --show-error --location \
             "https://files.pythonhosted.org/packages/$wheel_path" --output ffmpeg.whl
@@ -126,7 +116,7 @@ jobs:
         id: asset
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: installer-${{ matrix.platform }}
+          name: release-installer-${{ matrix.platform }}
           path: ${{ steps.asset.outputs.installer }}
           if-no-files-found: error
           compression-level: 0
@@ -167,7 +157,7 @@ jobs:
       - run: uv run --no-sync pytest tests/test_calendar_plugins.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: plugins
+          name: release-plugins
           path: apps/desktop/release/plugins/*.stplug
           if-no-files-found: error
 
@@ -185,6 +175,7 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: release
+          pattern: release-*
           merge-multiple: true
       - name: Prepare checksums and provenance
         env:

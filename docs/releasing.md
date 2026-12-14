@@ -34,7 +34,7 @@ directory and loads no speech models.
 If your local release directory contains old packages, target the unpacked
 payload with `uv run python scripts/check-release.py smoke --payload PATH`.
 
-Publishing uploads Windows NSIS, macOS DMG for arm64 and x64, Linux AppImage,
+Publishing uploads Windows NSIS, macOS arm64 DMG, Linux AppImage,
 and `.stplug` packages. The release also includes:
 
 - `BUILD-INFO.txt` with the tag, source commit, and GitHub Actions run.

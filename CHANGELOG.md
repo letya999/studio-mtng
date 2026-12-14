@@ -9,8 +9,7 @@ transcription engine, and Studio plugins into one versioned source tree.
 
 ### Added
 
-- CPU-only desktop package targets for Windows x64, macOS Apple Silicon and
-  Intel, and Linux x64.
+- CPU-only desktop packages for Windows x64, macOS Apple Silicon, and Linux x64.
 - A plugin catalog for calendars and AI harnesses, with English and Russian
   instructions for each package.
 - Release checksums, a source archive, and build metadata identifying the
@@ -33,7 +32,7 @@ transcription engine, and Studio plugins into one versioned source tree.
 | Platform | Installer | FFmpeg prerequisite |
 | --- | --- | --- |
 | Windows x64 | `.exe` | Install FFmpeg and restart Studio with FFmpeg on PATH. |
-| macOS Apple Silicon or Intel | Matching `.dmg` | Install FFmpeg separately, for example with `brew install ffmpeg`. |
+| macOS Apple Silicon | `.dmg` | Install FFmpeg separately, for example with `brew install ffmpeg`. |
 | Linux x64 | `.AppImage` | Install FFmpeg from your distribution. AppImage launch may also require FUSE. |
 
 The initial packages are unsigned and macOS builds are not notarized.
