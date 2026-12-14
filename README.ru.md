@@ -3,7 +3,7 @@
   <h1>Studio Meeting</h1>
   <p><strong>Запишите встречу. Вернитесь к нужному моменту.</strong></p>
   <p>Расшифровка на процессоре, календари и библиотека записей в одном приложении.</p>
-  <p><a href="https://github.com/letya999/studio-mtng/releases">Скачать</a> · <a href="#быстрый-старт">Быстрый старт</a> · <a href="plugins/README.ru.md">Плагины</a> · <a href="README.md">English</a></p>
+  <p><a href="https://github.com/letya999/studio-mtng/releases">Скачать</a> · <a href="#быстрый-старт">Быстрый старт</a> · <a href="#календарь-в-работе">Демо</a> · <a href="plugins/README.ru.md">Плагины</a> · <a href="README.md">English</a></p>
   <a href="https://github.com/letya999/studio-mtng/actions/workflows/desktop.yml"><img alt="Проверки сборки" src="https://github.com/letya999/studio-mtng/actions/workflows/desktop.yml/badge.svg?branch=dev"></a>
   <a href="LICENSE.md"><img alt="Лицензия AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-295fba"></a>
 </div>
@@ -16,6 +16,28 @@
 4. Откройте результат в **Библиотеке**. Нажмите на отметку времени, чтобы услышать нужный фрагмент, или сохраните расшифровку в Markdown.
 
 Запись из трея, OBS и подключение календарей описаны в [руководстве для Windows](docs/first-check.md) на английском.
+
+## Календарь в работе
+
+Встречи и участники на скриншотах и в ролике вымышлены.
+
+![Неделя в Studio Meeting с событиями из четырёх календарей разных цветов](docs/assets/calendar-week.png)
+
+<details>
+<summary>Посмотреть карточку встречи в тёмной теме</summary>
+
+![Тёмная тема календаря и боковая панель с описанием и участниками встречи Design review](docs/assets/calendar-meeting.png)
+
+</details>
+
+<details>
+<summary>Посмотреть демо календаря</summary>
+
+![В демо открывается встреча Design review, затем её карточка переносится в боковую панель](docs/assets/calendar-demo.gif)
+
+</details>
+
+[Открыть видео в MP4](docs/assets/calendar-demo.mp4)
 
 ## От встречи до расшифровки
 

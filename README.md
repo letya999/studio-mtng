@@ -3,7 +3,7 @@
   <h1>Studio Meeting</h1>
   <p><strong>Record a meeting. Find the moment that mattered.</strong></p>
   <p>Local CPU transcription, meeting calendars, and a searchable recording library for your desktop.</p>
-  <p><a href="https://github.com/letya999/studio-mtng/releases">Download</a> · <a href="#quick-start">Quick start</a> · <a href="plugins/README.md">Plugins</a> · <a href="README.ru.md">Russian</a></p>
+  <p><a href="https://github.com/letya999/studio-mtng/releases">Download</a> · <a href="#quick-start">Quick start</a> · <a href="#calendar-in-action">Demo</a> · <a href="plugins/README.md">Plugins</a> · <a href="README.ru.md">Russian</a></p>
   <a href="https://github.com/letya999/studio-mtng/actions/workflows/desktop.yml"><img alt="Desktop CI" src="https://github.com/letya999/studio-mtng/actions/workflows/desktop.yml/badge.svg?branch=dev"></a>
   <a href="LICENSE.md"><img alt="License AGPL-3.0-only" src="https://img.shields.io/badge/license-AGPL--3.0--only-295fba"></a>
 </div>
@@ -16,6 +16,28 @@
 4. Open the result in **Library**. Click a timestamp to play that part of the recording, or save the transcript as Markdown.
 
 Start with [the Windows first-run guide](docs/first-check.md) to try recording from the tray, optional OBS capture, and calendar integration.
+
+## Calendar in action
+
+The screenshots and demo use fictional meetings and attendees.
+
+![Studio Meeting shows a sample week across four color-coded calendars](docs/assets/calendar-week.png)
+
+<details>
+<summary>See meeting details in dark mode</summary>
+
+![Dark calendar view with the Design review description and attendees in a side panel](docs/assets/calendar-meeting.png)
+
+</details>
+
+<details>
+<summary>Play the calendar demo</summary>
+
+![The demo opens Design review from the weekly calendar and moves its details into the side panel](docs/assets/calendar-demo.gif)
+
+</details>
+
+[Open the MP4 video](docs/assets/calendar-demo.mp4)
 
 ## From meeting to transcript
 
