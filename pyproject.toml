@@ -1,10 +1,11 @@
 [project]
 name = "local-whisper-studio"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local Russian-first transcription engine with GigaAM v3 ONNX, timestamps, exports, and optional diarization."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "AGPL-3.0-only"
+license-files = ["LICENSE.md", "NOTICE.md"]
 authors = [{ name = "Artem Letyushev" }]
 dependencies = [
   "onnx-asr[cpu,hub]>=0.12",

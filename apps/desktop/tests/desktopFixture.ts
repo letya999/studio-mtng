@@ -135,6 +135,7 @@ export function finishSummary(status: 'ready' | 'failed') {
 const revisions: PromptVersion[] = [{
   name: 'Release notes', body: '## First revision', version: 1, created_at: meeting.start,
 }]
+let mergedTranscript: Transcript | undefined
 export const api: Desktop = {
   async call<T = void>(name: string, fields?: Record<string, unknown>): Promise<T> {
     calls.push({ name, fields })
@@ -142,6 +143,26 @@ export const api: Desktop = {
     let result: unknown
     switch (name) {
       case 'snapshot': result = snapshot; break
+      case 'cancelTask': {
+        const task = snapshot.tasks?.find((item) => item.id === fields?.id)
+        if (task) Object.assign(task, { state: 'cancelled', action: 'retry' })
+        const item = snapshot.jobs.find((job) => job.id === task?.job_id)
+        if (item && task?.kind === 'transcription') item.state = 'cancelled'
+        break
+      }
+      case 'removeRecording':
+        snapshot.jobs = snapshot.jobs.filter((item) => item.id !== fields?.id)
+        result = { recycleFailed: false }
+        break
+      case 'mergeRecordings': {
+        const parts = (fields?.ids as string[]).map((id) => snapshot.jobs.find((item) => item.id === id)!)
+        const merged = { ...job, id: 'f'.repeat(32), title: String(fields?.title) }
+        snapshot.jobs = [...snapshot.jobs, merged]
+        mergedTranscript = { ...transcript, job: merged, merged_parts: parts.map((part, index) =>
+          ({ id: part.id, title: part.title, start: index * 30 })) }
+        result = merged.id
+        break
+      }
       case 'folders':
         result = fields?.account === 'backup-drive-account'
           ? [{ id: 'backup', name: 'Backup', parent: null, writable: true }]
@@ -341,6 +362,10 @@ export const api: Desktop = {
         }
         break
       case 'transcript':
+        if (mergedTranscript && fields?.id === mergedTranscript.job.id) {
+          result = mergedTranscript
+          break
+        }
         result = { ...transcript, job: { ...transcript.job }, segments: transcript.segments.map((line, index) => {
           const speakerId = line.speaker_id ?? line.speaker
           const assigned = line.assigned_speaker_id
@@ -533,7 +558,8 @@ export const api: Desktop = {
     const item = snapshot.jobs.find((entry) => entry.id === jobId)
     if (kind === 'summary') delete snapshot.summaries?.[jobId]
     else if (item?.state === 'ready' && item.diarization_state === 'failed') item.diarization_state = 'off'
-    else snapshot.jobs = snapshot.jobs.filter((entry) => entry.id !== jobId)
+    else if (item) Object.assign(item, { state: 'inbox', error: null })
+    snapshot.tasks = snapshot.tasks?.filter((task) => task.id !== id)
   },
   reveal: async (id, kind) => { calls.push({ name: 'reveal', fields: { id, kind } }) },
   mcp: async () => '',

@@ -1,0 +1,41 @@
+# Changelog
+
+This project uses [Semantic Versioning](https://semver.org/) for public releases.
+
+## v0.4.0 - 2026-12-14
+
+Studio Meeting's first planned public release brings the desktop app, local
+transcription engine, and Studio plugins into one versioned source tree.
+
+### Added
+
+- CPU-only desktop package targets for Windows x64, macOS Apple Silicon and
+  Intel, and Linux x64.
+- A plugin catalog for calendars and AI harnesses, with English and Russian
+  instructions for each package.
+- Release checksums, a source archive, and build metadata identifying the
+  source commit and GitHub Actions run.
+
+### Changed
+
+- The Meeting Panel, recording queue, and transcript library support the current
+  recording and review workflow. Saved transcript links and tag edits are
+  accessible from recording actions.
+- Studio uses network integrations for optional calendar operations, Drive
+  exports, and configured AI summaries. The ASR engine remains local and
+  supports GigaAM, Parakeet, and optional speaker diarization.
+- The source distribution uses AGPLv3 with the Studio Meeting attribution
+  notice. See [NOTICE.md](NOTICE.md).
+
+### Install
+
+| Platform | Installer | FFmpeg prerequisite |
+| --- | --- | --- |
+| Windows x64 | `.exe` | Install FFmpeg and restart Studio with FFmpeg on PATH. |
+| macOS Apple Silicon or Intel | Matching `.dmg` | Install FFmpeg separately, for example with `brew install ffmpeg`. |
+| Linux x64 | `.AppImage` | Install FFmpeg from your distribution. AppImage launch may also require FUSE. |
+
+The initial packages are unsigned and macOS builds are not notarized.
+Models download when you use them. Windows dictation and platform-specific
+capture modes depend on the platform and permissions. See the repository's
+[verification guide](docs/verification.md) for coverage.

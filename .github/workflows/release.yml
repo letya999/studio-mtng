@@ -1,0 +1,193 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    name: Verify release source
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        shell: bash
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          if [[ "$RELEASE_REF" == refs/tags/* ]]; then
+            git merge-base --is-ancestor HEAD origin/main
+            [[ "$(git cat-file -t "$RELEASE_REF")" == tag ]]
+          fi
+          python scripts/check-release.py version "$RELEASE_REF" >> "$GITHUB_OUTPUT"
+
+  checks:
+    uses: ./.github/workflows/desktop.yml
+
+  desktop:
+    name: Package ${{ matrix.platform }}
+    needs: source
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, platform: win-x64, extension: exe}
+          - {runner: macos-15, platform: mac-arm64, extension: dmg}
+          - {runner: macos-15-intel, platform: mac-x64, extension: dmg}
+          - {runner: ubuntu-24.04, platform: linux-x86_64, extension: AppImage}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - name: Install FFmpeg for the worker smoke test
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              sudo apt-get update
+              sudo apt-get install -y ffmpeg
+            else
+              brew install ffmpeg
+            fi
+          fi
+      - name: Install FFmpeg for the Windows worker smoke test
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "$env:ChocolateyInstall/bin" >> $env:GITHUB_PATH
+          }
+      - run: uv sync --locked --no-dev --extra desktop --extra diarization --extra bundle
+      - run: bun install --frozen-lockfile
+        working-directory: apps/desktop
+      - run: uv run --no-sync python scripts/bundle-desktop.py --system-ffmpeg
+      - run: bun run build
+        working-directory: apps/desktop
+      - run: bun run package
+        working-directory: apps/desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Smoke-test the packaged worker and locate the installer
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          uv run --no-sync python scripts/check-release.py smoke
+          installer="apps/desktop/release/studio-mtng-${RELEASE_TAG#v}-$PLATFORM.$EXTENSION"
+          test -s "$installer"
+          printf 'installer=%s\n' "$installer" >> "$GITHUB_OUTPUT"
+        id: asset
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: installer-${{ matrix.platform }}
+          path: ${{ steps.asset.outputs.installer }}
+          if-no-files-found: error
+          compression-level: 0
+
+  plugins:
+    name: Package and check plugins
+    needs: source
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - run: uv sync --locked --extra dev
+      - run: bun install --cwd plugins/calendar --frozen-lockfile
+      - name: Install the verified Extism compiler
+        shell: bash
+        run: |
+          asset=extism-js-x86_64-linux-v1.7.0.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/extism/js-pdk/releases/download/v1.7.0/$asset" \
+            --output "$RUNNER_TEMP/$asset"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' 63b72da2f5e88655522dc21477de549f238a2f40546a69ce4e0fce7e78654035 "$asset" | sha256sum -c
+          gzip -dc "$asset" > extism-js
+          chmod +x extism-js
+          binaryen=binaryen-version_134.a-x86_64-linux.tar.gz
+          curl --fail --silent --show-error --location \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_134.a/$binaryen" \
+            --output "$binaryen"
+          printf '%s  %s\n' 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd "$binaryen" | sha256sum -c
+          mkdir binaryen
+          tar -xzf "$binaryen" -C binaryen --strip-components=1
+          echo "$RUNNER_TEMP/binaryen/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: uv run --no-sync python scripts/build-plugins.py
+      - run: uv run --no-sync pytest tests/test_calendar_plugins.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: plugins
+          path: apps/desktop/release/plugins/*.stplug
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [source, checks, desktop, plugins]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: release
+          merge-multiple: true
+      - name: Prepare checksums and provenance
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+          RUN_NUMBER: ${{ github.run_id }}
+        shell: bash
+        run: |
+          python scripts/check-release.py notes > release-notes.md
+          commit="$(git rev-parse HEAD)"
+          printf 'Version: %s\nCommit: %s\nWorkflow: %s/%s/actions/runs/%s\n' \
+            "$TAG" "$commit" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$RUN_NUMBER" \
+            > release/BUILD-INFO.txt
+          git archive --format=tar.gz --prefix="studio-mtng-${TAG#v}/" \
+            -o "release/studio-mtng-${TAG#v}-source.tar.gz" "$commit"
+          (cd release && sha256sum -- * > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - name: Publish complete release
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"; then
+            [[ "$draft" == true ]] || { echo 'Release already published'; exit 1; }
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "Studio Meeting $TAG" --notes-file release-notes.md --draft
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

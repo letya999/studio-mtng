@@ -1,8 +1,9 @@
 {
   "name": "studio-mtng",
-  "version": "0.1.4",
+  "version": "0.4.0",
   "private": true,
-  "description": "Meeting calendar, recordings, and transcripts",
+  "description": "Meeting calendar, recordings, and local CPU transcription",
+  "license": "AGPL-3.0-only",
   "author": "studio-mtng",
   "main": "./dist/main/index.js",
   "scripts": {
@@ -36,10 +37,15 @@
     "typescript": "^5.9.3",
     "vite": "8.4.0"
   },
+  "overrides": {
+    "cross-spawn": "7.1.1",
+    "tar": "8.1.8"
+  },
   "build": {
     "appId": "app.studiomtng.desktop",
     "productName": "studio-mtng",
     "directories": {"output": "release"},
+    "artifactName": "studio-mtng-${version}-${os}-${arch}.${ext}",
     "files": [
       "dist/main/**/*",
       "dist/preload/**/*",
@@ -49,6 +55,8 @@
       "resources/icon-recording.png"
     ],
     "extraResources": [
+      {"from": "../../LICENSE.md", "to": "LICENSE.md"},
+      {"from": "../../NOTICE.md", "to": "NOTICE.md"},
       {"from": "resources/runtime", "to": "runtime"},
       {"from": "resources/meet-extension", "to": "meet-extension"},
       {"from": "resources/harness-packages", "to": "harness-packages", "filter": ["*.stplug"]}

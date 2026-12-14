@@ -4,7 +4,7 @@ Use a short clip with recognizable speech and a disposable export folder. You ca
 
 ## 1. Check local transcription
 
-1. Run the Windows x64 installer and open **studio-mtng**. If you already have a checked-out model cache, you can set LWS_MODELS_DIR before launching or let the app download the files it needs.
+1. Install FFmpeg on PATH when using an official release. Run the Windows x64 installer and open **studio-mtng**. If you already have a model cache, set `LWS_MODELS_DIR` before launching or let the app download the files it needs.
 2. Select **Add file** and choose a 20–40 second MP3, WAV, or MP4. Use **Preview audio** and play the sample to check that your microphone was recorded. Enter a title such as **Studio first check**. Use GigaAM for Russian speech or select Parakeet for English. Turn off **Separate speakers** for this first test and select **Transcribe**.
 3. Wait for the job to appear in **Library**. Click a timestamp and listen to playback. A silent recording or a recording with no recognized speech appears in **Inbox** with an error and a retry action.
 4. Select **Save Markdown to a folder** and choose your test folder. The saved file should include the date and title. Restart studio-mtng and find the same entry using **Search title**.

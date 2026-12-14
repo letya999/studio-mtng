@@ -796,7 +796,8 @@ test('follow a Devin summary in Tasks from running through failure, retry and co
   await page.getByRole('button', { name: words.summarySend }).click()
   await expect(detail.getByText(words.summaryRunning)).toBeVisible()
   await page.evaluate(() => window.testHarness.finishSummary('ready'))
-  await expect(page.locator('.record-entry')).toHaveCount(0)
+  await expect(page.locator('.record-entry').filter({ hasText: job.title })).toHaveCount(0)
+  await expect(page.locator('.record-entry').filter({ hasText: pendingJob.title })).toBeVisible()
   await expect(page.getByRole('button', { name: words.inbox, exact: true })).toBeVisible()
   await page.getByRole('button', { name: words.library, exact: true }).click()
   await page.getByRole('button', { name: /Launch recording/ }).click()
@@ -1177,7 +1178,7 @@ test('finish voice recognition in place and copy the resolved speaker', async ({
   await expect.poll(clipboard).toBe('[00:00 – 00:30] Alex Alexander: Ship on Tuesday.')
 })
 
-test('delete a failed transcription task after confirmation', async ({ page }) => {
+test('dismiss a failed transcription task and delete its recording separately', async ({ page }) => {
   await page.evaluate(() => {
     window.testHarness.snapshot.jobs = window.testHarness.snapshot.jobs.map((item) => item.state === 'inbox'
       ? { ...item, state: 'failed', error: 'Transcription failed' }
@@ -1192,10 +1193,20 @@ test('delete a failed transcription task after confirmation', async ({ page }) =
   await page.getByRole('dialog').getByRole('button', { name: words.deleteTask }).click()
   await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find((call) => call.name === 'deleteTask')?.fields?.id)).toBe('b'.repeat(32) + ':transcription')
   await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('heading', { name: words.untranscribedRecordings })).toBeVisible()
+  await expect(row).not.toContainText('Transcription failed')
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.deleteRecording }).click()
+  const confirmation = page.getByRole('dialog')
+  await expect(confirmation.getByRole('checkbox', { name: words.deleteOriginalRecording })).not.toBeChecked()
+  await confirmation.getByRole('button', { name: words.deleteRecording }).click()
+  await expect.poll(async () => page.evaluate(() =>
+    window.testHarness.calls.find((call) => call.name === 'removeRecording')?.fields,
+  )).toEqual({ id: 'b'.repeat(32), include_source: false })
   await expect(row).toBeHidden()
 })
 
-test('show only queued, running and failed tasks', async ({ page }) => {
+test('cancel a running task and keep it available to dismiss', async ({ page }) => {
   await page.evaluate(({ job, pendingJob }) => {
     window.testHarness.snapshot.tasks = [
       { id: job.id + ':transcription', job_id: job.id, kind: 'transcription', title: 'Completed recording', started: job.started, event_key: null, state: 'ready', stage: null, progress: 1, error: null, result: job.result, result_available: true, action: '' },
@@ -1207,6 +1218,33 @@ test('show only queued, running and failed tasks', async ({ page }) => {
   await expect(page.getByText('Pending recording')).toBeVisible()
   await expect(page.getByText('Agent failed')).toBeVisible()
   await expect(page.getByText('Completed recording')).toHaveCount(0)
+  const row = page.locator('.record-entry').filter({ hasText: pendingJob.title })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.cancelTask }).click()
+  await expect(row).toContainText(words.cancelled)
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await expect(page.getByRole('menuitem', { name: words.deleteTask })).toBeVisible()
+})
+
+test('merge two recordings in the chosen order and open the combined recording', async ({ page }) => {
+  await page.evaluate((id) => {
+    const part = window.testHarness.snapshot.jobs.find((item) => item.id === id)!
+    Object.assign(part, { state: 'ready', title: 'Recording part two', result: '/test/part-two.md' })
+  }, pendingJob.id)
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  const row = page.locator('.record-entry').filter({ hasText: job.title })
+  await row.getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.mergeRecordings }).click()
+  const preview = page.getByRole('dialog')
+  await preview.getByLabel(words.mergeSecondPart).selectOption(pendingJob.id)
+  await preview.getByRole('button', { name: words.swapMergeOrder }).click()
+  await preview.getByLabel(words.title, { exact: true }).fill('Combined launch')
+  await preview.getByRole('button', { name: words.mergeRecordings }).click()
+  await expect(page.getByRole('heading', { name: 'Combined launch' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Recording part two · 00:00/ })).toBeVisible()
+  await expect.poll(async () => page.evaluate(() => window.testHarness.calls.find(
+    (call) => call.name === 'mergeRecordings',
+  )?.fields?.ids)).toEqual([pendingJob.id, job.id])
 })
 
 test('open the linked recording from a calendar meeting', async ({ page }) => {

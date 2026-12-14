@@ -104,8 +104,16 @@
   let review = $state<number>()
   let query = $state('')
   let selectedTags = $state<string[]>([])
-  type DeleteTarget = { job: Job; task?: Task }
+  type DeleteTarget = { job: Job; task?: Task; recording: boolean }
   let deleteTarget = $state<DeleteTarget>()
+  let deleteSource = $state(false)
+  let mergeTarget = $state<Job>()
+  let mergeOtherId = $state('')
+  let mergeTitle = $state('')
+  let mergeReversed = $state(false)
+  let merging = $state(false)
+  let mergeProblem = $state('')
+  const mergeOther = $derived(snapshot.jobs.find((job) => job.id === mergeOtherId))
   let renameTarget = $state<Job>()
   let renameTitle = $state('')
   let summaryTarget = $state<Job>()
@@ -200,8 +208,8 @@
     return !filterCalendar || calendar === filterCalendar
   }))
   const fallbackTasks = $derived(snapshot.jobs.filter((job) =>
-    ['queued', 'running', 'failed'].includes(job.state)
-    || ['queued', 'running', 'failed'].includes(job.diarization_state ?? '')
+    ['queued', 'running', 'failed', 'cancelled'].includes(job.state)
+    || ['queued', 'running', 'failed', 'cancelled'].includes(job.diarization_state ?? '')
   ).map((job) => ({
     id: job.id + ':transcription', job_id: job.id, kind: 'transcription' as const, title: job.title,
     started: job.started, event_key: job.event_key, state: job.state, stage: job.stage,
@@ -214,10 +222,12 @@
   const taskEntries = $derived((snapshot.tasks ?? fallbackTasks).flatMap((task) => {
     const job = snapshot.jobs.find((item) => item.id === task.job_id)
     if (!job) return []
-    const open = ['queued', 'running', 'failed', 'pending'].includes(task.state)
-      || ['queued', 'running', 'failed'].includes(task.diarization_state ?? '')
+    const open = ['queued', 'running', 'failed', 'pending', 'cancelling', 'cancelled'].includes(task.state)
+      || ['queued', 'running', 'failed', 'cancelled'].includes(task.diarization_state ?? '')
     return open ? [{ task, job }] : []
   }))
+  const taskJobIds = $derived(new Set(taskEntries.map(({ job }) => job.id)))
+  const pendingRecordings = $derived(snapshot.jobs.filter((job) => job.state === 'inbox' && !taskJobIds.has(job.id)))
   const selected = $derived(snapshot.jobs.find((item) => item.id === selectedJob))
   const selectedTask = $derived.by(() => {
     if (!selected) return undefined
@@ -648,33 +658,73 @@
     })
   }
 
-  function askDelete(job: Job, task?: Task) {
+  function canDiscard(job: Job) {
+    return !snapshot.tasks?.some((task) => task.job_id === job.id
+      && ['queued', 'running', 'cancelling'].includes(task.state))
+      && !['queued', 'running'].includes(job.state)
+  }
+
+  function askDelete(job: Job, task?: Task, recording = false) {
     deleteProblem = ''
-    deleteTarget = { job, task }
+    deleteSource = false
+    deleteTarget = { job, task, recording }
   }
 
   function deleteDetail(target: DeleteTarget) {
+    if (target.recording) return words.deleteRecordingDetail
     if (!target.task) return words.deleteTranscriptDetail
     if (target.task.kind === 'summary') return words.deleteSummaryTaskDetail
-    if (target.task.diarization_state === 'failed') return words.deleteDiarizationTaskDetail
+    if (['failed', 'cancelled'].includes(target.task.diarization_state ?? '')) return words.deleteDiarizationTaskDetail
     return words.deleteTranscriptionTaskDetail
   }
 
-  async function deleteTranscript() {
+  async function removeSelected() {
     if (!api || !deleteTarget || deleting) return
     const target = deleteTarget
     const id = target.job.id
     deleting = true
     deleteProblem = ''
     try {
-      if (target.task) await api.deleteTask(target.task.id)
+      let message = target.task ? words.taskDeleted : words.transcriptDeleted
+      let recycleFailed = false
+      if (target.recording) {
+        const result = await api.call<{ recycleFailed: boolean }>('removeRecording', { id, include_source: deleteSource })
+        recycleFailed = result.recycleFailed
+        message = recycleFailed ? words.recordingTrashPending : words.recordingDeleted
+      } else if (target.task) await api.deleteTask(target.task.id)
       else await api.removeTranscript(id)
-      if (content?.job.id === id) content = undefined
+      if (!target.task && content?.job.id === id) content = undefined
+      if (target.task && selectedJob === id) selectedTaskId = ''
+      if (target.recording && draft?.id === id) draft = undefined
       deleteTarget = undefined
       await refresh()
-      notice(target.task ? words.taskDeleted : words.transcriptDeleted)
+      notice(message, recycleFailed)
     } catch (error) { deleteProblem = String((error as Error).message ?? error) }
     finally { deleting = false }
+  }
+
+  function askMerge(job: Job) {
+    mergeTarget = job
+    mergeOtherId = mergeProblem = ''
+    mergeTitle = (job.title + ' · ' + words.mergedTitleSuffix).slice(0, 300)
+    mergeReversed = false
+  }
+
+  async function mergeSelected() {
+    if (!api || !mergeTarget || !mergeOther?.result || merging) return
+    merging = true
+    mergeProblem = ''
+    try {
+      const ids = [mergeTarget.id, mergeOther.id]
+      const id = await api.call<string>('mergeRecordings', { ids: mergeReversed ? ids.reverse() : ids, title: mergeTitle })
+      mergeTarget = undefined
+      query = from = to = filterCalendar = ''
+      selectedTags = []
+      await refresh()
+      await showTranscript(id)
+      notice(words.mergedRecordings)
+    } catch (error) { mergeProblem = String((error as Error).message ?? error) }
+    finally { merging = false }
   }
 </script>
 
@@ -934,15 +984,22 @@
                 </div>
               </div>
             {/if}
-            {#each section === 'inbox' ? taskEntries : archive.map((job) => ({ job, task: undefined as Task | undefined })) as entry (entry.task?.id ?? entry.job.id)}
+            {#each section === 'inbox' ? [...taskEntries, ...pendingRecordings.map((job) => ({ job, task: undefined }))]
+              : archive.map((job) => ({ job, task: undefined as Task | undefined })) as entry (entry.task?.id ?? entry.job.id)}
               {@const item = entry.job}
               {@const linked = snapshot.events.find((event) => event.id === item.event_key)}
+              {#if section === 'inbox' && pendingRecordings[0]?.id === item.id && !entry.task}
+                <h3 class="muted small" style="margin: 12px">{words.untranscribedRecordings}</h3>
+              {/if}
               <RecordingRow {item} task={entry.task} {section} {linked} {api} {words} {locale} {act}
                 tags={snapshot.recording_tags?.[item.id] ?? []} tagColors={snapshot.tag_colors}
-                active={section === 'inbox' ? selectedTask?.id === entry.task?.id : content?.job.id === item.id}
+                active={section === 'library' ? content?.job.id === item.id
+                  : entry.task ? selectedTask?.id === entry.task.id : selectedJob === item.id && !selectedTask}
                 select={() => selectJob(item, entry.task)} showMeeting={showCalendarEvent}
                 summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}
                 transcribe={() => showDraft(item.id)} rename={() => askRename(item)}
+                discard={canDiscard(item) ? () => askDelete(item, undefined, true) : undefined}
+                merge={section === 'library' && snapshot.jobs.length > 1 ? () => askMerge(item) : undefined}
                 editAssociation={section === 'library' ? () => void act(() => showDraft(item.id, '', true)) : undefined}
                 exportFiles={section === 'library' ? () => openRecordingExport(item) : undefined}
                 editTags={section === 'library' ? () => { tagTarget = item } : undefined} />
@@ -967,6 +1024,9 @@
                   editAssociation={() => void act(() => showDraft(content!.job.id, '', true))}
                   summarize={() => { summaryTarget = content!.job }}
                   removeTranscript={() => askDelete(content!.job)} rename={() => askRename(content!.job)}
+                  discard={canDiscard(content.job) ? () => askDelete(content!.job, undefined, true) : undefined}
+                  merge={snapshot.jobs.length > 1 ? () => askMerge(content!.job) : undefined}
+                  openPart={(id) => void act(() => showTranscript(id))}
                   retry={() => void act(() => showDraft(content!.job.id))}
                   settings={(subsection) => go('settings', subsection)} updated={async (id = content?.job.id) => {
                     if (id && content?.job.id === id) {
@@ -980,6 +1040,7 @@
               <InboxDetails {selected} task={selectedTask} {api} {snapshot} {words} {locale} {act}
                 transcribe={() => showDraft(selected.id)} showMeeting={showCalendarEvent}
                 remove={() => askDelete(selected, selectedTask)} rename={() => askRename(selected)}
+                discard={canDiscard(selected) ? () => askDelete(selected, undefined, true) : undefined}
                 summarize={() => { summaryTarget = selected }} />
             {:else}
               <div class="empty detail-empty">
@@ -1037,19 +1098,69 @@
 {/if}
 
 {#if deleteTarget}
-  <Modal title={deleteTarget.task ? words.deleteTask : words.deleteTranscript} label={words.close}
+  {@const label = deleteTarget.recording ? words.deleteRecording : deleteTarget.task ? words.deleteTask : words.deleteTranscript}
+  <Modal title={label} label={words.close}
     close={() => { if (!deleting) deleteTarget = undefined }}>
     <div class="stack delete-transcript">
       <strong>{deleteTarget.job.title}</strong>
       {#if deleteTarget.task}<small class="muted">{deleteTarget.task.kind === 'summary' ? words.summaryTask : words.transcriptTask}</small>{/if}
       <p class="muted">{deleteDetail(deleteTarget)}</p>
+      {#if deleteTarget.recording && deleteTarget.job.source}
+        <label class="row"><input type="checkbox" bind:checked={deleteSource} disabled={deleting} />
+          {words.deleteOriginalRecording}</label>
+        <small class="muted overflow">{deleteTarget.job.source}</small>
+      {/if}
       {#if deleteProblem}<p class="transcript-danger" role="alert">{deleteProblem}</p>{/if}
       <div class="modal-footer">
         <Button disabled={deleting} onclick={() => { deleteTarget = undefined }}>{words.cancel}</Button>
-        <button type="button" class="button transcript-danger" disabled={deleting}
-          onclick={() => void deleteTranscript()}>{deleteTarget.task ? words.deleteTask : words.deleteTranscript}</button>
+        {#if deleteTarget.task}
+          <Button tone="primary" disabled={deleting} onclick={() => void removeSelected()}>{label}</Button>
+        {:else}
+          <button type="button" class="button transcript-danger" disabled={deleting}
+            onclick={() => void removeSelected()}>{label}</button>
+        {/if}
       </div>
     </div>
+  </Modal>
+{/if}
+
+{#if mergeTarget && api}
+  <Modal title={words.mergeRecordings} label={words.close}
+    close={() => { if (!merging) mergeTarget = undefined }}>
+    <form class="stack" onsubmit={(event) => { event.preventDefault(); void mergeSelected() }}>
+      <p class="muted">{words.mergeRecordingsDetail}</p>
+      <label class="field">{words.mergeSecondPart}
+        <select bind:value={mergeOtherId} disabled={merging}>
+          <option value="">{words.chooseRecording}</option>
+          {#each snapshot.jobs.filter((job) => job.id !== mergeTarget?.id) as part (part.id)}
+            <option value={part.id}>{part.title} · {shortDate(part.started, locale)}{part.result ? '' : ' · ' + words.transcribe}</option>
+          {/each}
+        </select>
+      </label>
+      {#if mergeOther}
+        <div class="row spread">
+          <div class="stack">
+            <small class="muted">{words.mergeOrder}</small>
+            <ol><li>{mergeReversed ? mergeOther.title : mergeTarget.title}</li>
+              <li>{mergeReversed ? mergeTarget.title : mergeOther.title}</li></ol>
+          </div>
+          <Button onclick={() => { mergeReversed = !mergeReversed }} disabled={merging}>{words.swapMergeOrder}</Button>
+        </div>
+        {#if !mergeOther.result && ['inbox', 'cancelled', 'failed'].includes(mergeOther.state)}
+          <Button onclick={() => {
+            const id = mergeOther!.id
+            mergeTarget = undefined
+            void act(() => showDraft(id))
+          }}>{words.transcribe}</Button>
+        {/if}
+      {/if}
+      <label class="field">{words.title}<input bind:value={mergeTitle} maxlength="300" disabled={merging} required /></label>
+      {#if mergeProblem}<p role="alert" class="transcript-danger">{mergeProblem}</p>{/if}
+      <div class="modal-footer">
+        <Button onclick={() => { mergeTarget = undefined }} disabled={merging}>{words.cancel}</Button>
+        <Button type="submit" tone="primary" disabled={merging || !mergeOther?.result || !mergeTitle.trim()}>{words.mergeRecordings}</Button>
+      </div>
+    </form>
   </Modal>
 {/if}
 

@@ -53,7 +53,7 @@ export type SummarySettings = {
   harnessPackages?: HarnessDetails[]
 }
 export type MeetingSummary = {
-  id: string; status: 'running' | 'ready' | 'failed'; path: string | null; output_path?: string
+  id: string; status: 'running' | 'ready' | 'failed' | 'cancelled'; path: string | null; output_path?: string
   agent_id?: string; prompt_id?: string; error?: string; available: boolean; updated_at: string
 }
 export type Job = {
@@ -85,7 +85,7 @@ export type Job = {
   batch_id?: string | null
   capture_id?: string | null
   capture_state?: 'complete' | 'incomplete'
-  diarization_state?: 'off' | 'queued' | 'running' | 'ready' | 'failed'
+  diarization_state?: 'off' | 'queued' | 'running' | 'ready' | 'failed' | 'cancelled'
   diarization_error?: string | null
   diarization_progress?: number
   summary_requested?: number
@@ -300,6 +300,7 @@ export type Transcript = {
   speaker_suggestions?: Record<string, string>
   speaker_profiles?: Record<string, SpeakerProfileMatch>
   speaker_examples?: Record<string, { start: number; end: number }>
+  merged_parts?: { id: string; title: string; start: number }[]
   recognizing?: boolean
   attendee_contacts?: AttendeeContact[]
   meeting_panel?: MeetingPanel

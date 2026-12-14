@@ -88,6 +88,7 @@ const methods = new Set([
   'editTranscriptLine', 'editTranscriptLines', 'updatePerson', 'linkParticipant',
   'recognizeSpeakers', 'excludeVoiceExample',
   'setTagColor', 'downloadRecordingDocument', 'showLocalExport', 'removeDriveOriginal',
+  'cancelTask', 'removeRecording', 'mergeRecordings',
 ])
 const icon = join(app.getAppPath(), 'resources', 'icon.png')
 const liveIcon = join(app.getAppPath(), 'resources', 'icon-recording.png')
@@ -179,6 +180,23 @@ const summaries = new SummaryCommands(engine, {
 
 async function runCommand(method: string, fields: Record<string, unknown> = {}) {
   switch (method) {
+    case 'cancelTask': {
+      await engine.call(method, fields)
+      if (typeof fields.id === 'string' && fields.id.endsWith(':summary')) {
+        summaries.stop(fields.id.slice(0, -':summary'.length))
+      }
+      return
+    }
+    case 'removeRecording': {
+      const paths = await engine.call<string[]>(method, fields)
+      let recycleFailed = false
+      for (const path of paths) {
+        try { await shell.trashItem(path) }
+        catch { recycleFailed = true }
+      }
+      if (recycleFailed) diagnostics.write('system', 'recording.trash.pending', {}, 'error')
+      return { recycleFailed }
+    }
     case 'snapshot': return currentSnapshot()
     case 'liveSnapshot': return currentSnapshot(true)
     case 'preferences': {
@@ -1388,15 +1406,7 @@ else {
     })
     ipcMain.handle('studio:delete-task', async (event, id: string) => {
       trusted(event)
-      const result = await userCommand('deleteTask', { id }) as { staged?: string }
-      if (result.staged) {
-        try { await shell.trashItem(result.staged) }
-        catch {
-          diagnostics.write('system', 'task.trash.pending', {
-            job: jobId(id.split(':', 1)[0]),
-          }, 'error')
-        }
-      }
+      await userCommand('deleteTask', { id })
     })
     ipcMain.handle('studio:reveal', async (event, id: string, kind: 'source' | 'result' | 'summary') => {
       trusted(event)

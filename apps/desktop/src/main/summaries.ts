@@ -60,8 +60,11 @@ export function harnessEnvironment(plugin: HarnessManifest, inherited = process.
   return { ...env, NO_COLOR: '1', ...plugin.env }
 }
 
-function childOutput(path: string, args: string[], cwd: string, input: string, plugin: HarnessManifest) {
+function childOutput(
+  path: string, args: string[], cwd: string, input: string, plugin: HarnessManifest, signal: AbortSignal,
+) {
   return new Promise<string>((resolve, reject) => {
+    signal.throwIfAborted()
     const child = spawn(path, args, {
       cwd, windowsHide: true, shell: false, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       env: harnessEnvironment(plugin),
@@ -75,12 +78,15 @@ function childOutput(path: string, args: string[], cwd: string, input: string, p
       child.stderr?.destroy()
     }
     const fail = (message: string) => {
+      signal.removeEventListener('abort', abort)
       clearTimeout(timer)
       clearTimeout(drain)
       child.kill('SIGKILL')
       disconnect()
       reject(new Error(message))
     }
+    const abort = () => fail('Summary cancelled.')
+    signal.addEventListener('abort', abort, { once: true })
     const timeout = plugin.timeout ?? 150
     const timer = setTimeout(() => fail(plugin.name + ' did not respond within ' + timeout + ' seconds.'),
       timeout * 1000)
@@ -94,6 +100,7 @@ function childOutput(path: string, args: string[], cwd: string, input: string, p
     })
     child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-8000) })
     const finished = (code: number | null) => {
+      signal.removeEventListener('abort', abort)
       clearTimeout(timer)
       clearTimeout(drain)
       const stdout = Buffer.concat(chunks).toString('utf8')
@@ -148,7 +155,9 @@ async function readLimited(path: string, limit: number) {
   return readFile(path, 'utf8')
 }
 
-async function runCli(agent: SummaryAgent, plugin: HarnessManifest, task: Task, text: string, prompt: string) {
+async function runCli(
+  agent: SummaryAgent, plugin: HarnessManifest, task: Task, text: string, prompt: string, signal: AbortSignal,
+) {
   const path = agent.executable ?? ''
   if (!await executable(path)) throw new Error('The CLI executable is unavailable. Update its path in Harnesses.')
   const cwd = await mkdtemp(join(tmpdir(), 'studio-mtng-summary-'))
@@ -158,7 +167,7 @@ async function runCli(agent: SummaryAgent, plugin: HarnessManifest, task: Task, 
     const instruction = 'Read the local file ' + basename(files.input) + ' for the full task and transcript. Return only Markdown.'
     const stdin = plugin.stdin
       ? prompt + '\n\n<transcript>\n' + text + '\n</transcript>\n' : ''
-    const stdout = await childOutput(path, cliArguments(agent, files, instruction, plugin), cwd, stdin, plugin)
+    const stdout = await childOutput(path, cliArguments(agent, files, instruction, plugin), cwd, stdin, plugin, signal)
     if (plugin.output === 'file-or-text') {
       try { return await readLimited(files.output, maxSummary) }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -170,11 +179,11 @@ async function runCli(agent: SummaryAgent, plugin: HarnessManifest, task: Task, 
   }
 }
 
-async function runApi(agent: SummaryAgent, key: string, prompt: string, transcript: string) {
+async function runApi(agent: SummaryAgent, key: string, prompt: string, transcript: string, signal: AbortSignal) {
   let response: Response
   try {
     response = await fetch(completionUrl(agent.base_url ?? ''), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(apiTimeLimit),
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(apiTimeLimit)]),
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
       body: JSON.stringify({
         model: agent.model,
@@ -217,6 +226,7 @@ function field(value: unknown, max: number) {
 }
 
 export class SummaryCommands {
+  private readonly active = new Map<string, AbortController>()
   constructor(private readonly engine: Engine, private readonly keys: {
     encrypt: (value: string) => Promise<string>; decrypt: (value: string) => Promise<string>
   }, readonly plugins = new HarnessPlugins()) {}
@@ -293,7 +303,11 @@ export class SummaryCommands {
     const plugin = (await this.plugins.list()).get(agent.adapter ?? (agent.kind === 'api' ? 'openai-compatible' : 'custom'))
     if (!plugin || plugin.kind !== agent.kind) throw new Error('Install the harness plugin for this connection.')
     const task = await this.engine.call<Task>('prepareSummary', { ...fields, agent_id: agent.id })
-    const result = this.run(agent, plugin, task)
+    const controller = new AbortController()
+    this.active.set(task.id, controller)
+    const result = this.run(agent, plugin, task, controller.signal).finally(() => {
+      if (this.active.get(task.id) === controller) this.active.delete(task.id)
+    })
     if (wait) {
       // Desktop MCP calls have their own deadline, so return a status if finishing takes longer.
       let deadline: ReturnType<typeof setTimeout> | undefined
@@ -307,7 +321,11 @@ export class SummaryCommands {
     return task.summary
   }
 
-  private async run(agent: SummaryAgent, plugin: HarnessManifest, task: Task) {
+  stop(id: string) {
+    this.active.get(id)?.abort()
+  }
+
+  private async run(agent: SummaryAgent, plugin: HarnessManifest, task: Task, signal: AbortSignal) {
     let markdown = ''
     let error = ''
     try {
@@ -317,9 +335,9 @@ export class SummaryCommands {
         + task.prompt
       if (agent.kind === 'api') {
         const cipher = await this.engine.call<string>('summaryAgentSecret', { id: agent.id, base_url: agent.base_url })
-        markdown = await runApi(agent, cipher ? await this.keys.decrypt(cipher) : '', prompt, transcript)
+        markdown = await runApi(agent, cipher ? await this.keys.decrypt(cipher) : '', prompt, transcript, signal)
       } else {
-        markdown = await runCli(agent, plugin, task, transcript, prompt)
+        markdown = await runCli(agent, plugin, task, transcript, prompt, signal)
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'The agent failed.'

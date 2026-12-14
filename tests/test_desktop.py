@@ -1497,7 +1497,7 @@ def test_diarization_process_streams_progress_and_reports_stderr(tmp_path):
     assert not output.exists()
 
 
-def test_failed_tasks_can_be_deleted_without_touching_external_source(tmp_path):
+def test_dismissed_task_keeps_recording_until_explicitly_deleted(tmp_path):
     studio = Studio(tmp_path / "data", lambda *_: None)
     source = tmp_path / "external.wav"
     write_test_wav(source)
@@ -1506,18 +1506,23 @@ def test_failed_tasks_can_be_deleted_without_touching_external_source(tmp_path):
         id=job_id, source=str(source), title="Broken", started="2025-01-01T10:00:00+00:00",
         ended="2025-01-01T10:00:01+00:00", origin="file",
     )
-    studio.store.patch(job_id, state="failed", error="broken")
+    studio.store.patch(job_id, state="failed", error="broken", event_key="linked-event")
     managed = [studio.jobs.paths.outputs_dir / job_id, studio.jobs.paths.recordings_dir / job_id]
     for folder in managed:
         folder.mkdir(parents=True)
         (folder / "artifact").write_text("artifact", encoding="utf-8")
     result = studio.delete_task(job_id + ":transcription")
     assert result["cleared"] == "transcription"
-    assert not [row for row in studio.store.jobs() if row["id"] == job_id]
+    assert studio.store.job(job_id)["state"] == "inbox"
+    assert studio.store.job(job_id)["event_key"] == "linked-event"
+    assert all((folder / "artifact").is_file() for folder in managed)
+    assert studio.tasks() == []
+    staged = studio.remove_recording(job_id)
+    assert len(staged) == 2 and all((Path(path) / "artifact").is_file() for path in staged)
+    assert not any(folder.exists() for folder in managed)
+    with pytest.raises(ValueError):
+        studio.store.job(job_id)
     assert source.is_file()
-    staged = Path(result["staged"])
-    assert (staged / "outputs" / "artifact").is_file()
-    assert (staged / "recordings" / "artifact").is_file()
 
 
 def test_failed_summary_and_diarization_tasks_can_be_cleared(tmp_path):
@@ -1549,9 +1554,63 @@ def test_failed_summary_and_diarization_tasks_can_be_cleared(tmp_path):
     })
     deleted = studio.delete_task(job_id + ":summary")
     assert deleted["cleared"] == "summary"
-    assert not summary.exists()
-    with pytest.raises(ValueError):
-        studio.store.record("meeting_summaries", job_id)
+    assert summary.read_text(encoding="utf-8") == "# Summary\n"
+    assert studio.summaries.get(job_id)["status"] == "ready"
+    assert studio.tasks() == []
+
+
+def test_cancel_summary_prevents_late_result_from_replacing_saved_markdown(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    id = "e" * 32
+    when = "2025-01-01T10:00:00+00:00"
+    folder = studio.paths.outputs_dir / id
+    folder.mkdir(parents=True)
+    transcript = folder / "transcript.md"
+    transcript.write_text("Transcript", encoding="utf-8")
+    studio.store.add_job(id=id, source="test.wav", title="Review", started=when, ended=when,
+                         origin="file", state="ready", result=str(transcript))
+    first = studio.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
+    original = studio.finish_summary(id, first["token"], markdown="Saved")
+    rerun = studio.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
+    studio.cancel_task(id + ":summary")
+    assert studio.tasks()[0]["state"] == "cancelled"
+    assert studio.finish_summary(id, rerun["token"], markdown="Late")["status"] == "cancelled"
+    studio.delete_task(id + ":summary")
+    assert studio.tasks() == []
+    assert Path(original["path"]).read_text(encoding="utf-8") == "Saved\n"
+
+
+def test_merging_recordings_preserves_fragments_and_aligns_edited_transcript(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    ids = ["a" * 32, "b" * 32]
+    when = "2025-01-01T10:00:00+00:00"
+    for id, title, duration in zip(ids, ("First", "Second"), (2, 3), strict=True):
+        source = studio.paths.recordings_dir / id / "audio_16k_mono.wav"
+        source.parent.mkdir(parents=True)
+        write_test_wav(source, duration)
+        transcript = studio.paths.outputs_dir / id / "original.md"
+        studio.jobs._write_speech(id, {
+            "duration": duration,
+            "metadata": {"line_edits": {"0": {"text": "Edited " + title}}},
+            "segments": [{"start": 0.25, "end": 1.0, "speaker": "SPEAKER_00",
+                          "text": "Raw " + title, "timecode": "00:00 → 00:01"}],
+        })
+        transcript.write_text(title, encoding="utf-8")
+        studio.store.add_job(id=id, title=title, source=str(source), started=when, ended=when,
+                             origin="file", event_key="same-event", state="ready",
+                             result=str(transcript))
+    merged = studio.jobs.merge(ids, "Both")
+    result = studio.transcript(merged)
+    assert result["job"]["event_key"] == "same-event"
+    assert result["duration"] == 5 and result["audio"]
+    assert [(line["start"], line["end"], line["text"]) for line in result["segments"]] == [
+        (0.25, 1, "Edited First"), (2.25, 3, "Edited Second"),
+    ]
+    assert result["segments"][0]["speaker_id"] != result["segments"][1]["speaker_id"]
+    assert [(part["id"], part["start"]) for part in result["merged_parts"]] == [
+        (ids[0], 0), (ids[1], 2),
+    ]
+    assert all(Path(studio.store.job(id)["source"]).is_file() for id in ids)
 
 
 

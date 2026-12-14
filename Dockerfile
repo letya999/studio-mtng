@@ -18,12 +18,12 @@ RUN apt-get update \
 
 ENV PATH="/root/.local/bin:/app/.venv/bin:$PATH"
 
-COPY pyproject.toml uv.lock README.md .python-version ./
+COPY pyproject.toml uv.lock README.md LICENSE.md NOTICE.md .python-version ./
 COPY src ./src
 
 RUN uv sync --locked --no-dev --extra diarization
 
-COPY data ./data
+RUN mkdir -p /app/data/recordings /app/data/outputs /app/data/models
 
 VOLUME ["/app/data"]
 

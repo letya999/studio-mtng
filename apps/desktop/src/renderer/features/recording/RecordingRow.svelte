@@ -8,16 +8,19 @@
   import { states } from './jobLabels'
 
   let { item, section, active, linked, task, tags = [], tagColors = {}, api, words, locale, act,
-    select, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags }: {
+    select, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags, discard, merge }: {
     item: Job; section: 'inbox' | 'library'; active: boolean; linked?: Meeting
     task?: Task; tags?: string[]; tagColors?: Record<string, TagColor>
     api?: Desktop; words: Words; locale: Locale; act: (fn: () => Promise<unknown>) => Promise<void>
     select: () => void; showMeeting: (event: Meeting) => void; summarize: () => void
     remove: () => void; transcribe: () => Promise<void>; rename?: () => void
     exportFiles?: () => void; editAssociation?: () => void; editTags?: () => void
+    discard?: () => void; merge?: () => void
   } = $props()
   const taskKind = $derived(task?.kind === 'summary' ? words.summaryTask : words.transcriptTask)
-  const taskState = $derived(!task ? words[states[item.state]] : task.kind === 'summary'
+  const taskState = $derived(!task ? words[states[item.state]]
+    : task.state === 'cancelling' ? words.cancelling : task.state === 'cancelled' ? words.cancelled
+    : task.kind === 'summary'
     ? task.state === 'ready' ? words.summaryReady
       : task.state === 'running' ? words.summaryRunning
       : task.state === 'failed' ? words.summaryFailed
@@ -35,14 +38,14 @@
       {#if section === 'inbox' && task?.kind !== 'summary'}<FileAudio />{:else}<FileText />{/if}
       <span>
         <strong>{item.title}</strong>
-        <small>{section === 'inbox' ? taskKind + ' · ' : ''}{shortDate(item.started, locale)} · {taskState}{task?.error ? ' · ' + task.error : ''}</small>
+        <small>{task ? taskKind + ' · ' : ''}{shortDate(item.started, locale)} · {taskState}{task?.error ? ' · ' + task.error : ''}</small>
         {#if section === 'library' && tags.length}
           <span class="tag-row">{#each tags as tag}<TagChip {tag} color={tagColors[tag]} />{/each}</span>
         {/if}
       </span>
     </button>
     <RecordingActions job={item} {task} {linked} {api} {words} {act} {showMeeting}
-    {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} {editTags} />
+    {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} {editTags} {discard} {merge} />
   </div>
 </div>
 

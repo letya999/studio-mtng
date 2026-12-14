@@ -22,17 +22,17 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
 
     if args.type != "calendar":
-        for source in sorted((ROOT / "harness-plugins").glob("*.json")):
+        for source in sorted((ROOT / "plugins/harness").glob("*/manifest.json")):
             manifest = json.loads(source.read_text(encoding="utf-8"))
-            if source.stem != manifest["id"]:
-                raise ValueError(f"Name the harness source {manifest['id']}.json")
-            path = args.out / (source.stem + EXTENSION)
+            if source.parent.name != manifest["id"]:
+                raise ValueError(f"Name the harness directory {manifest['id']}")
+            path = args.out / (source.parent.name + EXTENSION)
             path.write_bytes(pack_plugin("harness", manifest))
             print(path)
 
     if args.type == "harness":
         return
-    calendar_plugins = ROOT / "calendar-plugins"
+    calendar_plugins = ROOT / "plugins/calendar"
     with TemporaryDirectory(prefix="studio-calendar-build-") as directory:
         js = Path(directory) / "connector.cjs"
         wasm = Path(directory) / "connector.wasm"

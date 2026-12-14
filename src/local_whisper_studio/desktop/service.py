@@ -70,28 +70,29 @@ def paths_for(data: Path) -> AppPaths:
     )
 
 
-def task_rows(jobs: list[Record], summaries: Record) -> list[Record]:
+def task_rows(jobs: list[Record], summaries: Record, processing: set[str]) -> list[Record]:
     rows = []
     for job in jobs:
         diarization = job.get("diarization_state") or "off"
         transcription_error = job.get("error") or job.get("diarization_error")
-        transcription_active = job["state"] in {"queued", "running", "failed"}
-        diarization_active = diarization in {"queued", "running", "failed"}
-        if job.get("capture_state") == "incomplete":
-            action = "retry"
-        elif diarization == "failed":
-            action = "rediarize"
-        elif job["state"] == "failed":
-            action = "retry"
-        elif job["state"] in {"queued", "running"}:
+        state = job["state"]
+        task_states = {"queued", "running", "failed", "cancelled"}
+        task_state = state if state in task_states else diarization
+        if task_state == "cancelled" and job["id"] in processing:
+            task_state = "cancelling"
+        if task_state in {"queued", "running"}:
             action = "cancel"
+        elif diarization in {"failed", "cancelled"} and task_state != "cancelling":
+            action = "rediarize"
+        elif state in {"failed", "cancelled"} and task_state != "cancelling":
+            action = "retry"
         else:
             action = ""
-        if transcription_active or diarization_active:
+        if task_state in task_states or task_state == "cancelling":
             rows.append({
                 "id": job["id"] + ":transcription", "job_id": job["id"], "kind": "transcription",
                 "title": job["title"], "started": job["started"], "event_key": job.get("event_key"),
-                "batch_id": job.get("batch_id"), "state": job["state"], "stage": job.get("stage"),
+                "batch_id": job.get("batch_id"), "state": task_state, "stage": job.get("stage"),
                 "capture_state": job.get("capture_state") or "complete",
                 "diarization_state": diarization,
                 "diarization_progress": job.get("diarization_progress") or 0,
@@ -105,7 +106,9 @@ def task_rows(jobs: list[Record], summaries: Record) -> list[Record]:
         state = (summary or {}).get("status") or (
             "pending" if job.get("summary_requested") else "not_started"
         )
-        if state not in {"running", "failed", "pending"}:
+        if job.get("summary_requested") and state in {"not_started", "ready"}:
+            state = "pending"
+        if state not in {"running", "failed", "pending", "cancelled"}:
             continue
         rows.append({
             "id": job["id"] + ":summary", "job_id": job["id"], "kind": "summary",
@@ -115,7 +118,7 @@ def task_rows(jobs: list[Record], summaries: Record) -> list[Record]:
             "error": (summary or {}).get("error"),
             "result": (summary or {}).get("path"),
             "result_available": bool((summary or {}).get("available")),
-            "action": "retry_summary" if state == "failed" else "",
+            "action": "retry_summary" if state in {"failed", "cancelled"} else "cancel",
         })
     return rows
 
@@ -385,7 +388,7 @@ class Studio:
                 if tag.casefold() in colors
             },
             "summaries": summaries,
-            "tasks": task_rows(jobs, summaries),
+            "tasks": task_rows(jobs, summaries, self.jobs.running_material()),
             "calendars": [{
                 **row,
                 "connected": calendar_connected(disconnected, row["account"], row["id"]),
@@ -814,11 +817,12 @@ class Studio:
             raise ValueError("Provide a batch ID.")
         jobs = self.store.batch_jobs(batch_id)
         summaries = self.summaries.snapshot(jobs)
-        return {"batch_id": batch_id, "jobs": jobs, "tasks": task_rows(jobs, summaries)}
+        return {"batch_id": batch_id, "jobs": jobs,
+                "tasks": task_rows(jobs, summaries, self.jobs.running_material())}
 
     def tasks(self) -> list[Record]:
         jobs = self.store.jobs()
-        return task_rows(jobs, self.summaries.snapshot(jobs))
+        return task_rows(jobs, self.summaries.snapshot(jobs), self.jobs.running_material())
 
     def locate_source(self, id: str, media: str, queue: bool = False) -> Record:
         job = self.jobs.locate_source(id, media)
@@ -897,6 +901,8 @@ class Studio:
     def finish_summary(self, id: str, token: str, markdown: str = "", error: str = "") -> Record:
         with self.jobs.material_lock:
             result = self.summaries.finish(id, token, markdown, error)
+            if result["status"] == "cancelled":
+                return result
             self._refresh_material_names(id)
             result = self.summaries.get(id) or result
         failed = result["status"] == "failed"
@@ -1021,41 +1027,38 @@ class Studio:
             raise ValueError("Wait for the export to finish before deleting the transcript.")
         return self.jobs.remove_transcript(id)
 
-    def delete_summary_task(self, id: str) -> Record:
-        row = self.store.record("meeting_summaries", id)
-        if row.get("status") == "running":
-            raise ValueError("Wait for the current summary to finish.")
-        if row.get("status") != "failed":
-            raise ValueError("Only a failed summary task can be deleted.")
-        job = self.store.job(id)
-        target = self.summaries._stored_file(row["path"]) if row.get("path") else (
-            self.summaries._target(job, "meeting-summary.md", {})
-        )
-        staged = None
-        try:
-            if target.is_file():
-                trash = self.paths.outputs_dir / ".trash"
-                trash.mkdir(exist_ok=True)
-                staged = trash / f"summary-{id}-{uuid4().hex}"
-                staged.mkdir()
-                target.replace(staged / target.name)
-            self.store.remove_summary_item("meeting_summaries", id)
-        except Exception:
-            if staged is not None and staged.is_dir():
-                for file in staged.iterdir():
-                    file.replace(target.parent / file.name)
-            raise
-        return {"staged": str(staged) if staged else "", "cleared": "summary"}
+    @staticmethod
+    def task_id(id: str) -> tuple[str, str]:
+        if not isinstance(id, str) or not re.fullmatch(r"[a-f0-9]{32}:(transcription|summary)", id):
+            raise ValueError("Choose a task.")
+        job_id, kind = id.rsplit(":", 1)
+        return job_id, kind
+
+    def cancel_task(self, id: str) -> None:
+        job_id, kind = self.task_id(id)
+        if kind == "summary":
+            with self.jobs.material_lock:
+                self.summaries.cancel(job_id)
+        else:
+            self.jobs.cancel(job_id)
 
     def delete_task(self, id: str) -> Record:
-        if not isinstance(id, str) or not re.fullmatch(r"[a-f0-9]{32}:(transcription|summary)", id):
-            raise ValueError("Choose a task to delete.")
-        job_id, kind = id.split(":", 1)
-        if any(upload["id"] == job_id for upload in list(self.export_progress.values())):
-            raise ValueError("Wait for the export to finish before deleting the task.")
-        if kind == "summary":
-            return self.delete_summary_task(job_id)
-        return self.jobs.delete_failed_task(job_id)
+        job_id, kind = self.task_id(id)
+        if kind == "transcription":
+            return self.jobs.clear_task(job_id)
+        with self.jobs.material_lock:
+            self.summaries.dismiss(job_id)
+        return {"cleared": "summary"}
+
+    def remove_recording(self, id: str, include_source: bool = False) -> list[str]:
+        if type(include_source) is not bool:
+            raise ValueError("Choose whether to remove the original file.")
+        with self.jobs.material_lock:
+            if any(item["id"] == id for item in self.export_progress.copy().values()):
+                raise ValueError("Wait for the export to finish before deleting the recording.")
+            if self.summaries._optional("meeting_summaries", id).get("status") == "running":
+                raise ValueError("Cancel the recording’s summary before deleting it.")
+            return self.jobs._delete_recording_when_idle(id, include_source)
 
     def materials(self, id: str) -> Record:
         job = self.store.job(id)
@@ -1504,6 +1507,9 @@ class Studio:
             "renameRecordingTag": self.rename_recording_tag,
             "removeTranscript": self.remove_transcript,
             "deleteTask": self.delete_task,
+            "cancelTask": self.cancel_task,
+            "removeRecording": self.remove_recording,
+            "mergeRecordings": self.jobs.merge,
             "materials": self.materials,
             "meetingFile": self.meeting_file,
             "attachMeetingFile": self.attach_meeting_file,

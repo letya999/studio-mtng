@@ -3,7 +3,13 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .env
+.env.*
+!.env.example
 .DS_Store
+data/*
+!data/recordings/
+!data/outputs/
+!data/models/
 data/recordings/*
 data/outputs/*
 data/models/*
@@ -28,9 +34,6 @@ test-results/
 .playwright-mcp/
 .serena/
 .ai-stp/
-data/*.sqlite3*
-data/oauth/
-data/prompts/
 **/.mcp-control.json*
 **/oauth/google-oauth.json
 **/oauth/*.tmp

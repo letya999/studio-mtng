@@ -202,6 +202,7 @@ class Summaries:
             "updated_at": datetime.now(UTC).isoformat(),
         }
         self.store.put("meeting_summaries", row)
+        self.store.patch(id, summary_requested=0)
         return {
             "transcript": str(transcript), "prompt": prompt, "id": id, "token": row["token"],
             "summary": self._public(job, row),
@@ -254,8 +255,31 @@ class Summaries:
     def finish(self, id: str, token: str, markdown: str = "", error: str = "") -> Record:
         row = self.store.record("meeting_summaries", id)
         if row.get("token") != token:
+            if row["status"] == "cancelled":
+                return self._public(self.store.job(id), row)
             raise ValueError("This summary request is no longer active.")
         return self._end(row, markdown, error)
+
+    def cancel(self, id: str) -> None:
+        job = self.store.job(id)
+        previous = self._optional("meeting_summaries", id)
+        if previous.get("status") != "running" and not job.get("summary_requested"):
+            raise ValueError("This summary task has already stopped.")
+        row = {key: value for key, value in previous.items()
+               if key not in {"token", "target", "error"}}
+        row.update(id=id, status="cancelled", updated_at=datetime.now(UTC).isoformat())
+        self.store.put("meeting_summaries", row)
+        self.store.patch(id, summary_requested=0)
+
+    def dismiss(self, id: str) -> None:
+        row = self._optional("meeting_summaries", id)
+        if row.get("status") not in {"failed", "cancelled"}:
+            raise ValueError("Only a failed or cancelled summary task can be removed.")
+        if row.get("path") and Path(row["path"]).is_file():
+            self.store.put("meeting_summaries", {**row, "status": "ready", "error": ""})
+        else:
+            self.store.remove_summary_item("meeting_summaries", id)
+        self.store.patch(id, summary_requested=0)
 
     def set(self, id: str, path: str = "", markdown: str = "") -> Record:
         job = self.store.job(id)

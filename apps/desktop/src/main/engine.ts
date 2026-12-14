@@ -15,6 +15,9 @@ export const data = process.env.STUDIO_MTNG_DATA ?? (
 
 const binary = process.platform === 'win32' ? 'studio-mtng-engine.exe' : 'studio-mtng-engine'
 const engineDir = join(process.resourcesPath, 'runtime', 'studio-mtng-engine')
+const macToolPaths = app.isPackaged && process.platform === 'darwin'
+  ? ['/opt/homebrew/bin', '/usr/local/bin']
+  : []
 export const command = app.isPackaged ? join(engineDir, binary) : 'uv'
 export const args = [
   ...(app.isPackaged ? [] : [
@@ -44,7 +47,8 @@ export class Engine {
       cwd: app.isPackaged ? dirname(command) : repo,
       env: {
         ...process.env,
-        PATH: [app.isPackaged ? bundled : '', process.env.PATH ?? ''].filter(Boolean).join(delimiter),
+        PATH: [app.isPackaged ? bundled : '', process.env.PATH, ...macToolPaths]
+          .filter(Boolean).join(delimiter),
         PYTHONIOENCODING: 'utf-8',
       },
       windowsHide: true,

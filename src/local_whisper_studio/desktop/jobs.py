@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import tempfile
+import wave
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,8 +23,9 @@ from ..audio import (
 from ..diarization import SpeakerTimeline, split_speaker_segment
 from ..settings import DEFAULT_MODEL, DEFAULT_QUANTIZATION, SUPPORTED_EXTENSIONS, AppPaths
 from ..storage import transcript_from_dict, transcript_to_dict, write_outputs
+from ..timecode import format_range
 from ..transcriber import load_asr_model, transcribe_audio
-from .calendar import infer_media_interval, utc
+from .calendar import infer_media_interval, moment, utc
 from .diarization_runner import run_diarization_process
 from .dictation_models import bundled_catalog, import_package, model_path, refresh_packages
 from .dictation_models import catalog as dictation_catalog
@@ -126,6 +128,7 @@ class Jobs:
         self.voice_profiles_dirty.set()
         self.model_lock = Lock()
         self.material_lock = Lock()
+        self.processing: set[str] = set()
         self.process_lock = Lock()
         self.diarization_processes = set()
         self.recognition_jobs: set[str] = set()
@@ -541,12 +544,20 @@ class Jobs:
             raise
         return str(staged) if staged is not None else None
 
-    def delete_failed_task(self, id: str) -> Record:
+    def clear_task(self, id: str) -> Record:
+        with self.material_lock:
+            if id in self.processing:
+                raise ValueError("Wait for the task to stop before removing it.")
+            return self._clear_task(id)
+
+    def _clear_task(self, id: str) -> Record:
         job = self.store.job(id)
-        if job["state"] in {"ready", "review"} and job.get("diarization_state") == "failed":
+        if job["state"] in {"ready", "review"} and job.get("diarization_state") in {
+            "failed", "cancelled",
+        }:
             self.store.patch_diarization(
                 id,
-                expected="failed",
+                expected=job["diarization_state"],
                 diarization_state="off",
                 diarization_error=None,
                 diarization_progress=0,
@@ -554,34 +565,45 @@ class Jobs:
             return {"staged": "", "cleared": "diarization"}
         if job["state"] not in {"failed", "cancelled"}:
             raise ValueError("Only a failed or cancelled transcription task can be deleted.")
+        self.store.patch(id, expected=job["state"], state="inbox", summary_requested=0,
+                         batch_id=None, stage=None, progress=0, audio_processed=0, error=None)
+        return {"cleared": "transcription"}
+
+    def _delete_recording_when_idle(self, id: str, include_source: bool) -> list[str]:
         if not re.fullmatch(r"[a-f0-9]{32}", id):
             raise ValueError("Invalid recording ID.")
+        if id in self.processing or self.recognition_pending(id):
+            raise ValueError("Wait for the recording’s tasks to stop.")
+        job = self.store.job(id)
+        if (job["state"] not in {"inbox", "ready", "review", "failed", "cancelled"}
+                or job.get("diarization_state") in {"queued", "running"}):
+            raise ValueError("Cancel the recording’s queued tasks before deleting it.")
         folders = []
-        for label, root in (
-            ("outputs", self.paths.outputs_dir), ("recordings", self.paths.recordings_dir)
-        ):
-            folder = root / id
+        for root in (self.paths.outputs_dir, self.paths.recordings_dir):
+            folder = root.resolve() / id
             outside = folder.is_symlink() or folder.is_junction() or (
                 folder.exists() and not folder.is_dir()
             )
             if outside:
                 raise ValueError("The recording folder is outside the managed archive.")
-            if folder.is_dir():
-                folders.append((label, folder))
-        staged = None
+            if folder.is_dir() and folder not in folders:
+                folders.append(folder)
+        source = self._media_path(job)
+        other_sources = [path.resolve() for other in self.store.jobs()
+                         if other["id"] != id and (path := self._media_path(other))]
+        if (include_source and source
+                and not any(source.resolve().is_relative_to(path) for path in folders)):
+            if source.is_symlink() or source.parent.resolve() != source.absolute().parent:
+                raise ValueError("The original media file is linked to another location.")
+            folders.append(source.absolute())
+        if any(source.is_relative_to(path) for source in other_sources for path in folders):
+            raise ValueError("This media file is also used by another recording.")
         moved = []
         try:
-            if folders:
-                trash = self.paths.data_dir / ".trash"
-                trash.mkdir(exist_ok=True)
-                if trash.resolve() != trash or trash.is_junction():
-                    raise ValueError("The archive trash folder is outside the managed archive.")
-                staged = trash / f"task-{id}-{uuid4().hex}"
-                staged.mkdir()
-                for label, folder in folders:
-                    target = staged / label
-                    folder.rename(target)
-                    moved.append((target, folder))
+            for original in folders:
+                target = original.parent / f".studio-trash-{id}-{uuid4().hex}{original.suffix}"
+                original.rename(target)
+                moved.append((target, original))
             self.store.delete_job(job)
         except Exception:
             for current, original in reversed(moved):
@@ -589,10 +611,102 @@ class Jobs:
                     original.parent.mkdir(parents=True, exist_ok=True)
                     current.rename(original)
             raise
-        if staged is not None and not any(staged.iterdir()):
-            staged.rmdir()
-            staged = None
-        return {"staged": str(staged) if staged else "", "cleared": "transcription"}
+        return [str(target) for target, _ in moved]
+
+    def merge(self, ids: list[str], title: str) -> str:
+        if (not isinstance(ids, list) or not 2 <= len(ids) <= 12
+                or any(not isinstance(id, str) or not re.fullmatch(r"[a-f0-9]{32}", id)
+                       for id in ids)
+                or len(set(ids)) != len(ids)):
+            raise ValueError("Choose 2–12 different recordings.")
+        if not isinstance(title, str) or not 0 < len(title.strip()) <= 300:
+            raise ValueError("Enter a title of up to 300 characters.")
+        with self.material_lock:
+            parts = []
+            for id in ids:
+                job = self.store.job(id)
+                if (id in self.processing or self.recognition_pending(id)
+                        or job["state"] not in {"ready", "review"} or not job["result"]
+                        or job["diarization_state"] in {"queued", "running"}):
+                    raise ValueError("Finish transcribing each recording before merging.")
+                parts.append(self.transcript(id))
+            return self._merge(parts, " ".join(title.split()))
+
+    def _merge(self, parts: list[Record], title: str) -> str:
+        id = uuid4().hex
+        recording = self.paths.recordings_dir / id
+        output = self.paths.outputs_dir / id
+        recording.mkdir(parents=True)
+        audio = recording / "audio_16k_mono.wav"
+        frames = 0
+        segments, timeline = [], []
+        edits, names, groups = {}, {}, {}
+        try:
+            with wave.open(str(audio), "wb") as merged:
+                merged.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                for part in parts:
+                    job = part["job"]
+                    offset = frames / 16000
+                    converted = recording / "part.wav"
+                    local = self.paths.recordings_dir / job["id"] / audio.name
+                    if not local.is_file():
+                        source = self._media_path(job)
+                        if source is None:
+                            raise ValueError(f"Audio is missing for {job['title']}.")
+                        local = extract_audio_16k_mono(source, converted, track=job["track"])
+                    with wave.open(str(local), "rb") as reader:
+                        if (reader.getnchannels(), reader.getsampwidth(), reader.getframerate()
+                                ) != (1, 2, 16000):
+                            raise ValueError(f"Unsupported audio for {job['title']}.")
+                        while block := reader.readframes(65536):
+                            merged.writeframesraw(block)
+                            frames += len(block) // 2
+                    converted.unlink(missing_ok=True)
+                    if frames / 16000 <= offset:
+                        raise ValueError(f"Audio is empty for {job['title']}.")
+                    timeline.append({"id": job["id"], "title": job["title"], "start": offset})
+                    for line in part["segments"]:
+                        start = min(frames / 16000, offset + line["start"])
+                        end = min(frames / 16000, offset + line["end"])
+                        person = line.get("person_id")
+                        group = person or (job["id"], line["speaker_id"], line["speaker"])
+                        label = groups.setdefault(group, f"SPEAKER_{len(groups):02d}")
+                        names[label] = line["speaker"]
+                        if person:
+                            edits[str(len(segments))] = {"person_id": person}
+                        segments.append({
+                            "start": start, "end": end, "text": line["text"], "speaker": label,
+                            "timecode": format_range(start, end),
+                        })
+            first = parts[0]["job"]
+            events = {p["job"]["event_key"] for p in parts if p["job"]["event_key"]}
+            event = next(iter(events)) if len(events) == 1 else None
+            linked = next((p["job"] for p in parts if event and p["job"]["event_key"] == event),
+                          first)
+            starts = [p["job"]["started"] for p in parts]
+            ends = [p["job"]["ended"] or p["job"]["started"] for p in parts]
+            combined = {
+                "id": id, "source": str(audio), "title": title, "origin": "file",
+                "started": min(starts, key=moment), "ended": max(ends, key=moment),
+                "event_key": event, "meeting_url": linked["meeting_url"] if event else None,
+                "description": linked["description"], "attendees": linked["attendees"],
+                "state": "ready", "progress": 1, "audio_duration": frames / 16000,
+                "audio_processed": frames / 16000, "model": first["model"],
+                "names": names, "overrides": {},
+            }
+            raw = {
+                "duration": frames / 16000, "source_path": audio.name,
+                "model_name": first["model"] or "", "segments": segments,
+                "metadata": {"merged_parts": timeline, "line_edits": edits},
+            }
+            combined["result"] = self._publish(combined, raw)
+            self._write_speech(id, raw)
+            self.store.add_job(**combined)
+        except Exception:
+            shutil.rmtree(recording, ignore_errors=True)
+            shutil.rmtree(output, ignore_errors=True)
+            raise
+        return id
 
     @staticmethod
     def _restore_transcript_files(staged: Path, output: Path) -> None:
@@ -687,15 +801,25 @@ class Jobs:
         return {"audible": False, "running": True}
 
     def cancel(self, id: str) -> None:
-        job = self.store.job(id)
-        if job["state"] in {"queued", "running"}:
-            self.store.patch(id, expected=job["state"], state="cancelled")
+        with self.material_lock:
+            job = self.store.job(id)
+            if job["state"] in {"queued", "running"}:
+                self.store.patch(id, expected=job["state"], state="cancelled", summary_requested=0)
+            elif job["diarization_state"] in {"queued", "running"}:
+                self.store.patch_diarization(id, expected=job["diarization_state"],
+                                             diarization_state="cancelled")
+
+    def running_material(self) -> set[str]:
+        with self.material_lock:
+            return set(self.processing)
 
     def _work(self) -> None:
         while True:
             foreign = self.store.has_foreign_work()
             with self.material_lock:
                 job = None if foreign else self.store.claim()
+                if job is not None:
+                    self.processing.add(job["id"])
             if job is not None:
                 try:
                     self._process(job)
@@ -711,11 +835,20 @@ class Jobs:
                             "id": job["id"], "message": message, "stage": failed["stage"],
                             "errorType": type(exc).__name__, "model": job["model"],
                         })
+                finally:
+                    with self.material_lock:
+                        self.processing.discard(job["id"])
                 continue
             with self.material_lock:
                 diarization = None if foreign else self.store.claim_diarization()
+                if diarization is not None:
+                    self.processing.add(diarization["id"])
             if diarization is not None:
-                self._diarize(diarization)
+                try:
+                    self._diarize(diarization)
+                finally:
+                    with self.material_lock:
+                        self.processing.discard(diarization["id"])
                 continue
             with self.process_lock:
                 recognition = None if foreign else next(iter(self.recognition_jobs), None)
@@ -818,9 +951,10 @@ class Jobs:
         job_id = job["id"]
 
         def progress(value: float) -> None:
-            self.store.patch_diarization(
+            if not self.store.patch_diarization(
                 job_id, expected="running", diarization_progress=value
-            )
+            ):
+                raise Cancelled
 
         try:
             audio = self.paths.recordings_dir / job_id / "audio_16k_mono.wav"
@@ -859,6 +993,8 @@ class Jobs:
             if len(transcript.segments) != len(prior["segments"]):
                 raise ValueError("The diarization output no longer matches the saved transcript.")
             fresh = self.store.job(job_id)
+            if fresh["diarization_state"] != "running":
+                raise Cancelled
             metadata = raw.setdefault("metadata", {})
             prior_edits = prior.get("metadata", {}).get("line_edits", {})
             timeline = SpeakerTimeline(metadata.get("speaker_turns", []))
@@ -897,26 +1033,31 @@ class Jobs:
                 self.emit("speakerSuggestionFailed", {
                     "id": job_id, "errorType": type(exc).__name__,
                 })
-            fresh["title"] = self.store.job(job_id)["title"]
-            result = self._publish(fresh, raw)
-            self._write_speech(job_id, raw)
-            diarized.unlink(missing_ok=True)
-            self.store.patch_diarization(
-                job_id,
-                expected="running",
-                diarization_state="ready",
-                diarization_progress=1,
-                diarization_error=None,
-                stage=fresh["stage"],
-                state="review",
-                result=result,
-                names=fresh["names"],
-                overrides=fresh["overrides"],
-            )
-            self._index_transcript_people(fresh, raw)
+            with self.material_lock:
+                current = self.store.job(job_id)
+                if current["diarization_state"] != "running":
+                    raise Cancelled
+                fresh["title"] = current["title"]
+                result = self._publish(fresh, raw)
+                self._write_speech(job_id, raw)
+                self.store.patch_diarization(
+                    job_id,
+                    expected="running",
+                    diarization_state="ready",
+                    diarization_progress=1,
+                    diarization_error=None,
+                    stage=fresh["stage"],
+                    state="review",
+                    result=result,
+                    names=fresh["names"],
+                    overrides=fresh["overrides"],
+                )
+                self._index_transcript_people(fresh, raw)
             self.emit("transcribed", {
-                "id": job_id, "review": True, "summarize": bool(fresh.get("summary_requested")),
+                "id": job_id, "review": True, "summarize": bool(current.get("summary_requested")),
             })
+        except Cancelled:
+            pass
         except Exception as exc:
             message = str(exc)
             if self.store.patch_diarization(
@@ -930,6 +1071,11 @@ class Jobs:
                     "summarize": bool(job.get("summary_requested")),
                     "errorType": type(exc).__name__, "model": job["model"],
                 })
+        finally:
+            path = self.paths.outputs_dir / job_id / "diarized.json"
+            for suffix in ("", ".part", ".stderr"):
+                with contextlib.suppress(OSError):
+                    path.with_name(path.name + suffix).unlink(missing_ok=True)
 
     @staticmethod
     def _speaker_source(job: Record) -> Path | None:
@@ -1212,6 +1358,7 @@ class Jobs:
                 for label, person in (candidates or {}).items() if person in people
             },
             "speaker_examples": raw.get("metadata", {}).get("speaker_examples", {}),
+            "merged_parts": metadata.get("merged_parts", []),
             "recognizing": self.recognition_pending(id),
         }
 

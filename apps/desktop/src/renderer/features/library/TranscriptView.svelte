@@ -23,11 +23,13 @@
   import SummaryCard from '../../entities/summary/SummaryCard.svelte'
   import { transcriptPlainText } from './transcriptText'
   let { content, snapshot, words, locale, api, notice, updated, settings, review, retry, showMeeting,
-    summarize, removeTranscript, rename, editAssociation, exportRequest, materialFocus, renameTag, editTags }: {
+    summarize, removeTranscript, rename, editAssociation, exportRequest, materialFocus, renameTag, editTags,
+    discard, merge, openPart }: {
     content: Transcript; snapshot: Snapshot; words: Words; locale: Locale; api: Desktop
     notice: (text: string, error?: boolean) => void; updated: (id?: string) => Promise<void>
     settings: (section?: 'destinations' | 'googleIntegration') => void; review?: number; retry: () => void
     showMeeting: (event: Meeting) => void; summarize: () => void; removeTranscript: () => void
+    discard?: () => void; merge?: () => void; openPart?: (id: string) => void
     rename?: () => void; editAssociation?: () => void; exportRequest?: { id: string; nonce: number }
     renameTag?: (old: string, next: string) => Promise<void>; editTags?: () => void
     materialFocus?: 'recording' | 'transcript' | 'summary'
@@ -353,7 +355,7 @@
       </div>
       <RecordingActions {job} {api} {words} act={action} {showMeeting} linked={event}
         remove={removeTranscript} transcribe={retry} {rename} {editAssociation} {summarize}
-        {editTags} exportFiles={() => openExport()} />
+        {editTags} {discard} {merge} exportFiles={() => openExport()} />
     </div>
     <RecordingTags {tags} {allTags} colors={snapshot.tag_colors} {words}
       saveTags={async (tags) => { await api.call('setRecordingTags', { id: job.id, tags }); await updated() }}
@@ -376,6 +378,18 @@
         onError={() => { range = undefined; playing = false; notice(words.playerError, true) }}
         onTime={() => { playing = !!audio && !audio.paused && !audio.ended; stopAtBoundary() }}
         onSeek={() => { range = undefined; activeIndex = undefined }} />
+    </div>
+  {/if}
+  {#if content.merged_parts?.length}
+    <div class="row wrap small">
+      <strong>{words.mergedParts}</strong>
+      {#each content.merged_parts as part (part.id)}
+        {#if openPart && snapshot.jobs.some((recording) => recording.id === part.id && recording.result)}
+          <button type="button" class="text-link small" onclick={() => openPart(part.id)}>
+            {part.title} · {clockText(part.start)}
+          </button>
+        {:else}<span class="muted">{part.title} · {clockText(part.start)}</span>{/if}
+      {/each}
     </div>
   {/if}
   <RecordingTabs id={paneId} active={tab} select={selectTab} {words} />

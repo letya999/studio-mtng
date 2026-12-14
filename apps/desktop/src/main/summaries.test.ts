@@ -8,7 +8,7 @@ import type { Engine } from './engine'
 import { discoverHarnesses, HarnessPlugins, parseHarness } from './harnessPlugins'
 import { cliArguments, cliFailure, completionUrl, SummaryCommands } from './summaries'
 
-const supplied = (id: string) => parseHarness(readFileSync(new URL(`../../../../harness-plugins/${id}.json`, import.meta.url)))
+const supplied = (id: string) => parseHarness(readFileSync(new URL(`../../../../plugins/harness/${id}/manifest.json`, import.meta.url)))
 
 test('summary commands build bounded CLI arguments and normalize safe API endpoints', () => {
   const files = {

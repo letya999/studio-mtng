@@ -12,10 +12,11 @@
   import AudioPreview from './AudioPreview.svelte'
   import { stages, states } from './jobLabels'
 
-  let { selected, task, api, snapshot, words, locale, act, transcribe, showMeeting, remove, rename, summarize }: {
+  let { selected, task, api, snapshot, words, locale, act, transcribe, showMeeting, remove, rename, summarize, discard }: {
     selected: Job; task?: Task; api?: Desktop; snapshot: Snapshot; words: Words; locale: Locale
     act: (fn: () => Promise<unknown>) => Promise<void>; transcribe: () => Promise<void>
     showMeeting: (event: Meeting) => void; remove: () => void; rename?: () => void; summarize?: () => void
+    discard?: () => void
   } = $props()
   const linked = $derived(snapshot.events.find((event) => event.id === selected.event_key))
 </script>
@@ -28,10 +29,12 @@
     </div>
     {#if api}
       <RecordingActions job={selected} {task} {linked} {api} {words} {act} {showMeeting}
-        {remove} {transcribe} {rename} {summarize} />
+        {remove} {transcribe} {rename} {summarize} {discard} />
     {/if}
   </div>
-  {#if task?.kind === 'summary'}
+  {#if task?.state === 'cancelling' || task?.state === 'cancelled'}
+    <span class="pill info">{task.state === 'cancelling' ? words.cancelling : words.cancelled}</span>
+  {:else if task?.kind === 'summary'}
     <span class="pill info">{words.summaryTask}</span>
   {:else}
     <span class="pill info">{words[states[selected.state]]}</span>
