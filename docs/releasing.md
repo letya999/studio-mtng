@@ -26,6 +26,13 @@ git tag -a vX.Y.Z origin/main -m "Studio Meeting vX.Y.Z"
 git push origin refs/tags/vX.Y.Z
 ```
 
+Push the tag from your own Git session. A push made by a workflow's
+`GITHUB_TOKEN` does not start another push workflow. If the tag reaches GitHub
+without a release run, **Release recovery** checks the version on `main`
+every 15 minutes and dispatches **Release** for the matching annotated tag.
+GitHub can delay scheduled runs. Recovery respects existing releases and
+runs. If a release job fails, retry it from its Actions page.
+
 The workflow checks that the tag matches both project versions and points to
 a commit on `main`. It runs the desktop checks, packages installer payloads
 on native runners, runs each packaged CPU worker's health check, and builds

@@ -1,0 +1,68 @@
+name: Release recovery
+on:
+  schedule:
+    - cron: '2,17,32,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      probe_tag:
+        description: 'Optional temporary vX.Y.Z-trigger-probe-N tag'
+        type: string
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency: release-recovery
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Start a missing release run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROBE_TAG: ${{ inputs.probe_tag }}
+        run: |
+          version="$(python scripts/check-release.py version)"
+          tag="${version#tag=}"
+          if [[ -n "$PROBE_TAG" ]]; then
+            [[ "$PROBE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-trigger-probe-[0-9]+$ ]]
+            tag="$PROBE_TAG"
+          fi
+
+          ref="refs/tags/$tag"
+          if ! git show-ref --verify --quiet "$ref"; then
+            echo "Waiting for tag $tag on main."
+            [[ -z "$PROBE_TAG" ]]
+            exit
+          fi
+          [[ "$(git cat-file -t "$ref")" == tag ]]
+          commit="$(git rev-parse "$ref^{commit}")"
+          git merge-base --is-ancestor "$commit" HEAD
+
+          error_file="$RUNNER_TEMP/release-lookup-error"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --silent 2>"$error_file"; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          if ! grep -qF '(HTTP 404)' "$error_file"; then
+            cat "$error_file" >&2
+            exit 1
+          fi
+
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml \
+            --branch "$tag" --commit "$commit" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [[ -n "$run" ]]; then
+            echo "Release $tag already has a run ($run)."
+            exit 0
+          fi
+
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          echo "Dispatched release workflow for $tag at $commit."
