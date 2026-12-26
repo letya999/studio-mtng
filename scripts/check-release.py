@@ -19,6 +19,9 @@ def version() -> str:
         r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", python_version
     ):
         raise SystemExit("The Python and desktop versions must match in MAJOR.MINOR.PATCH form.")
+    compose = (ROOT / "deploy/compose.yaml").read_text(encoding="utf-8")
+    if not re.search(rf"^ +image: studio-meeting-web:{re.escape(python_version)}$", compose, re.M):
+        raise SystemExit("The web image tag must match the project version.")
     return python_version
 
 

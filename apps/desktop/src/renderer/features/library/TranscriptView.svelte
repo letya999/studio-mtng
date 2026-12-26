@@ -196,6 +196,7 @@
 
   function openExport(type: Destination['type'] = 'local') {
     targetType = type
+    shared = ''
     exportOpen = true
   }
 

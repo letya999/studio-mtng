@@ -4,7 +4,6 @@ import math
 import re
 import shutil
 import subprocess
-from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -83,11 +82,27 @@ class Archive:
             raise ValueError("Missing media")
         return path
 
+    def publish(self, row, data):
+        if (row["edited"] or row["audio"] != data["audio"]
+                or row["state"] in {"trash", "cancelled"}):
+            raise Conflict
+        segments = lines(data["segments"])
+        summary = text(data["summary"] if row.get("imported") else data.get("summary", ""),
+                       1_048_576)
+        updated = {
+            **row, **metadata(data, row), "title": text(data["title"], 500) or row["title"],
+            "state": "ready", "segments": segments, "duration": max(s["end"] for s in segments),
+            "summary": summary or highlights(segments), "excerpt": not summary,
+        }
+        return row if updated == row else self.repo.save(updated)
+
     def register(self, data, *, imported=False):
         key = identifier(data["id"])
         audio = data.get("audio", "")
         original = data.get("original", "")
         ext = data.get("ext", "")
+        if imported and not audio:
+            raise ValueError("Missing audio")
         if audio:
             self.media(audio, "audio")
         if original:
@@ -99,10 +114,12 @@ class Archive:
         except KeyError:
             pass
         else:
-            if imported and (not existing.get("imported") or existing["edited"]):
-                raise Conflict
             if existing["original"] != original or (audio and existing["audio"] != audio):
                 raise Conflict
+            if imported:
+                if not existing.get("imported") or existing["state"] != "ready":
+                    raise Conflict
+                return self.publish(existing, data)
             return existing
         model = data.get("model", DEFAULT_MODEL)
         speakers = data.get("speakers", 0)
@@ -121,15 +138,7 @@ class Archive:
             "segments": [], "summary": "", "duration": 0, "edited": False, **metadata(data, {}),
         }
         if imported:
-            if not audio:
-                raise ValueError
-            segments = lines(data["segments"])
-            summary = text(data["summary"], 1_048_576)
-            return self.repo.save({
-                **item, "imported": True, "state": "ready", "segments": segments,
-                "summary": summary or highlights(segments), "excerpt": not summary,
-                "duration": max(s["end"] for s in segments),
-            })
+            return self.publish({**item, "imported": True}, data)
         row = self.repo.save(item)
         self.wake.set()
         return row
@@ -156,18 +165,8 @@ class Archive:
         if action == "get":
             return row
         if action == "sync":
-            if (row["edited"] or row["audio"] != data["audio"]
-                    or row["state"] in ("trash", "cancelled")):
-                raise Conflict
-            row["segments"] = lines(data["segments"])
-            row["title"] = text(data["title"], 500) or row["title"]
-            row["duration"] = max(s["end"] for s in row["segments"])
-            row["state"] = "ready"
-            summary = text(data.get("summary", ""), 1_048_576)
-            row["summary"] = summary or highlights(row["segments"])
-            row["excerpt"] = not summary
-            return self.repo.save(row)
-        if data.get("revision") != row["revision"]:
+            return self.publish(row, data)
+        if type(data.get("revision")) is not int or data["revision"] != row["revision"]:
             raise Conflict
         state = row["state"]
         if action == "cancel" and state in {"queued", "running"}:
@@ -235,9 +234,7 @@ class Archive:
                 raise Conflict
         raise InterruptedError
 
-    def process(self, row):
-        if not row["audio"]:
-            row = self.convert(row)
+    def transcribe(self, row):
         raw = self.compute(row, 0)
         if row["speakers"]:
             doc = transcript_from_dict(raw)
@@ -247,6 +244,23 @@ class Archive:
         self.repo.save({**row, "state": "ready", "duration": raw["duration"],
                         "segments": segments, "summary": highlights(segments), "excerpt": True})
 
+    def process(self, key):
+        row = self.repo.get(key)
+        if row["state"] not in ("queued", "running"):
+            return
+        row = self.repo.save({**row, "state": "running"})
+        try:
+            if not row["audio"]:
+                row = self.convert(row)
+            self.transcribe(row)
+        except Conflict:
+            raise
+        except Exception:
+            if not self.closed.is_set():
+                self.repo.save({**row, "state": "failed"})
+        finally:
+            self.progress.pop(key, None)
+
     def work(self):
         while not self.closed.is_set():
             self.wake.clear()
@@ -255,22 +269,10 @@ class Archive:
                 if not key:
                     self.wake.wait(10)
                     continue
-                row = self.repo.get(key)
-                if row["state"] not in ("queued", "running"):
-                    continue
-                row = self.repo.save({**row, "state": "running"})
-                try:
-                    self.process(row)
-                except Conflict:
-                    pass
-                except Exception:
-                    if not self.closed.is_set():
-                        item = self.repo.get(key)
-                        if item["state"] == "running" and item["revision"] <= row["revision"] + 1:
-                            with suppress(Conflict):
-                                self.repo.save({**item, "state": "failed"})
-                finally:
-                    self.progress.pop(key, None)
+                self.process(key)
+            except Conflict:
+                # A cancellation or another worker owns the newer revision.
+                continue
             except Exception as exc:
                 print("Queue unavailable", type(exc).__name__, flush=True)
                 self.closed.wait(5)

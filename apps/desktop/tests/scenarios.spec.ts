@@ -1500,7 +1500,7 @@ test('suggest current meetings before starting a recording', async ({ page }) =>
 test('copying a previous desktop recording to the archive is explicit', async ({ page }) => {
   await page.evaluate(() => {
     window.testHarness.transcript.audio = true
-    window.testHarness.snapshot.settings.processing = { archive: true, username: 'studio', url: 'https://example.test' }
+    window.testHarness.snapshot.settings.processing = { username: 'studio', url: 'https://example.test' }
     window.testHarness.emitStudioEvent({ event: 'changed', data: {} })
   })
   await page.getByRole('button', { name: words.library, exact: true }).click()
@@ -1513,4 +1513,9 @@ test('copying a previous desktop recording to the archive is explicit', async ({
   await dialog.getByRole('button', { name: words.archiveExport, exact: true }).click()
   await expect.poll(() => page.evaluate(() => window.testHarness.calls.find(c => c.name === 'exportArchive')?.fields))
     .toEqual({ id: 'a'.repeat(32), url: 'https://example.test', username: 'studio' })
+  await expect(dialog.getByRole('button', { name: words.saved, exact: true })).toBeDisabled()
+  await dialog.getByRole('button', { name: words.close, exact: true }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  await expect(dialog.getByRole('button', { name: words.archiveExport, exact: true })).toBeEnabled()
 })

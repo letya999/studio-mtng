@@ -51,6 +51,13 @@ def records(run, kind):
     return [json.loads(raw) for raw, in rows]
 
 
+def version_of(data):
+    version = data["version"]
+    if type(version) is not int or not 0 < version < 2**31:
+        raise ValueError("Invalid version")
+    return version
+
+
 def store(run, kind, key, payload, version):
     item = {**payload, "id": key, "version": version + 1}
     raw = json.dumps(item, ensure_ascii=False)
@@ -77,14 +84,22 @@ def calendar(run, data):
     if action not in {"create", "update", "delete"} or data["calendar"] != CALENDAR["id"]:
         raise ValueError
     if action == "delete":
-        return remove(run, "calendar", data["id"], data["version"])
+        return remove(run, "calendar", data["id"], version_of(data))
     values = data["values"]
     begin, end = values["start"], values["end"]
     if not isinstance(begin, dict) or not isinstance(end, dict):
         raise ValueError
     field = "date" if "date" in begin else "dateTime"
+    if action == "update":
+        saved = run("SELECT payload FROM workspace WHERE kind='calendar' AND id=? AND version=?",
+                    (data["id"], version_of(data))).fetchone()
+        if not saved:
+            raise Conflict
+        remote_id = json.loads(saved[0])["remote_id"]
+    else:
+        remote_id = uuid4().hex
     raw = {
-        "id": uuid4().hex, "summary": required(values["summary"], 500),
+        "id": remote_id, "summary": required(values["summary"], 500),
         "description": text(values["description"], 64000),
         "location": text(values["location"], 2048),
         "start": {field: required(begin[field], 50)}, "end": {field: required(end[field], 50)},
@@ -115,7 +130,11 @@ def directory(run, action, data):
     if action == "addPerson":
         return store(run, "people", uuid4().hex, {"name": name, "emails": []}, 0)
     key = data["id"]
+    version = version_of(data)
     values = data["emails"]
+    transfers = data.get("transfers", {})
+    if not isinstance(transfers, dict) or type(data["is_self"]) is not bool:
+        raise ValueError
     if not isinstance(values, list) or len(values) > 100:
         raise ValueError
     emails = list(dict.fromkeys(required(e, 254).lower() for e in values))
@@ -126,7 +145,7 @@ def directory(run, action, data):
         if p["id"] == key:
             continue
         shared = set(p["emails"]).intersection(emails)
-        if any(data["transfers"].get(e) != p["id"] for e in shared):
+        if any(transfers.get(e) != p["id"] for e in shared):
             raise Conflict
         if shared or (own and p.get("is_self")):
             p["emails"] = [e for e in p["emails"] if e not in shared]
@@ -134,7 +153,7 @@ def directory(run, action, data):
                 p["is_self"] = False
             store(run, "people", p["id"], p, p["version"])
     return store(run, "people", key, {"name": name, "emails": emails, "is_self": own},
-                 data["version"])
+                 version)
 
 
 def prompts(run, action, data):
@@ -148,7 +167,7 @@ def prompts(run, action, data):
     key = data["id"]
     if action == "saveSummaryPrompt":
         name = required(data["name"], 120)
-        version = data["version"] if key else 0
+        version = version_of(data) if key else 0
         if key and not any(p["id"] == key for p in items):
             raise Conflict
         key = key or uuid4().hex
@@ -165,7 +184,7 @@ def prompts(run, action, data):
         return sorted(records(run, "history/" + key), key=lambda p: -p["version"])
     if action == "removeSummaryItem":
         run("DELETE FROM workspace WHERE kind=?", ("history/" + key,))
-        return remove(run, "prompts", key, data["version"])
+        return remove(run, "prompts", key, version_of(data))
     return store(run, "default", "prompt", {"prompt": key},
                  defaults[0]["version"] if defaults else 0)
 

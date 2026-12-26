@@ -9,7 +9,7 @@
    the web image tag in `deploy/compose.yaml`, then
    run `uv lock` and `bun install --cwd apps/desktop`. Add a `## vX.Y.Z - YYYY-MM-DD`
    section to `CHANGELOG.md`. The release copies that section as its notes.
-3. Run `just check`, review the lockfiles and scan for secrets. Use
+3. Run `just check` and `just check-web`, review the lockfiles and scan for secrets. Use
    **Actions → Release → Run workflow** on `dev` to test packaging on GitHub
    without creating a release. Review smoke checks, compatibility, and
    installer availability per platform.
@@ -34,8 +34,9 @@ every 15 minutes and dispatches **Release** for the matching annotated tag.
 GitHub can delay scheduled runs. Recovery respects existing releases and
 runs. If a release job fails, retry it from its Actions page.
 
-The workflow checks that the tag matches both project versions and points to
-a commit on `main`. It runs the desktop checks, packages installer payloads
+The workflow checks that the tag matches the Python, desktop and web image
+versions and points to a commit on `main`. It tests the web image with
+PostgreSQL and archives that same image. It runs the desktop checks, packages installer payloads
 on native runners, runs each packaged CPU worker's health check, and builds
 and tests the project plugins. The health check uses an empty temporary data
 directory and loads no speech models.

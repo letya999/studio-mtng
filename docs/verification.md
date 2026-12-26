@@ -2,7 +2,9 @@
 
 ## Repeatable checks
 
-Run `just check` from the repository root. It runs Ruff, pytest, the English and Russian message catalog tests, Svelte diagnostics, the Electron build, and the Storybook build. GitHub Actions defines the same source checks for Windows, Ubuntu, and macOS.
+Run `just check` from the repository root for version checks, Ruff, pytest, the English and Russian catalogs, Svelte diagnostics, Bun and browser tests, and the Electron, web and Storybook builds. GitHub Actions runs these checks on Windows, Ubuntu and macOS.
+
+Run `just check-web` with Docker Compose to reproduce the additional Ubuntu check. It builds the web image and starts a temporary project with PostgreSQL and a loopback port. The desktop client uploads synthetic audio. The browser API reads it and edits the summary. The test checks that a stale edit fails and the new revision reaches PostgreSQL. The project and its database volume are removed after the test.
 
 The automated tests use temporary SQLite databases and small fixtures. They cover OBS stop deduplication, the OBS recording start acknowledgement, queue recovery, stable IDs for moved calendar events, speaker labels and per-line overrides, and Drive retry and verification. Tests also exercise the cross-account confirmation and the cleanup guard for legacy recordings. They run without model downloads.
 

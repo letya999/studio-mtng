@@ -13,6 +13,7 @@
   import { pcmRate } from '../renderer/shared/streamPcm'
   import LiveTranscript from '../renderer/features/recording/LiveTranscript.svelte'
   import Button from '../renderer/shared/ui/Button.svelte'
+  import { uploadFile } from './upload'
   import icon from '../../resources/icon.png'
 
   let locale = $state<'ru' | 'en'>(localStorage.getItem('language') === 'en' ? 'en' : 'ru')
@@ -20,6 +21,7 @@
   let signed = $state(false)
   let expired = $state(false)
   let loaded = $state(false)
+  let renewal = $state<HTMLDialogElement>()
   let username = $state('')
   let password = $state('')
   let busy = $state(false)
@@ -57,6 +59,9 @@
     localStorage.setItem('language', locale)
     document.documentElement.lang = locale
   })
+
+  // A calendar or editor dialog may already be modal when the session expires.
+  $effect(() => { renewal?.showModal() })
 
   async function post<T>(action: string, body: BodyInit): Promise<T> {
     if (expired && action !== 'login') throw new Error('401')
@@ -192,21 +197,7 @@
     error = ''
     try {
       while (file) {
-        const route = 'upload/' + id + '/'
-        let offset = 0
-        if (!original) {
-          const resume = await post<{ offset: number; original?: string }>(route + '0/' + file.size, '')
-          offset = resume.offset
-          original = resume.original ?? ''
-        }
-        while (!original) {
-          const part = await post<{ offset: number; original?: string }>(route + offset + '/' + file.size,
-            file.slice(offset, offset + 4 * 1024 ** 2))
-          if (part.offset <= offset || part.offset > file.size) throw new Error()
-          progress = Math.round(part.offset / file.size * 100)
-          original = part.original ?? ''
-          offset = part.offset
-        }
+        original ||= await uploadFile(id, file, post, value => { progress = value })
         await request('register', { id, title, started, original,
           ext: file.name.split('.').pop()?.toLowerCase(), speakers: prefs.speakers, model: prefs.model || undefined,
           attendees, event: linked, notes })
@@ -217,7 +208,7 @@
       clear()
       await archive?.uploaded()
     } catch {
-      error = words.archiveFailed
+      if (!expired) error = words.archiveFailed
     } finally { busy = false }
   }
 </script>
@@ -236,20 +227,25 @@
   </div>
 </header>
 {/if}
-{#if loaded && (!signed || (expired && !recording))}
-  <main class="login">
-    <form class="panel stack" onsubmit={e => { e.preventDefault(); void sign(true) }}>
-      <div class="mark"><CalendarDays /></div>
-      <h1>{words.archiveLogin}</h1>
-      <p class="muted">{words.archiveIntro}</p>
-      {#if copy}<a href={copy} download={file?.name}>{words.archiveLocalCopy}</a>{/if}
-      <label class="field">{words.processingUsername}<input required autocomplete="username" maxlength="80" bind:value={username} /></label>
-      <label class="field">{words.processingPassword}<input required autocomplete="current-password" type="password" maxlength="256" bind:value={password} /></label>
-      {#if error}<p role="alert">{error}</p>{/if}
-      <Button type="submit" tone="primary" disabled={busy || !username.trim() || !password}>{words.archiveLogin}</Button>
-    </form>
-  </main>
+{#if loaded && !signed}
+  <main class="login">{@render loginForm()}</main>
+{:else if expired && !recording}
+  <dialog bind:this={renewal} class="renewal" aria-label={words.archiveLogin} oncancel={e => e.preventDefault()}>
+    <div class="login">{@render loginForm()}</div>
+  </dialog>
 {/if}
+{#snippet loginForm()}
+  <form class="panel stack" onsubmit={e => { e.preventDefault(); void sign(true) }}>
+    <div class="mark"><CalendarDays /></div>
+    <h1>{words.archiveLogin}</h1>
+    <p class="muted">{words.archiveIntro}</p>
+    {#if copy}<a href={copy} download={file?.name}>{words.archiveLocalCopy}</a>{/if}
+    <label class="field">{words.processingUsername}<input required autocomplete="username" maxlength="80" bind:value={username} /></label>
+    <label class="field">{words.processingPassword}<input required autocomplete="current-password" type="password" maxlength="256" bind:value={password} /></label>
+    {#if error}<p role="alert">{error}</p>{/if}
+    <Button type="submit" tone="primary" disabled={busy || !username.trim() || !password}>{words.archiveLogin}</Button>
+  </form>
+{/snippet}
 {#if signed}
   <main class="workspace" class:locked={expired && !recording}>
     <Archive bind:this={archive} {words} {locale} {request} web bind:prefs
@@ -387,6 +383,8 @@
   section { margin: 0 17px 10px; padding: 17px; gap: 12px; max-height: 66dvh; overflow: auto; flex-shrink: 0; }
   section > * { flex-shrink: 0; }
   .login { display: grid; align-content: center; justify-items: center; min-height: calc(90dvh - 70px); padding: 22px; }
+  .renewal { border: 0; background: transparent; box-shadow: none; }
+  .renewal .login { min-height: auto; padding: 0; }
   .login form { padding: clamp(22px, 5vw, 38px); width: min(100%, 410px); gap: 18px; }
   .login :global(button), .login input { min-height: 43px; font-size: 14px; }
   .mark { display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); width: 46px; height: 46px; border-radius: 12px; }

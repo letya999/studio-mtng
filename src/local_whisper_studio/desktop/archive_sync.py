@@ -60,6 +60,18 @@ class ArchiveSync:
                 return result["items"]
             return result
 
+    def document(self, job, summary):
+        key = job["id"]
+        with self.jobs.material_lock:
+            segments = self.jobs.transcripts.transcript(key)["segments"]
+            return {
+                "id": key, "title": job["title"],
+                "segments": [{k: s[k] for k in ("start", "end", "text", "speaker")}
+                             for s in segments],
+                "summary": self.summaries.markdown(key) if summary and summary.get("available")
+                else "",
+            }
+
     def export(self, id, url, username):
         if not re.fullmatch("[0-9a-f]{32}", id):
             raise ValueError("Invalid meeting.")
@@ -74,19 +86,10 @@ class ArchiveSync:
         if not audio.is_file() or audio.resolve() != audio:
             raise ValueError("The recording is unavailable.")
         client = Remote.for_target(target)
-        with self.jobs.material_lock:
-            segments = self.jobs.transcripts.transcript(id)["segments"]
-            summary = self.summaries.get(id)
-            payload = {
-                "id": id, "title": job["title"], "started": job["started"],
-                "tags": self.store.recording_tags().get(id, []),
-                "segments": [{k: s[k] for k in ("start", "end", "text", "speaker")}
-                             for s in segments],
-                "summary": self.summaries.markdown(id) if summary and summary.get("available")
-                else "",
-            }
-            if job.get("model"):
-                payload["model"] = job["model"]
+        payload = self.document(job, self.summaries.get(id))
+        payload.update(started=job["started"], tags=self.store.recording_tags().get(id, []))
+        if job.get("model"):
+            payload["model"] = job["model"]
         with TemporaryDirectory() as temp:
             flac = Path(temp) / "audio.flac"
             subprocess.run([
@@ -140,15 +143,7 @@ class ArchiveSync:
         mark = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
         if remote.get("published") == mark:
             return
-        with self.jobs.material_lock:
-            lines = self.jobs.transcripts.transcript(key)["segments"]
-            payload = {
-                "id": key, "title": job["title"], "audio": remote["audio"],
-                "segments": [{k: row[k] for k in ("start", "end", "text", "speaker")}
-                             for row in lines],
-            }
-            if summary and summary.get("available"):
-                payload["summary"] = self.summaries.markdown(key)
+        payload = {**self.document(job, summary), "audio": remote["audio"]}
         with self.lock:
             if self.store.settings().get("processing") != target:
                 return

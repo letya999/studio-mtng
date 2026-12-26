@@ -52,6 +52,37 @@ test('web runs without Electron, signs in, resumes a file and signs out', async 
   await expect(page.getByLabel(words.processingPassword)).toHaveValue('')
 })
 
+test('retrying registration keeps the completed upload and its meeting ID', async ({ page }) => {
+  let chunks = 0
+  const ids: string[] = []
+  await page.route('**/api/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (path.startsWith('/api/upload/')) {
+      if (!req.postDataBuffer()?.length) return route.fulfill({ json: { offset: 0 } })
+      chunks++
+      return route.fulfill({ json: { offset: 3, original: 'a'.repeat(64) } })
+    }
+    if (path === '/api/register') {
+      ids.push(req.postDataJSON().id)
+      if (ids.length === 1) return route.fulfill({ status: 503, json: {} })
+    }
+    await route.fulfill({ json: { free: 1e10, meetings: [] } })
+  })
+  await page.goto('/src/web/index.html')
+  await page.getByRole('button', { name: words.archiveLoad }).click()
+  await page.getByLabel(words.archiveFile).setInputFiles({
+    name: 'Retry.wav', mimeType: 'audio/wav', buffer: Buffer.from('abc'),
+  })
+  const send = page.getByRole('button', { name: words.archiveProcess })
+  await send.click()
+  await expect(page.getByText(words.archiveFailed)).toBeVisible()
+  await send.click()
+  await expect(send).toBeHidden()
+  expect(chunks).toBe(1)
+  expect(ids).toEqual([expect.stringMatching(/^[a-f0-9]{32}$/), ids[0]])
+})
+
 test('a web recording can stop and download after the session expires', async ({ page }) => {
   let authorized = true
   await page.addInitScript(() => {
@@ -128,4 +159,21 @@ test('web shares the desktop calendar, directory, filters and speaker editor', a
   await page.getByRole('button', { name: /Design discussion/ }).click()
   await expect(page.getByRole('heading', { name: 'Design discussion' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('signing back in over a modal keeps the calendar draft editable', async ({ page }) => {
+  await page.route('**/api/list', route => route.fulfill({ json: { meetings: [], free: 1e10 } }))
+  await page.route('**/api/calendarWrite', route => route.fulfill({ status: 401, json: {} }))
+  await page.route('**/api/login', route => route.fulfill({ json: {} }))
+  await page.goto('/src/web/index.html')
+  await page.getByRole('button', { name: words.createCalendarEvent }).click()
+  const draft = page.getByRole('dialog', { name: words.createCalendarEvent })
+  await draft.getByLabel(words.calendars).selectOption({ index: 1 })
+  await draft.getByLabel(words.calendarEventTitle).fill('Draft')
+  await draft.getByRole('button', { name: words.save, exact: true }).click()
+  await page.getByLabel(words.processingUsername).fill('studio')
+  await page.getByLabel(words.processingPassword).fill('controlled password')
+  await page.getByRole('button', { name: words.archiveLogin }).click()
+  await expect(draft.getByLabel(words.calendarEventTitle)).toHaveValue('Draft')
+  await draft.getByLabel(words.calendarEventTitle).fill('Updated draft')
 })

@@ -1,5 +1,6 @@
 check:
-    uv sync --extra dev
+    uv sync --locked --extra dev
+    uv run --no-sync python scripts/check-release.py version
     uv run --no-sync ruff check .
     uv run --no-sync pytest
     cd apps/desktop && bun install --frozen-lockfile
@@ -10,6 +11,14 @@ check:
     cd apps/desktop && bun run build
     cd apps/desktop && bun run build:web
     cd apps/desktop && bun run build-storybook
+
+check-web:
+    uv sync --locked --extra dev
+    uv run --no-sync python scripts/check-release.py version
+    cd apps/desktop && bun install --frozen-lockfile
+    cd apps/desktop && bun run build:web
+    docker compose -f deploy/compose.yaml build web
+    uv run --no-sync pytest tests/compose_web.py
 
 dev:
     uv sync --extra desktop --extra diarization

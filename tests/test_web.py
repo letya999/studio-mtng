@@ -1,6 +1,7 @@
 import json
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from functools import partial
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Thread
@@ -12,7 +13,7 @@ from local_whisper_studio.desktop.processing_auth import Account, create_account
 from local_whisper_studio.desktop.service import Studio
 from local_whisper_studio.models import Segment, Transcript
 from local_whisper_studio.settings import DEFAULT_MODEL
-from local_whisper_studio.web.archive import lines
+from local_whisper_studio.web.archive import Archive, lines
 from local_whisper_studio.web.integrations import Integrations
 from local_whisper_studio.web.repository import Conflict, Repository
 from local_whisper_studio.web.server import WebServer
@@ -35,48 +36,46 @@ def serving(tmp_path):
             thread.join()
 
 
-def client(server, route, data=None, cookie="", status=200, **headers):
-    with_connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
-    body = data if isinstance(data, bytes) else json.dumps(data).encode()
-    with_connection.request("GET" if data is None else "POST", route, body, {
-        "Cookie": cookie, "X-Studio": "web", **headers,
-    })
-    response = with_connection.getresponse()
-    try:
+def client(port, route, data=None, cookie="", status=200, **headers):
+    body = data if data is None or isinstance(data, bytes) else json.dumps(data).encode()
+    with closing(HTTPConnection("127.0.0.1", port, timeout=10)) as connection:
+        connection.request("GET" if data is None else "POST", route, body, {
+            "Cookie": cookie, "X-Studio": "web", **headers,
+        })
+        response = connection.getresponse()
         content = response.read()
         assert response.status == status, route
         return content, response.getheader("Set-Cookie")
-    finally:
-        with_connection.close()
 
 
 def test_browser_login_media_ranges_resumable_upload_and_logout(tmp_path):
     (tmp_path / "index.html").write_text("Studio")
     with serving(tmp_path) as server:
-        assert client(server, "/")[0] == b"Studio"
-        client(server, "/assets/../index.html", status=404)
-        client(server, "/api/list", {}, status=401)
-        client(server, "/media/" + ID + "/audio", status=401)
-        raw, cookie = client(server, "/api/login", LOGIN)
+        browser = partial(client, server.server_port)
+        assert browser("/")[0] == b"Studio"
+        browser("/assets/../index.html", status=404)
+        browser("/api/list", {}, status=401)
+        browser("/media/" + ID + "/audio", status=401)
+        raw, cookie = browser("/api/login", LOGIN)
         assert raw == b"{}" and all(x in cookie for x in ["Secure", "HttpOnly", "SameSite=Strict"])
         cookie = cookie.split(";")[0]
-        client(server, "/api/list", {}, cookie, 401, **{"X-Studio": ""})
-        client(server, "/api/get", {"id": "../"}, cookie, 400)
+        browser("/api/list", {}, cookie, 401, **{"X-Studio": ""})
+        browser("/api/get", {"id": "../"}, cookie, 400)
         route = f"/api/upload/{ID}/"
-        client(server, route + "0/6", b"abc", cookie)
-        client(server, route + "0/6", b"abc", cookie, 409)
-        assert json.loads(client(server, route + "0/6", b"", cookie)[0]) == {"offset": 3}
-        reply = json.loads(client(server, route + "3/6", b"def", cookie)[0])
+        browser(route + "0/6", b"abc", cookie)
+        browser(route + "0/6", b"abc", cookie, 409)
+        assert json.loads(browser(route + "0/6", b"", cookie)[0]) == {"offset": 3}
+        reply = json.loads(browser(route + "3/6", b"def", cookie)[0])
         payload = {"id": ID, "title": "test", "original": reply["original"], "ext": "wav"}
-        client(server, "/api/register", {**payload, "ext": "../"}, cookie, 400)
-        client(server, "/api/register", payload, cookie)
-        client(server, "/api/register", payload, cookie)
+        browser("/api/register", {**payload, "ext": "../"}, cookie, 400)
+        browser("/api/register", payload, cookie)
+        browser("/api/register", payload, cookie)
         assert len(server.archive.repo.list()) == 1
         route = "/media/" + ID + "/original"
-        assert client(server, route, None, cookie, 206, Range="bytes=2-4")[0] == b"cde"
-        client(server, route, None, cookie, 416, Range="bytes=9-10")
-        client(server, "/api/logout", {}, cookie)
-        client(server, route, None, cookie, 401)
+        assert browser(route, None, cookie, 206, Range="bytes=2-4")[0] == b"cde"
+        browser(route, None, cookie, 416, Range="bytes=9-10")
+        browser("/api/logout", {}, cookie)
+        browser(route, None, cookie, 401)
 
 
 def test_desktop_bearer_processing_and_archive_edits(tmp_path, monkeypatch):
@@ -217,7 +216,16 @@ def test_shared_workspace_and_revision_conflicts(tmp_path):
         assert api("list", {})["events"] == [event]
         assert all("path" not in model for model in api("list", {})["models"])
         assert event["all_day"]
-        api("calendarWrite", {**event, "action": "delete"})
+        update = {**event, "action": "update", "values": {
+            "summary": "Updated", "description": "", "location": "",
+            "start": {"date": "2026-12-28"}, "end": {"date": "2026-12-29"},
+        }}
+        changed = api("calendarWrite", update)
+        assert changed["title"] == "Updated"
+        assert changed["id"] == event["id"] and changed["remote_id"] == event["remote_id"]
+        with pytest.raises(Conflict):
+            api("calendarWrite", update)
+        api("calendarWrite", {**changed, "action": "delete"})
         assert not api("list", {})["events"]
         prompt = api("saveSummaryPrompt", {"id": "", "name": "Summary", "body": "One"})
         api("summaryDefault", prompt)
@@ -250,6 +258,8 @@ def test_meeting_versions_people_tags_and_trash(tmp_path):
         with pytest.raises(ValueError):
             api("save", {**edited, "tags": ["a" * 51]})
         with pytest.raises(Conflict):
+            api("trash", {**edited, "revision": float(edited["revision"])})
+        with pytest.raises(Conflict):
             api("trash", item)
         trashed = api("trash", edited)
         assert not api("people", {})[0]["recordings"]
@@ -260,12 +270,12 @@ def test_meeting_versions_people_tags_and_trash(tmp_path):
         assert old["revision"] > restored["revision"]
 
 
-def test_selected_local_copy_uploads_once_and_protects_archive_edits(tmp_path, monkeypatch):
+def test_selected_copy_without_auto_sync_preserves_archive_edits(tmp_path, monkeypatch):
     studio = Studio(tmp_path / "desktop", lambda *args: None)
     monkeypatch.setattr(remote, "secret", lambda _: LOGIN["password"])
     with serving(tmp_path) as server:
         target = {"url": f"http://127.0.0.1:{server.server_port}", "username": "studio"}
-        studio.dispatch("configureProcessing", {**target, "archive": True})
+        studio.dispatch("configureProcessing", target)
         folder = studio.jobs.paths.recordings_dir / ID
         folder.mkdir(parents=True)
         source = folder / "audio_16k_mono.wav"
@@ -280,13 +290,74 @@ def test_selected_local_copy_uploads_once_and_protects_archive_edits(tmp_path, m
         with pytest.raises(ValueError):
             studio.dispatch("exportArchive", {**target, "id": ID, "username": "other"})
         assert not server.archive.repo.list()
-        studio.dispatch("exportArchive", {**target, "id": ID})
-        studio.dispatch("exportArchive", {**target, "id": ID})
+
+        def copy():
+            studio.dispatch("exportArchive", {**target, "id": ID})
+            return server.archive.repo.get(ID)
+
+        first = copy()
+        assert first["state"] == "ready" and first["segments"] == doc["segments"]
+        assert copy() == first
+        studio.store.patch(ID, title="Renamed")
+        doc["segments"][0]["text"] = "Corrected"
+        item = copy()
+        assert item["title"] == "Renamed" and item["segments"] == doc["segments"]
+        assert "Corrected" in item["summary"]
+        assert copy() == item
         assert len(server.archive.repo.list()) == 1
-        item = server.archive.repo.get(ID)
-        assert item["state"] == "ready" and item["segments"] == doc["segments"]
+        assert studio.dispatch("archive", {"action": "versions", "data": item}) == [1]
+        trashed = server.archive.command("trash", item)
+        with pytest.raises(remote.ArchiveConflict):
+            copy()
+        item = server.archive.command("restore", trashed)
         studio.dispatch("archive", {"action": "save", "data": {**item, "summary": "Manual"}})
         with pytest.raises(remote.ArchiveConflict):
             studio.dispatch("exportArchive", {**target, "id": ID})
         assert studio.dispatch("archive", {"action": "people", "data": {}}) == []
         assert server.archive.repo.get(ID)["summary"] == "Manual"
+
+
+def test_invalid_updates_cannot_create_records_or_transfer_addresses(tmp_path):
+    with serving(tmp_path) as server:
+        api = server.archive.command
+        person = api("addPerson", {"name": "Ada"})
+        api("updatePerson", {**person, "emails": ["a@test.example"], "is_self": True})
+        update = {"id": ID, "name": "New", "emails": ["a@test.example"], "is_self": True,
+                  "transfers": {"a@test.example": person["id"]}}
+        for version in (0, False, True, -1, 1.0, "1"):
+            with pytest.raises(ValueError):
+                api("updatePerson", {**update, "version": version})
+        assert len(api("people", {})) == 1
+        assert api("people", {})[0]["emails"] == ["a@test.example"]
+
+
+def test_queue_failure_only_affects_the_revision_that_failed(tmp_path, monkeypatch):
+    repo = Repository(tmp_path / "db")
+    archive = Archive(None, repo)
+    repo.save({"id": ID, "started": "2026", "state": "queued", "segments": [],
+               "audio": "", "summary": "", "revision": 0})
+
+    def convert(row):
+        return repo.save({**row, "audio": "converted"})
+
+    def fail(row):
+        archive.progress[ID] = .5
+        raise OSError
+
+    monkeypatch.setattr(archive, "convert", convert)
+    monkeypatch.setattr(archive, "transcribe", fail)
+    archive.process(ID)
+    failed = repo.get(ID)
+    assert failed["state"] == "failed" and failed["audio"] == "converted"
+    assert ID not in archive.progress
+
+    def stale(row):
+        repo.save({**row, "title": "New worker"})
+        fail(row)
+
+    archive.command("retry", failed)
+    monkeypatch.setattr(archive, "transcribe", stale)
+    with pytest.raises(Conflict):
+        archive.process(ID)
+    assert repo.get(ID)["state"] == "running" and repo.get(ID)["title"] == "New worker"
+    assert ID not in archive.progress

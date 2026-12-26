@@ -49,7 +49,12 @@ def archive(tmp_path):
     paths.ensure()
     store = Store(paths.data_dir / "studio.sqlite3")
     emitted = []
-    return store, Jobs(store, paths, lambda *row: emitted.append(row)), emitted
+    jobs = Jobs(store, paths, lambda *row: emitted.append(row))
+    yield store, jobs, emitted
+    jobs.close()
+    if jobs.thread.ident is not None:
+        jobs.thread.join(timeout=30)
+        assert not jobs.thread.is_alive()
 
 
 def test_diarization_totals_all_turns_for_each_voice():
@@ -2033,9 +2038,16 @@ def test_queue_continues_after_a_database_error(archive, monkeypatch):
             id=job_id, title="Recording", source="meeting.wav", ended=None,
             started="2026-01-14T10:00:00+00:00", origin="file", state="queued",
         )
-    monkeypatch.setattr(
-        jobs.inference, "process", lambda job: store.patch(job["id"], state="ready")
-    )
+    finished = Event()
+    processed = set()
+
+    def process(job):
+        store.patch(job["id"], state="ready")
+        processed.add(job["id"])
+        if processed == {interrupted, waiting}:
+            finished.set()
+
+    monkeypatch.setattr(jobs.inference, "process", process)
     claim = store.claim
     failures = iter([True])
 
@@ -2047,12 +2059,7 @@ def test_queue_continues_after_a_database_error(archive, monkeypatch):
 
     monkeypatch.setattr(store, "claim", unreliable_claim)
     jobs.start()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and any(
-        store.job(job_id)["state"] != "ready" for job_id in (interrupted, waiting)
-    ):
-        time.sleep(0.05)
-
+    assert finished.wait(30)
     assert [store.job(job_id)["state"] for job_id in (interrupted, waiting)] == ["ready", "ready"]
     assert ("queueInterrupted", {
         "message": "OperationalError: disk I/O error", "errorType": "OperationalError",
@@ -2105,7 +2112,7 @@ def test_detached_engine_releases_the_chrome_port_and_stops_listening(tmp_path, 
     assert studio.obs.closed.is_set() and studio.calendars.closed.is_set()
 
 
-def test_queue_requests_summaries_finished_by_an_engine_without_its_app(archive):
+def test_queue_requests_summaries_finished_by_an_engine_without_its_app(archive, monkeypatch):
     store, jobs, emitted = archive
     states = {
         "a" * 32: {"state": "review", "diarization_state": "ready", "summary_requested": 1},
@@ -2117,12 +2124,20 @@ def test_queue_requests_summaries_finished_by_an_engine_without_its_app(archive)
             id=job_id, title="Recording", source="meeting.wav", ended=None,
             started="2026-01-14T10:00:00+00:00", origin="file", **fields,
         )
-    jobs.start()
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline and not emitted:
-        time.sleep(0.05)
-    time.sleep(1.5)
 
+    second_pass = Event()
+
+    first_pass = iter([True])
+
+    def idle():
+        if next(first_pass, False):
+            jobs.wake.set()
+        else:
+            second_pass.set()
+
+    monkeypatch.setattr(store, "claim", idle)
+    jobs.start()
+    assert second_pass.wait(30)
     assert emitted == [("summaryDue", {"id": "a" * 32, "summarize": True})]
 
 
