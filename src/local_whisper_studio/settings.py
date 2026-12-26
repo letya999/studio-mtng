@@ -24,6 +24,7 @@ SUPPORTED_EXTENSIONS = {
     ".mkv",
 }
 
+INFERENCE_THREADS = min(4, os.cpu_count() or 1)
 DEFAULT_MODEL = os.getenv("LWS_DEFAULT_MODEL", "gigaam-v3-e2e-rnnt")
 DEFAULT_QUANTIZATION = os.getenv("LWS_DEFAULT_QUANTIZATION", "int8") or None
 

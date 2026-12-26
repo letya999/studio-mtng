@@ -26,6 +26,7 @@
   const itemElapsed = $derived(Math.max(0, elapsed - panel.agenda_started))
   const liveStatus = $derived(live?.state === 'lagging' ? words.meetingLiveLag
     : live?.state === 'warming' ? words.meetingLiveWarming
+    : live?.state === 'disabled' ? words.meetingLiveDisabled
     : !live || live.state === 'unavailable' ? words.meetingLiveUnavailable
     : !live.lines.length ? words.meetingLiveWaiting : '')
 

@@ -2,7 +2,14 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Diagnostics, persistentEvent, safeError } from './diagnostics'
+import { Diagnostics, engineErrorType, persistentEvent, safeError } from './diagnostics'
+
+test('worker errors retain the exception class without private text', () => {
+  expect(engineErrorType('sqlite3.OperationalError: private meeting')).toBe('OperationalError')
+  expect(engineErrorType('ValueError: secret')).toBe('ValueError')
+  expect(engineErrorType('Authorization: Bearer secret')).toBeUndefined()
+  expect(engineErrorType('File "/private/path"')).toBeUndefined()
+})
 
 test('logs keep only the active and previous batches across restarts', () => {
   const directory = mkdtempSync(join(tmpdir(), 'studio-logs-'))

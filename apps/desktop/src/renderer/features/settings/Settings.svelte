@@ -158,6 +158,17 @@
         </label>
       {/if}
     </div>
+    <label class="check"><input type="checkbox" checked={snapshot.settings.meeting_panel_auto ?? true}
+      onchange={(event) => preferences({ meeting_panel_auto: event.currentTarget.checked })} />
+      {words.autoMeetingPanel}
+    </label>
+    {#if snapshot.settings.capture_backend !== 'obs'}
+      <label class="check"><input type="checkbox" checked={snapshot.settings.meeting_live ?? true}
+        disabled={snapshot.recording?.active}
+        onchange={(event) => preferences({ meeting_live: event.currentTarget.checked })} />
+        {words.enableMeetingLive}
+      </label>
+    {/if}
     <label class="check"><input type="checkbox" checked={snapshot.settings.meeting_panel_protected ?? false}
       onchange={(event) => preferences({ meeting_panel_protected: event.currentTarget.checked })} />
       {words.hideMeetingPanelFromShare}

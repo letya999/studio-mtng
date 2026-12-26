@@ -13,6 +13,7 @@
   let selected = $state<number>()
   const status = $derived(live?.state === 'lagging' ? words.meetingLiveLag
     : live?.state === 'warming' ? words.meetingLiveWarming
+    : live?.state === 'disabled' ? words.meetingLiveDisabled
     : !live || live.state === 'unavailable' ? words.meetingLiveUnavailable
     : !live.lines.length ? words.meetingLiveWaiting : '')
   const end = $derived(Math.max(15, Math.ceil(elapsed / 15) * 15))

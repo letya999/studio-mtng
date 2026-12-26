@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .audio import wav_duration
 from .models import Segment, Transcript, Word
-from .settings import DEFAULT_MODEL, MODELS_DIR
+from .settings import DEFAULT_MODEL, INFERENCE_THREADS, MODELS_DIR
 
 ProgressCallback = Callable[[float, str], None]
 
@@ -17,10 +17,21 @@ def _noop_progress(_: float, __: str) -> None:
 def load_asr_model(model_name: str = DEFAULT_MODEL, quantization: str | None = None):
     """Load an onnx-asr model with Silero VAD longform and token timestamps."""
     import onnx_asr
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = INFERENCE_THREADS
+    options.inter_op_num_threads = 1
 
     model_dir = MODELS_DIR / model_name.replace("/", "_")
-    model = onnx_asr.load_model(model_name, model_dir, quantization=quantization)
-    vad = onnx_asr.load_vad("silero", MODELS_DIR / "silero-vad")
+    model = onnx_asr.load_model(
+        model_name, model_dir, quantization=quantization, sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
+    vad = onnx_asr.load_vad(
+        "silero", MODELS_DIR / "silero-vad", sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
     return model.with_vad(vad).with_timestamps()
 
 

@@ -56,9 +56,12 @@ let snapshot: Snapshot | undefined
 let trayState = ''
 let refreshing = false
 let refreshPending = false
-let recordingCommand: { start: boolean; expected?: string; result: ReturnType<typeof recordingStatus> } | undefined
-let pauseCommand: Promise<void> | undefined
-let captureNotice = ''
+const recordingSession: {
+  command?: { start: boolean; expected?: string; result: ReturnType<typeof recordingStatus> }
+  pause?: Promise<void>
+  notice: string
+  live?: LiveMeeting
+} = { notice: '' }
 let pcmProbe: 'permission' | 'active' | undefined
 let closeMcp: (() => void) | undefined
 const capture = new NativeCapture()
@@ -66,10 +69,10 @@ const callRecording = new CallRecording()
 const presentedCalls = new Set<string>()
 let browserCapture = ''
 const extensionPath = () => join(app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources'), 'meet-extension')
-let liveMeeting: LiveMeeting | undefined
 const deferred: StudioEvent[] = []
-const dictationEngine = new Engine(() => {}, () => { warmedDictationModel = undefined }, '--dictation-worker')
-const shortcutEngine = new Engine(() => {}, () => {}, '--shortcut-worker')
+const diagnostics = new Diagnostics(join(data, 'logs'))
+const dictationEngine = new Engine(diagnostics, () => {}, () => { warmedDictationModel = undefined }, '--dictation-worker')
+const shortcutEngine = new Engine(diagnostics, () => {}, () => {}, '--shortcut-worker')
 
 const methods = new Set([
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordDetected', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
@@ -92,7 +95,6 @@ const methods = new Set([
 ])
 const icon = join(app.getAppPath(), 'resources', 'icon.png')
 const liveIcon = join(app.getAppPath(), 'resources', 'icon-recording.png')
-const diagnostics = new Diagnostics(join(data, 'logs'))
 const dictationTrace = new DictationTrace(join(data, 'logs'))
 const dictationSizes = {
   button: compactWidgetSize,
@@ -101,7 +103,7 @@ const dictationSizes = {
 } satisfies Record<DictationSize, { width: number; height: number }>
 const jobId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
   ? value : undefined
-const engine = new Engine((event) => {
+const engine = new Engine(diagnostics, (event) => {
   const { id, stage, model, errorType, message } = event.data
   const failed = ['jobFailed', 'failure', 'googleAuthFailed', 'speakerSuggestionFailed',
     'materialNamingFailed', 'calendarSyncFailed', 'summaryFailed', 'queueInterrupted'].includes(event.event)
@@ -431,10 +433,12 @@ async function currentSnapshot(light = false) {
       id: result.recording.id, event: result.recording.metadata?.event_key ?? '',
     })
   }
-  if (own) result.recording.live = liveMeeting?.snapshot(nativeElapsed()) ?? { state: 'unavailable', lines: [] }
+  if (own) result.recording.live = recordingSession.live?.snapshot(nativeElapsed()) ?? {
+    state: result.settings.meeting_live === false ? 'disabled' : 'unavailable', lines: [],
+  }
   for (const call of result.calls ?? []) {
     if (callRecording.hasRecording(call.id)) call.offer = false
-    else if (!recordingCommand && callRecording.hasAttempted(call.id)) call.auto_event = null
+    else if (!recordingSession.command && callRecording.hasAttempted(call.id)) call.auto_event = null
   }
   return result
 }
@@ -473,31 +477,31 @@ function nativeElapsed() {
 async function record(start: boolean, fields: Record<string, unknown> = {}, detected?: CallStart, expected?: string) {
   if (start && closing) throw new Error('Studio Meeting is closing.')
   if (start && (pcmProbe || dictationSession)) throw new Error('Stop dictation or the microphone test before recording.')
-  if (recordingCommand) {
+  if (recordingSession.command) {
     if (detected) throw new Error('Wait for the current recording command to finish.')
-    if (recordingCommand.start === start && recordingCommand.expected === expected) return recordingCommand.result
-    await recordingCommand.result
+    if (recordingSession.command.start === start && recordingSession.command.expected === expected) return recordingSession.command.result
+    await recordingSession.command.result
     return record(start, fields, detected, expected)
   }
-  recordingCommand = { start, expected, result: changeRecording(start, fields, detected, expected) }
+  recordingSession.command = { start, expected, result: changeRecording(start, fields, detected, expected) }
   try {
-    return await recordingCommand.result
+    return await recordingSession.command.result
   } finally {
-    recordingCommand = undefined
+    recordingSession.command = undefined
     void refreshTray()
   }
 }
 
 async function changeRecording(start: boolean, fields: Record<string, unknown>, detected?: CallStart, expected?: string) {
-  await pauseCommand?.catch(() => {})
+  await recordingSession.pause?.catch(() => {})
   if (!start && capture.active) {
     if (expected && capture.active.id !== expected) return recordingStatus()
     if (widgetRecording?.id === capture.active.id) {
       widgetRecording.elapsed = nativeElapsed()
-      widgetRecording.live = liveMeeting?.snapshot(widgetRecording.elapsed)
+      if (recordingSession.live) widgetRecording.live = recordingSession.live.snapshot(widgetRecording.elapsed)
     }
-    liveMeeting?.stop()
-    liveMeeting = undefined
+    recordingSession.live?.stop()
+    recordingSession.live = undefined
     const outcome = await capture.stop()
     if (outcome?.id) await engine.call('nativeFinished', { id: outcome.id })
     if (outcome?.problem) throw outcome.problem
@@ -515,28 +519,28 @@ async function changeRecording(start: boolean, fields: Record<string, unknown>, 
     if (Object.keys(metadata).length) await updateRecordingMetadata(metadata)
     return recordingStatus()
   }
-  if (start) captureNotice = ''
+  if (start) recordingSession.notice = ''
   if (start && fresh.recording?.backend === 'native') {
     const mode = fresh.settings.capture_mode ?? 'screen'
     if (!main || (detected?.automatic && mode === 'screen' && !main.isFocused())) showMain()
     if (!main) throw new Error('Open the main window to start recording.')
     const model = selectedDictationModel(fresh)
-    if (model?.ready && !model.downloading) {
-      liveMeeting = new LiveMeeting(dictationEngine, model.id, (event, value) => {
+    if (fresh.settings.meeting_live !== false && model?.ready && !model.downloading) {
+      recordingSession.live = new LiveMeeting(dictationEngine, model.id, (event, value) => {
         diagnostics.write('system', 'meeting.live.' + event, { durationMs: value, model: model.id })
       })
     }
     try {
       await capture.start(main.webContents, fresh.paths.recordings, mode, mode === 'screen' && process.platform === 'win32',
-        metadata, fresh.settings.audio_input, Boolean(liveMeeting))
+        metadata, fresh.settings.audio_input, Boolean(recordingSession.live))
       const active = capture.active
       if (active?.started) syncMeetingWidget({
         active: true, id: active.id, backend: 'native', started: active.started, metadata: active.metadata,
         mode, loopback: mode === 'screen' && process.platform === 'win32',
-      }, Boolean(detected))
+      }, Boolean(detected), fresh.settings.meeting_panel_auto ?? true)
     } catch (error) {
-      liveMeeting?.stop()
-      liveMeeting = undefined
+      recordingSession.live?.stop()
+      recordingSession.live = undefined
       throw error
     }
   } else if (!start && fresh.obs.recording) {
@@ -546,7 +550,7 @@ async function changeRecording(start: boolean, fields: Record<string, unknown>, 
     if (detected && !started) throw new Error('OBS is already recording.')
   }
   const status = await recordingStatus()
-  syncMeetingWidget(status, Boolean(detected))
+  syncMeetingWidget(status, Boolean(detected), fresh.settings.meeting_panel_auto ?? true)
   if (detected && status.active && status.id) {
     const client = fresh.calls?.find((call) => call.id === detected.id)?.client ?? ''
     callRecording.started(detected.id, status.id, client, detected.automatic, detected.automatic && !metadata.event_key)
@@ -783,12 +787,13 @@ function showMeetingWidget(expand = false) {
   window.webContents.on('render-process-gone', () => window.close())
 }
 
-function syncMeetingWidget(recording: Snapshot['recording'] | { active: false }, expand = false) {
+function syncMeetingWidget(recording: Snapshot['recording'] | { active: false }, expand = false,
+                           auto = snapshot?.settings.meeting_panel_auto) {
   if (!recording?.active || !recording.id) {
     if (widgetRecording?.active && !capture.active?.started) {
       widgetEndTime = widgetRecording.elapsed ?? meetingWidgetState().elapsed
       widgetRecording.active = false
-      if (widgetRecording.live) {
+      if (widgetRecording.live && widgetRecording.live.state !== 'disabled') {
         widgetRecording.live = { ...widgetRecording.live, state: 'ready',
           lines: widgetRecording.live.lines.map((line) => line.draft ? { ...line, draft: false, interrupted: true } : line) }
       }
@@ -797,6 +802,7 @@ function syncMeetingWidget(recording: Snapshot['recording'] | { active: false },
   }
   const next = widgetRecording?.id !== recording.id
   widgetRecording = recording
+  if (auto === false) return
   if (!closing && expand && (!widgetExpanded || !meetingWidget?.isVisible())) showMeetingWidget(true)
   else if (next && !closing && !meetingWidget?.isVisible()) {
     if (meetingWidget && widgetExpanded) resizeMeetingWidget(false)
@@ -819,8 +825,8 @@ function meetingWidgetState(): MeetingWidgetState {
     id: recording.id,
     title: typeof recording.metadata?.title === 'string' ? recording.metadata.title : '',
     source, active: recording.active,
-    elapsed, paused: own ? capture.active?.pausedAt !== undefined : recording.paused, notice: captureNotice,
-    live: (own && liveMeeting?.snapshot(elapsed)) || recording.live,
+    elapsed, paused: own ? capture.active?.pausedAt !== undefined : recording.paused, notice: recordingSession.notice,
+    live: (own && recordingSession.live?.snapshot(elapsed)) || recording.live,
   }
 }
 
@@ -838,17 +844,17 @@ async function meetingWidgetCommand(command: MeetingWidgetCommand) {
       return meetingWidgetState()
     case 'pause':
     case 'resume': {
-      if (!id || command.id !== id || !state.active || recordingCommand || pauseCommand) return state
+      if (!id || command.id !== id || !state.active || recordingSession.command || recordingSession.pause) return state
       const paused = command.action === 'pause'
-      pauseCommand = capture.active?.id === id
+      recordingSession.pause = capture.active?.id === id
         ? capture.pause(paused) : engine.call<void>('obsPause', { capture_id: id, paused })
       try {
-        await pauseCommand
+        await recordingSession.pause
         if (paused) callRecording.keepOpen(id)
         syncMeetingWidget(await recordingStatus())
         diagnostics.write('system', paused ? 'recording.paused' : 'recording.resumed', { job: id })
         return meetingWidgetState()
-      } finally { pauseCommand = undefined }
+      } finally { recordingSession.pause = undefined }
     }
     case 'stop':
       if (id && command.id === id && state.active) await userCommand('recordStop', { id })
@@ -899,7 +905,7 @@ async function meetingWidgetCommand(command: MeetingWidgetCommand) {
 }
 
 function armDictation() {
-  if (closing || pcmProbe || capture.active || recordingCommand || dictationSession || snapshot?.recording?.active) {
+  if (closing || pcmProbe || capture.active || recordingSession.command || dictationSession || snapshot?.recording?.active) {
     diagnostics.write('system', 'dictation.start.blocked', { reason: 'captureBusy' })
     throw new Error('Stop the current recording or microphone test first.')
   }
@@ -1101,7 +1107,7 @@ async function refreshTray() {
     snapshot = await currentSnapshot(true)
     warmDictationModel(snapshot)
     if (snapshot.settings.dictation_widget && !dictation) showDictation(false)
-    if (!closing && !recordingCommand && !dictationSession && !pcmProbe) {
+    if (!closing && !recordingSession.command && !dictationSession && !pcmProbe) {
       const action = callRecording.action(snapshot)
       if (action) {
         try {
@@ -1112,7 +1118,7 @@ async function refreshTray() {
           else if ('link' in action) {
             const metadata = await engine.call<Record<string, unknown>>('detectedRecording', action.link)
             const current = capture.active?.metadata ?? snapshot.recording?.metadata
-            if (!recordingCommand && !current?.event_key && metadata.event_key) {
+            if (!recordingSession.command && !current?.event_key && metadata.event_key) {
               if (current?.title !== callRecording.owner?.client) delete metadata.title
               await updateRecordingMetadata(metadata)
               callRecording.linked()
@@ -1192,7 +1198,7 @@ async function finishBeforeQuit() {
   if (closing) return
   closing = true
   try {
-    const openRecording = await recordingCommand?.result.catch(() => undefined) ?? snapshot?.recording
+    const openRecording = await recordingSession.command?.result.catch(() => undefined) ?? snapshot?.recording
     if (capture.active || (openRecording?.active && openRecording.id)) {
       await record(false)
     }
@@ -1208,10 +1214,10 @@ async function finishBeforeQuit() {
 
 function stopCapture(reason: string, continuing = false) {
   const active = capture.active
-  if (!active || recordingCommand?.start === false) return
+  if (!active || recordingSession.command?.start === false) return
   diagnostics.write('system', 'recording.inputEnded', { reason, continuing, job: active.id }, 'error')
   const words = wordsFor(snapshot?.settings.locale)
-  captureNotice = continuing ? words.recordingInputLost : words.recordingInterrupted
+  recordingSession.notice = continuing ? words.recordingInputLost : words.recordingInterrupted
   if (continuing) return
   void userCommand('recordStop', { id: active.id }).catch((error: Error) => {
     main?.webContents.send('studio:event', { event: 'failure', data: { message: error.message } })
@@ -1317,7 +1323,7 @@ else {
       if (!active || active.owner !== event.sender || event.senderFrame !== active.owner.mainFrame
         || (track !== 'microphone' && track !== 'call') || !(pcm instanceof Float32Array)
         || pcm.length !== 6400 || !Number.isFinite(offset) || offset < 0) return
-      liveMeeting?.audio(track, pcm, offset)
+      recordingSession.live?.audio(track, pcm, offset)
     })
     ipcMain.on('studio:capture-ended', (event, reason: unknown, continuing: unknown) => {
       if (capture.active?.owner === event.sender && event.senderFrame === event.sender.mainFrame
@@ -1328,7 +1334,7 @@ else {
     ipcMain.handle('studio:pcm-probe', (event, start: boolean) => {
       if (event.sender !== main?.webContents || event.senderFrame !== event.sender.mainFrame
           || typeof start !== 'boolean') throw new Error('Invalid microphone test request.')
-      if (start && (pcmProbe || dictationSession || capture.active || recordingCommand || snapshot?.recording?.active)) {
+      if (start && (pcmProbe || dictationSession || capture.active || recordingSession.command || snapshot?.recording?.active)) {
         throw new Error('Stop the current recording or microphone test before starting another.')
       }
       pcmProbe = start ? 'permission' : undefined

@@ -55,6 +55,11 @@ export function safeError(message: string) {
     .trim().slice(0, 400)
 }
 
+// stderr can contain transcripts, credentials and file names. Keep exception types only.
+export function engineErrorType(line: string) {
+  return /^(?:[\w.]+\.)?([A-Za-z]\w{0,60}(?:Error|Exception)|KeyboardInterrupt):/.exec(line.trim())?.[1]
+}
+
 export function persistentEvent(event: string, level: DiagnosticEntry['level']) {
   return event !== 'sync' || level !== 'info'
 }

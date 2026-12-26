@@ -3,11 +3,9 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import os
 import re
 import shutil
 import tempfile
-import time
 import wave
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -31,13 +29,13 @@ from .calendar import infer_media_interval, moment, utc
 from .diarization_runner import run_diarization_process
 from .dictation_models import bundled_catalog, import_package, model_path, refresh_packages
 from .dictation_models import catalog as dictation_catalog
+from .queue_worker import Cancelled, work
 from .speakers import (
     carry_line_edits,
     carry_names,
     clean_email,
     clean_name,
     person_key,
-    prepare_voice_profiles,
     voice_clips,
     voice_suggestions,
 )
@@ -50,10 +48,6 @@ AUX_MODELS = {
     "wespeaker_en_voxceleb_resnet34_LM.onnx": "embedding",
 }
 SILENT_AUDIO = "This audio track is silent. Check the microphone or choose another audio track."
-
-
-class Cancelled(Exception):
-    pass
 
 
 def media_stem(job: Record) -> str:
@@ -147,7 +141,8 @@ class Jobs:
                 duration = wav_duration(audio)
                 if duration:
                     self._remember_duration(job, duration)
-        self.thread = Thread(target=self._work, daemon=True)
+        self.closed = Event()
+        self.thread = Thread(target=work, args=(self,), daemon=True)
 
     def start(self) -> None:
         for marker in self.paths.recordings_dir.glob("*/capture.json"):
@@ -162,6 +157,8 @@ class Jobs:
         self.thread.start()
 
     def close(self) -> None:
+        self.closed.set()
+        self.wake.set()
         with self.process_lock:
             processes = list(self.diarization_processes)
         for process in processes:
@@ -814,80 +811,6 @@ class Jobs:
     def running_material(self) -> set[str]:
         with self.material_lock:
             return set(self.processing)
-
-    def _work(self) -> None:
-        reported = ""
-        while True:
-            try:
-                # Only this thread claims jobs, so a job it still owns here was interrupted.
-                self.store.recover(stopped=os.getpid())
-                self._run_queue()
-            except Exception as exc:
-                # One failed database call must not leave every recording queued until restart.
-                message = f"{type(exc).__name__}: {exc}"
-                if message != reported:
-                    reported = message
-                    self.emit("queueInterrupted", {
-                        "message": message, "errorType": type(exc).__name__,
-                    })
-                time.sleep(1)
-
-    def _run_queue(self) -> None:
-        catch_up = True
-        while True:
-            foreign = self.store.has_foreign_work()
-            if catch_up and not foreign:
-                # An engine that outlived its app cannot ask the app for these summaries.
-                for id in self.store.summaries_due():
-                    self.emit("summaryDue", {"id": id, "summarize": True})
-            catch_up = foreign
-            with self.material_lock:
-                job = None if foreign else self.store.claim()
-                if job is not None:
-                    self.processing.add(job["id"])
-            if job is not None:
-                try:
-                    self._process(job)
-                except Cancelled:
-                    continue
-                except Exception as exc:
-                    message = str(exc)
-                    if self.store.patch(
-                        job["id"], expected="running", state="failed", error=message
-                    ):
-                        failed = self.store.job(job["id"])
-                        self.emit("jobFailed", {
-                            "id": job["id"], "message": message, "stage": failed["stage"],
-                            "errorType": type(exc).__name__, "model": job["model"],
-                        })
-                finally:
-                    with self.material_lock:
-                        self.processing.discard(job["id"])
-                continue
-            with self.material_lock:
-                diarization = None if foreign else self.store.claim_diarization()
-                if diarization is not None:
-                    self.processing.add(diarization["id"])
-            if diarization is not None:
-                try:
-                    self._diarize(diarization)
-                finally:
-                    with self.material_lock:
-                        self.processing.discard(diarization["id"])
-                continue
-            with self.process_lock:
-                recognition = None if foreign else next(iter(self.recognition_jobs), None)
-            if recognition:
-                self._recognize_saved(recognition)
-                continue
-            if not foreign and not self.wake.is_set() and self.voice_profiles_dirty.is_set():
-                self.voice_profiles_dirty.clear()
-                with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError):
-                    if not prepare_voice_profiles(self.store, self.paths, self.wake.is_set):
-                        self.voice_profiles_dirty.set()
-            self.store.recover()
-            self.wake.wait(1)
-            self.wake.clear()
 
     def _write_speech(self, job_id: str, raw: Record) -> None:
         base = self.paths.outputs_dir / job_id

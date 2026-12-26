@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from .models import Segment, Word
-from .settings import MODELS_DIR
+from .settings import INFERENCE_THREADS, MODELS_DIR
 
 SEGMENTATION_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -82,11 +82,14 @@ def apply_diarization(
     seg_model, emb_model = _ensure_models()
     config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
         segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            num_threads=INFERENCE_THREADS, provider="cpu",
             pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(
                 model=str(seg_model), window_shift_ratio=0.1
             ),
         ),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(emb_model)),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(emb_model), num_threads=INFERENCE_THREADS, provider="cpu",
+        ),
         clustering=sherpa_onnx.FastClusteringConfig(
             num_clusters=num_speakers, threshold=0.5
         ),

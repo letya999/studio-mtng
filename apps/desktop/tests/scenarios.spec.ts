@@ -613,6 +613,24 @@ test('empty meeting exposes only applicable actions and keeps its calendar provi
   await expect(page.getByRole('menuitem', { name: words.attachTranscriptFile })).toBeVisible()
 })
 
+test('panel auto-open and live transcription can be turned off independently', async ({ page }) => {
+  await page.getByRole('button', { name: words.settings, exact: true }).click()
+  const recording = page.getByRole('button', { name: words.recordingMode, exact: true })
+  await recording.click()
+  const panel = page.getByRole('checkbox', { name: words.autoMeetingPanel })
+  const live = page.getByRole('checkbox', { name: words.enableMeetingLive })
+  await expect(panel).toBeChecked()
+  await panel.uncheck()
+  await expect(live).toBeChecked()
+  await live.uncheck()
+  await expect.poll(() => page.evaluate(() => window.testHarness.snapshot.settings))
+    .toMatchObject({ meeting_panel_auto: false, meeting_live: false })
+  await page.getByRole('button', { name: words.appearance, exact: true }).click()
+  await recording.click()
+  await expect(panel).not.toBeChecked()
+  await expect(live).not.toBeChecked()
+})
+
 test('leaving Recording settings stops the PCM microphone test', async ({ page }) => {
   await page.evaluate(() => window.testHarness.mockPcmMicrophone())
   await page.getByRole('button', { name: words.settings, exact: true }).click()

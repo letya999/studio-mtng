@@ -1965,6 +1965,34 @@ def test_recover_requeues_diarization_owned_by_an_exited_process(tmp_path):
         assert store.claim_diarization()["id"] == job_id
 
 
+def test_asr_and_vad_share_bounded_cpu_options(monkeypatch):
+    from unittest.mock import Mock
+
+    from local_whisper_studio.transcriber import load_asr_model
+
+    asr = Mock()
+    runtime = Mock()
+    monkeypatch.setitem(sys.modules, "onnx_asr", asr)
+    monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
+    load_asr_model()
+    for loader in (asr.load_model, asr.load_vad):
+        options = loader.call_args.kwargs
+        assert options["providers"] == ["CPUExecutionProvider"]
+        assert 1 <= options["sess_options"].intra_op_num_threads <= 4
+        assert options["sess_options"].inter_op_num_threads == 1
+
+
+def test_meeting_options_are_independent_booleans(tmp_path):
+    studio = Studio(tmp_path, lambda *_: None)
+    for key in ("meeting_panel_auto", "meeting_live"):
+        studio.preferences({key: False})
+        with pytest.raises(ValueError, match="meeting option"):
+            studio.preferences({key: "false"})
+    studio.preferences({"meeting_live": True})
+    assert studio.store.settings()["meeting_panel_auto"] is False
+    assert studio.store.settings()["meeting_live"] is True
+
+
 def test_queue_continues_after_a_database_error(archive, monkeypatch):
     import sqlite3
 

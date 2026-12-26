@@ -9,7 +9,7 @@ export type MeetingPanel = { id: string; series?: string | null; entries: Meetin
 export type LiveTrack = 'microphone' | 'call'
 export type LiveLine = { id: number; track: LiveTrack; offset: number; end: number; text: string
   draft?: boolean; tail?: string; interrupted?: boolean }
-export type LiveMeetingText = { state: 'warming' | 'ready' | 'lagging' | 'unavailable'; lines: LiveLine[] }
+export type LiveMeetingText = { state: 'warming' | 'ready' | 'lagging' | 'unavailable' | 'disabled'; lines: LiveLine[] }
 export type MeetingWidgetState = {
   id: string; title: string; source: string; active: boolean; elapsed: number; visible: boolean; expanded: boolean; live?: LiveMeetingText
   paused?: boolean; notice?: string
@@ -215,6 +215,8 @@ export type Preferences = {
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
   calendar_colors?: Record<string, string>
   capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
+  meeting_panel_auto?: boolean
+  meeting_live?: boolean
   meeting_panel_protected?: boolean
   call_diarize?: boolean
   detectors?: Record<string, DetectionMode>

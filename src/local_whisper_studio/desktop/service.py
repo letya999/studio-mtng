@@ -559,6 +559,8 @@ class Studio:
             "capture_backend",
             "capture_mode",
             "meeting_panel_protected",
+            "meeting_panel_auto",
+            "meeting_live",
             "call_diarize",
         }
         if not values.keys() <= allowed:
@@ -567,6 +569,9 @@ class Studio:
             raise ValueError("Choose whether to separate speakers after a detected call.")
         if type(values.get("meeting_panel_protected", False)) is not bool:
             raise ValueError("Choose whether to hide Meeting Panel from screen sharing.")
+        for key in ("meeting_panel_auto", "meeting_live"):
+            if key in values and type(values[key]) is not bool:
+                raise ValueError("Choose whether to enable this meeting option.")
         for key in ("detectors", "calendar_detectors"):
             if key in values and (
                 not isinstance(values[key], dict) or any(

@@ -3,6 +3,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { app } from 'electron'
+import { engineErrorType, type Diagnostics } from './diagnostics'
 import type { StudioEvent } from '../shared/contracts'
 
 export const repo = resolve(app.getAppPath(), '../..')
@@ -37,7 +38,8 @@ export class Engine {
   private readonly pending = new Map<number, Pending>()
   private next = 0
 
-  constructor(private readonly emit: (event: StudioEvent) => void,
+  constructor(private readonly diagnostics: Diagnostics,
+              private readonly emit: (event: StudioEvent) => void,
               private readonly onDisconnect: (error: Error) => void,
               private readonly mode?: '--dictation-worker' | '--shortcut-worker') {}
 
@@ -71,8 +73,11 @@ export class Engine {
       if (message.error) pending.reject(new Error(message.error))
       else pending.resolve(message.result)
     })
-    child.stderr.on('data', (bytes) => {
-      if (!app.isPackaged) process.stderr.write(bytes)
+    if (!app.isPackaged) child.stderr.on('data', (bytes) => process.stderr.write(bytes))
+    const worker = this.mode ?? 'main'
+    createInterface({ input: child.stderr }).on('line', (line) => {
+      const errorType = engineErrorType(line)
+      if (errorType) this.diagnostics.write('system', 'engine.stderr', { worker, errorType }, 'error')
     })
     const disconnected = (error: Error) => {
       if (this.process !== child) return
@@ -85,7 +90,10 @@ export class Engine {
       this.pending.clear()
     }
     child.on('error', disconnected)
-    child.on('close', () => disconnected(new Error('The local transcription engine stopped.')))
+    child.on('close', (code, signal) => {
+      if (code !== 0) this.diagnostics.write('system', 'engine.exit', { worker, code: code ?? undefined, signal: signal ?? undefined }, 'error')
+      disconnected(new Error('The local transcription engine stopped.'))
+    })
     child.stdin.on('error', disconnected)
     return child
   }
