@@ -6,11 +6,15 @@ import type {} from './harness'
 const covered: string[] = []
 function component(name: string, assertion: (page: Page) => Promise<void>) {
   covered.push(name)
-  test(name, async ({ page }) => {
-    await page.goto('/tests/harness.html')
-    await page.evaluate((name) => window.testHarness.render(name), name)
-    await assertion(page)
+  // Cold Vite imports on Windows can exceed the test budget before the first assertion.
+  const mounted = test.extend<{ componentPage: Page }>({
+    componentPage: [async ({ page }, use) => {
+      await page.goto('/tests/harness.html')
+      await page.evaluate((name) => window.testHarness.render(name), name)
+      await use(page)
+    }, { timeout: 120_000 }],
   })
+  mounted(name, ({ componentPage }) => assertion(componentPage))
 }
 function button(page: Page, name: string | RegExp) { return page.getByRole('button', { name, exact: typeof name === 'string' }) }
 function call(page: Page, name: string) {
@@ -374,6 +378,7 @@ component('RecordingActions', async (page) => {
 })
 
 component('RecordingMeta', async (page) => {
+  await expect(page.getByText('sample.flac')).toBeVisible()
   await expect(page.getByText('1:02:05')).toBeVisible()
   await expect(page.getByText(/Release calendar/)).toBeVisible()
   await expect(page.getByText('/test/meeting-summary.md')).toBeVisible()
@@ -555,6 +560,22 @@ component('TranscriptPane', async (page) => {
   expect((await call(page, 'assignReview'))?.fields?.value).toEqual({ person_id: 'maria' })
   await button(page, words.playChunk + ' · 00:30').click()
   expect(await call(page, 'segmentIndex')).toMatchObject({ fields: { value: 1 } })
+})
+
+component('ProcessingSettings', async (page) => {
+  const mode = page.getByRole('combobox', { name: words.processingMode })
+  await expect(page.getByLabel(words.processingAddress)).toBeHidden()
+  await mode.selectOption({ label: words.processOnServer })
+  await page.getByLabel(words.processingAddress).fill('https://studio.example.org')
+  const key = page.getByLabel(words.processingKey)
+  await key.fill('x'.repeat(32))
+  await expect(page.getByLabel(words.processingDays)).toBeHidden()
+  await page.getByLabel(words.processingFiles).selectOption({ label: words.processingVideo })
+  await expect(page.getByLabel(words.processingDays)).toHaveValue('0')
+  await button(page, words.processingVerify).click()
+  await expect(key).toHaveValue('')
+  expect((await call(page, 'configureProcessing'))?.fields)
+    .toMatchObject({ url: 'https://studio.example.org', video: true, days: 0, live: false })
 })
 
 component('Settings', async (page) => {

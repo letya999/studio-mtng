@@ -75,6 +75,7 @@ const dictationEngine = new Engine(diagnostics, () => {}, () => { warmedDictatio
 const shortcutEngine = new Engine(diagnostics, () => {}, () => {}, '--shortcut-worker')
 
 const methods = new Set([
+  'configureProcessing', 'processHere',
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordDetected', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
   'cancel', 'importHistory', 'match', 'transcript', 'names', 'people', 'addPerson', 'preload', 'authorize', 'cancelAuthorize',
   'disconnect', 'sync', 'folders', 'driveFolder', 'localFolder', 'export', 'detector', 'calendarDrive', 'exportCalendar',
@@ -525,10 +526,12 @@ async function changeRecording(start: boolean, fields: Record<string, unknown>, 
     if (!main || (detected?.automatic && mode === 'screen' && !main.isFocused())) showMain()
     if (!main) throw new Error('Open the main window to start recording.')
     const model = selectedDictationModel(fresh)
-    if (fresh.settings.meeting_live !== false && model?.ready && !model.downloading) {
-      recordingSession.live = new LiveMeeting(dictationEngine, model.id, (event, value) => {
-        diagnostics.write('system', 'meeting.live.' + event, { durationMs: value, model: model.id })
-      })
+    const remote = fresh.settings.processing?.live === true
+    if (fresh.settings.meeting_live !== false && (remote || (model?.ready && !model.downloading))) {
+      const modelId = remote ? 'server' : model!.id
+      recordingSession.live = new LiveMeeting(remote ? engine : dictationEngine, modelId, (event, value) => {
+        diagnostics.write('system', 'meeting.live.' + event, { durationMs: value, model: modelId })
+      }, remote)
     }
     try {
       await capture.start(main.webContents, fresh.paths.recordings, mode, mode === 'screen' && process.platform === 'win32',
@@ -1485,5 +1488,18 @@ else {
       .catch(() => diagnostics.write('system', 'mcp.control.unavailable', {}, 'error'))
     void refreshTray()
     setInterval(() => { void refreshTray() }, 2200).unref()
+    const recycleVerifiedVideo = async () => {
+      if (closing || !snapshot?.settings.processing?.days) return
+      try {
+        const paths = await engine.call<string[]>('verifiedVideos')
+        for (const path of paths) {
+          if (!closing && snapshot?.settings.processing?.days) await shell.trashItem(path)
+        }
+      } catch {
+        diagnostics.write('system', 'recording.retention.failed', {}, 'error')
+      }
+    }
+    setTimeout(recycleVerifiedVideo, 60_000).unref()
+    setInterval(recycleVerifiedVideo, 60 * 60_000).unref()
   })
 }

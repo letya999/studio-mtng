@@ -4,6 +4,7 @@
   import { callClients } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
+  import ProcessingSettings from './ProcessingSettings.svelte'
   import PcmProbe from './PcmProbe.svelte'
   import DictationSettings from './DictationSettings.svelte'
   import Diagnostics from './Diagnostics.svelte'
@@ -174,6 +175,7 @@
       {words.hideMeetingPanelFromShare}
     </label>
   </section>
+  <ProcessingSettings {snapshot} {words} {api} {notice} {refresh} />
   <PcmProbe {api} {words} disabled={snapshot.recording?.active} input={snapshot.settings.audio_input ?? ''}
     output={snapshot.settings.audio_output ?? ''} />
   <section>

@@ -75,3 +75,20 @@ test('drops old warm-up packets to keep the buffer bounded and accounts for a la
   expect(resets).toEqual([true, true])
   live.stop()
 })
+
+test('server live transcript uses a single private session from start to stop', async () => {
+  const requests: Record<string, unknown>[] = []
+  const engine = { call: async (method: string, fields: Record<string, unknown>) => {
+    expect(method).toBe('remoteLive')
+    requests.push(fields)
+    return { confirmed: 'hello', draft: '', boundary: false }
+  } }
+  const live = new LiveMeeting(engine as Pick<Engine, 'call'>, 'server', undefined, true)
+  live.audio('microphone', pcm, 0)
+  await tick()
+  expect(live.snapshot().lines[0].text).toBe('hello')
+  live.stop()
+  expect(requests.map((row) => row.method)).toEqual(['meetingStart', 'meetingAudio', 'meetingStop'])
+  expect(requests[0].session).toMatch(/^[0-9a-f]{32}$/)
+  expect(new Set(requests.map((row) => row.session)).size).toBe(1)
+})

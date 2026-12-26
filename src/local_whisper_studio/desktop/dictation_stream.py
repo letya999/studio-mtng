@@ -346,6 +346,25 @@ def dictation_requests() -> Iterator[tuple[dict, Event, Event]]:
         yield item
 
 
+def meeting_packet(meeting_model: CpuModel, meeting_streams: dict, args: dict) -> dict:
+    import numpy as np
+
+    channel = args["track"]
+    pcm = np.frombuffer(base64.b64decode(args["pcm"], validate=True), dtype="<f4")
+    if channel not in {"microphone", "call"} or not 0 < len(pcm) <= 8192:
+        raise ValueError("Invalid meeting audio packet.")
+    if not np.isfinite(pcm).all():
+        raise ValueError("Invalid meeting audio packet.")
+    if args.get("reset") is True or channel not in meeting_streams:
+        meeting_streams[channel] = Utterances(meeting_model)
+    speaker = meeting_streams[channel]
+    text, stable = speaker.feed(pcm)
+    confirmed, draft = partition_text(text, final=False, stable=stable)
+    return {
+        "confirmed": confirmed, "draft": draft, "boundary": speaker.stream is None,
+    }
+
+
 def serve(models_dir: Path) -> None:
     import numpy as np
 
@@ -460,20 +479,7 @@ def serve(models_dir: Path) -> None:
                     result = {"confirmed": "", "draft": "", "target": delivery.status,
                               "model": model.label, "language": stream.language}
             elif method == "meetingAudio" and meeting_model is not None:
-                channel = args["track"]
-                pcm = np.frombuffer(base64.b64decode(args["pcm"], validate=True), dtype="<f4")
-                if channel not in {"microphone", "call"} or not 0 < len(pcm) <= 8192:
-                    raise ValueError("Invalid meeting audio packet.")
-                if not np.isfinite(pcm).all():
-                    raise ValueError("Invalid meeting audio packet.")
-                if args.get("reset") is True or channel not in meeting_streams:
-                    meeting_streams[channel] = Utterances(meeting_model)
-                speaker = meeting_streams[channel]
-                text, stable = speaker.feed(pcm)
-                confirmed, draft = partition_text(text, final=False, stable=stable)
-                result = {
-                    "confirmed": confirmed, "draft": draft, "boundary": speaker.stream is None,
-                }
+                result = meeting_packet(meeting_model, meeting_streams, args)
             elif method == "meetingStop":
                 meeting_streams.clear()
                 meeting_model = None

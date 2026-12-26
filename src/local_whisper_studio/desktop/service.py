@@ -40,6 +40,7 @@ from .google import Google, GoogleError, save_secret, secret
 from .jobs import Jobs, copy_safe, material_name, md5_file, media_stem, rename_material
 from .obs import OBS, local_obs, obs_host
 from .plugin_package import read_plugin
+from .remote import Remote, configure, digest
 from .store import Record, Store
 from .summaries import Summaries
 
@@ -1486,6 +1487,61 @@ class Studio:
                     "wasm": b64encode(module).decode("ascii")}
         return metadata
 
+    def verified_videos(self) -> list[str]:
+        policy = self.store.settings().get("processing", {})
+        if not policy.get("days") or not policy.get("video") or self.uploading:
+            return []
+        jobs = self.store.jobs()
+        ready = []
+        for job in jobs:
+            receipt = job["remote"]
+            key = receipt.get("original")
+            if (not key or not receipt.get("days") or receipt.get("url") != policy["url"]
+                    or job["origin"] != "native" or job["capture_state"] != "complete"
+                    or job["state"] not in {"ready", "review"} or not job.get("result")
+                    or job["diarization_state"] not in {"off", "ready"}
+                    or not re.fullmatch(r"[a-f0-9]{32}", job["id"])
+                    or not self._removable_video(job)
+                    or not Path(job["result"]).is_file()
+                    or time.time() < receipt["verified"] + max(
+                        policy["days"], receipt["days"]
+                    ) * 86400):
+                continue
+            path = Path(job["source"])
+            folder = self.paths.recordings_dir.resolve() / job["id"]
+            if path.resolve() != path or path.parent != folder or any(
+                other["id"] != job["id"] and self.jobs._media_path(other) == path
+                for other in jobs
+            ):
+                continue
+            before = path.stat()
+            server = Remote(policy["url"])
+            if (server.request("/files/video/" + key, timeout=90).get("sha256") != key
+                    or digest(path) != key):
+                continue
+            after = path.stat()
+            if (os.path.samestat(before, after) and before.st_mtime_ns == after.st_mtime_ns
+                    and before.st_size == after.st_size and not path.is_symlink()
+                    and not self.uploading and self.store.job(job["id"]) == job
+                    and self.store.settings().get("processing") == policy):
+                ready.append(str(path))
+                break
+        return ready
+
+    def remote_live(self, session: str, method: str, args: Record) -> Record:
+        if method == "meetingStart":
+            settings = self.store.settings().get("processing", {})
+            if not settings.get("live"):
+                raise ValueError("Server live transcription is disabled.")
+            self.live_server = Remote(settings["url"])
+        return self.live_server.request("/live", {
+            "session": session, "method": method, "args": args,
+        }, timeout=40 if method == "meetingStart" else 4)
+
+    def process_here(self, id: str) -> None:
+        self.store.process_here(id)
+        self.jobs.wake.set()
+
     def dispatch(self, name: str, args: Record) -> object:
         methods = {
             "snapshot": self.snapshot,
@@ -1497,6 +1553,10 @@ class Studio:
             "recordingAgenda": self.recording_agenda,
             "meetingAnnotation": self.meeting_annotation,
             "preferences": self.preferences,
+            "configureProcessing": lambda **values: configure(self.store, **values),
+            "remoteLive": self.remote_live,
+            "processHere": self.process_here,
+            "verifiedVideos": self.verified_videos,
             "obsStart": self.obs_begin,
             "obsStop": self.obs.stop,
             "obsPause": self.obs.pause,
@@ -1625,7 +1685,10 @@ def serve(data: Path) -> None:
         "calendarWrite", "calendarLink", "calendarConnection",
         "calendarRemoveConnection", "disconnect",
     }
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar") as calendar_worker:
+    with (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar") as calendar_worker,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="live") as live_worker,
+    ):
         for line in sys.stdin:
             try:
                 message = json.loads(line)
@@ -1635,7 +1698,11 @@ def serve(data: Path) -> None:
             except (ValueError, KeyError, TypeError) as exc:
                 send({"id": None, "error": str(exc)})
                 continue
-            if method in calendar_commands:
+            if method in {"remoteLive", "configureProcessing"}:
+                live_worker.submit(respond, message)
+            elif method == "verifiedVideos":
+                Thread(target=respond, args=(message,), daemon=True).start()
+            elif method in calendar_commands:
                 calendar_worker.submit(respond, message)
             else:
                 respond(message)

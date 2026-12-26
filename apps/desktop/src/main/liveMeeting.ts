@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { LiveLine, LiveMeetingText, LiveTrack } from '../shared/contracts'
 import type { Engine } from './engine'
 
@@ -23,11 +24,24 @@ export class LiveMeeting {
   private overflow = false
 
   constructor(private readonly engine: Pick<Engine, 'call'>, model: string,
-    private readonly report: (event: string, value: number) => void = () => {}) {
-    void engine.call('meetingStart', { model }).then(() => {
+    private readonly report: (event: string, value: number) => void = () => {}, remote = false) {
+    if (remote) this.session = randomUUID().replaceAll('-', '')
+    this.start(model)
+  }
+
+  private readonly session?: string
+
+  private request<T>(method: string, args: Record<string, unknown> = {}) {
+    return this.session
+      ? this.engine.call<T>('remoteLive', { method, session: this.session, args })
+      : this.engine.call<T>(method, args)
+  }
+
+  private start(model: string) {
+    void this.request('meetingStart', { model }).then(() => {
       if (this.closed) return
       this.state = 'ready'
-      report('model.ready', Math.round(performance.now() - this.timestamp))
+      this.report('model.ready', Math.round(performance.now() - this.timestamp))
       void this.drain()
     }).catch(() => { this.fail() })
   }
@@ -74,7 +88,7 @@ export class LiveMeeting {
         confirmed: '', text: '', draft: '' }
       this.tracks.set(track, row)
     }
-    const update = await this.engine.call<{ confirmed: string; draft: string; boundary: boolean }>('meetingAudio', {
+    const update = await this.request<{ confirmed: string; draft: string; boundary: boolean }>('meetingAudio', {
       track, reset, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'),
     })
     if (this.closed) return
@@ -123,13 +137,18 @@ export class LiveMeeting {
   private fail() {
     this.queue.length = 0
     if (this.closed) return
-    this.state = 'unavailable'
+    if (this.session) {
+      for (const [track, row] of this.tracks) this.finish(track, row, true)
+      this.tracks.clear()
+      this.state = 'warming'
+      setTimeout(() => { if (!this.closed) this.start('server') }, 3000)
+    } else this.state = 'unavailable'
     this.report('unavailable', Math.round(performance.now() - this.timestamp))
   }
 
   stop() {
     this.closed = true
     this.queue.length = 0
-    void this.engine.call('meetingStop').catch(() => {})
+    void this.request('meetingStop').catch(() => {})
   }
 }

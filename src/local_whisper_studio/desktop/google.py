@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import json
 import re
@@ -18,34 +17,14 @@ from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
 from .calendar_plugins import GOOGLE_PLUGIN, CalendarPlugins
+from .credentials import remove_secret, save_secret, secret
 from .jobs import md5_file
 from .store import Record, Store
 
 DRIVE = "https://www.googleapis.com/drive/v3"
 UPLOAD = "https://www.googleapis.com/upload/drive/v3"
 TOKEN = "https://oauth2.googleapis.com/token"
-SERVICE = "studio-mtng"
 INSUFFICIENT_SCOPE = "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
-
-
-def secret(key: str) -> str:
-    import keyring
-
-    return keyring.get_password(SERVICE, key) or ""
-
-
-def save_secret(key: str, value: str) -> None:
-    import keyring
-
-    keyring.set_password(SERVICE, key, value)
-
-
-def remove_secret(key: str) -> None:
-    import keyring
-    from keyring.errors import PasswordDeleteError
-
-    with contextlib.suppress(PasswordDeleteError):
-        keyring.delete_password(SERVICE, key)
 
 
 class GoogleError(RuntimeError):

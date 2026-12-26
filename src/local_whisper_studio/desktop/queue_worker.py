@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
+from threading import Thread
 from typing import TYPE_CHECKING
 
+from .remote import Offline
 from .speakers import prepare_voice_profiles
 
 if TYPE_CHECKING:
@@ -14,7 +17,15 @@ class Cancelled(Exception):
     pass
 
 
+def _heartbeat(jobs: Jobs) -> None:
+    while not jobs.closed.wait(20):
+        if jobs.processing:
+            with contextlib.suppress(sqlite3.Error):
+                jobs.store.renew_lease()
+
+
 def work(jobs: Jobs) -> None:
+    Thread(target=_heartbeat, args=(jobs,), daemon=True).start()
     reported = ""
     while not jobs.closed.is_set():
         try:
@@ -48,6 +59,9 @@ def _run_queue(jobs: Jobs) -> None:
         if job is not None:
             try:
                 jobs._process(job)
+            except Offline:
+                jobs.store.wait_for_server(job["id"])
+                jobs.emit("sync", {})
             except Cancelled:
                 continue
             except Exception as exc:

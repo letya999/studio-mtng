@@ -6,5 +6,6 @@ export const states: Record<Job['state'], Message> = {
   failed: 'failed', review: 'review', ready: 'ready',
 }
 export const stages: Record<string, Message> = {
+  upload: 'processingUpload', offline: 'processingOffline',
   extract: 'extract', transcribe: 'transcription', diarize: 'diarization', export: 'exporting',
 }

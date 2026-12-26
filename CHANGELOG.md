@@ -2,6 +2,25 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.5.0 - 2026-12-26
+
+### Added
+
+- Turn off automatic Meeting Panel opening and live transcription independently.
+- Optionally process new jobs on a private, single-user server. Choose FLAC audio
+  or audio with the original video. Resume uploads after a disconnect and move
+  waiting jobs back to the computer from their task menu.
+- Use optional server live transcription and a server-side Chat Completions
+  provider. Recording, the library, speaker names and edits remain on the desktop.
+
+### Changed
+
+- Use up to four CPU threads for recognition and speaker separation. Log worker
+  exception types and unexpected exits without retaining raw stderr.
+- Local processing remains the default. The desktop adds queue and server columns to the
+  jobs table. Previously queued recordings remain local. Automatic video cleanup
+  is off by default and applies only to verified, built-in recordings.
+
 ## v0.4.1 - 2026-12-25
 
 ### Fixed

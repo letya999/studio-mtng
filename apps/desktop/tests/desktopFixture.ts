@@ -398,6 +398,11 @@ export const api: Desktop = {
         break
       }
       case 'match': result = snapshot.events; break
+      case 'configureProcessing': {
+        const { url, video, days, live } = fields ?? {}
+        snapshot.settings.processing = url ? { url, video, days, live } as typeof snapshot.settings.processing : {}
+        break
+      }
       case 'preferences': Object.assign(snapshot.settings, fields?.values); break
       case 'importModel':
         snapshot.models = [...snapshot.models, { ...snapshot.models[0], role: 'dictation',

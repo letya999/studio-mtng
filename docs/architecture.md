@@ -57,6 +57,32 @@ settings.
 - Imported recordings without a calendar match appear under Local recordings. When audio duration is available, the app estimates the recording start from the file modification time and the duration. The local calendar stays on this computer.
 - The player requests byte ranges from the normalized WAV and shows position, duration, and remaining time. The queue separately shows overall job progress and processed audio time.
 
+## Optional single-user processing server
+
+Local processing is the default. Each job snapshots its processing destination
+when it enters the queue. The server credential is keyed by the validated
+origin in the operating system store. The job row contains no key. New queue
+claims use an owner ID and a two-minute lease. The worker renews active leases
+every 20 seconds. A dead process can be recovered immediately. Existing jobs
+without leases retain the process check. Server connectivity failures defer a
+job for 30 seconds so other jobs can run.
+
+The client records locally and extracts mono 16 kHz audio. The processing
+service accepts lossless FLAC and, optionally, a separate original video.
+Uploads resume at the stored byte offset. A SHA-256 match is required before
+publishing the file. Server paths use content hashes and model identifiers.
+The server runs one inference task at a time, caches results atomically and
+returns them when the client polls again. A restart can repeat unfinished
+inference. Partial uploads and completed results survive a restart. The
+desktop owns the queue, speaker names, edits and final exports.
+
+Live mode forwards bounded audio packets to a separate streaming model.
+Network loss can interrupt draft text. Local capture remains independent.
+The optional summary endpoint forwards the two chat messages to the
+administrator-configured Chat Completions provider. The server has one device
+key and no user accounts. Deploy it behind a private HTTPS reverse proxy.
+See the [setup instructions](../README.md#optional-processing-server).
+
 ## Diagnostics
 
 Settings includes a local diagnostics view and a JSON copy action. The journal keeps at most 2,000 events in two rotating JSON Lines files under the desktop data directory. Entries include timestamps, UI actions, system actions, job stages, and errors. Control identifiers are recorded without field values. Meeting titles, transcript text, credentials, and authorization URLs are excluded from the journal.

@@ -30,6 +30,7 @@ from .diarization_runner import run_diarization_process
 from .dictation_models import bundled_catalog, import_package, model_path, refresh_packages
 from .dictation_models import catalog as dictation_catalog
 from .queue_worker import Cancelled, work
+from .remote import Offline, Remote
 from .speakers import (
     carry_line_edits,
     carry_names,
@@ -504,6 +505,8 @@ class Jobs:
             state="queued",
             audio_processed=0,
             error=None,
+            remote=self.store.settings().get("processing", {}),
+            retry_at=0,
             **self.queue_fields(job, metadata or {}),
         ):
             raise ValueError("The recording changed. Refresh and try again.")
@@ -839,6 +842,8 @@ class Jobs:
                 stage_now = stage
                 self.emit("jobStage", {"id": job_id, "stage": stage, "model": job["model"]})
 
+        if job.get("remote") and job["stage"] == "offline":
+            Remote(job["remote"]["url"]).request("/health")
         progress(0.01, "extract")
         source = Path(job["source"])
         if not source.is_file() and job["renamed_to"]:
@@ -855,14 +860,18 @@ class Jobs:
             self._remember_duration(job, duration)
         if not has_audible_audio(audio):
             raise ValueError(SILENT_AUDIO)
-        with self.model_lock:
-            transcript = transcribe_audio(
-                audio,
-                model_name=job["model"],
-                quantization=DEFAULT_QUANTIZATION,
-                progress=lambda p, _: progress(0.08 + p * 0.83, "transcribe"),
-                audio_progress=audio_progress,
-            )
+        if job.get("remote"):
+            remote = Remote(job["remote"]["url"])
+            transcript = remote.transcribe(audio, source, job, progress, self.store)
+        else:
+            with self.model_lock:
+                transcript = transcribe_audio(
+                    audio,
+                    model_name=job["model"],
+                    quantization=DEFAULT_QUANTIZATION,
+                    progress=lambda p, _: progress(0.08 + p * 0.83, "transcribe"),
+                    audio_progress=audio_progress,
+                )
         if not any(segment.text.strip() for segment in transcript.segments):
             raise ValueError(
                 "No speech detected. Listen to the recording, check the model "
@@ -895,6 +904,33 @@ class Jobs:
                 "summarize": bool(job.get("summary_requested")) and diarization == "off",
             })
 
+    def _local_diarization(self, job, audio, speech, progress):
+        job_id = job["id"]
+        diarized = self.paths.outputs_dir / job_id / "diarized.json"
+        process = None
+
+        def started(child) -> None:
+            nonlocal process
+            process = child
+            with self.process_lock:
+                self.diarization_processes.add(child)
+
+        try:
+            run_diarization_process(
+                self.paths.data_dir,
+                audio,
+                speech,
+                diarized,
+                job["speaker_count"] or -1,
+                progress,
+                on_start=started,
+            )
+        finally:
+            if process is not None:
+                with self.process_lock:
+                    self.diarization_processes.discard(process)
+        return json.loads(diarized.read_text(encoding="utf-8"))
+
     def _diarize(self, job: Record) -> None:
         job_id = job["id"]
 
@@ -912,36 +948,17 @@ class Jobs:
             if not audio.is_file() or not speech.is_file():
                 raise FileNotFoundError("The transcript audio or text is missing.")
             prior = json.loads(speech.read_text(encoding="utf-8"))
-            diarized = self.paths.outputs_dir / job_id / "diarized.json"
-            process = None
-
-            def started(child) -> None:
-                nonlocal process
-                process = child
-                with self.process_lock:
-                    self.diarization_processes.add(child)
-
             self.emit("jobStage", {"id": job_id, "stage": "diarize", "model": job["model"]})
-            try:
-                run_diarization_process(
-                    self.paths.data_dir,
-                    audio,
-                    speech,
-                    diarized,
-                    job["speaker_count"] or -1,
-                    progress,
-                    on_start=started,
-                )
-            finally:
-                if process is not None:
-                    with self.process_lock:
-                        self.diarization_processes.discard(process)
-            raw = json.loads(diarized.read_text(encoding="utf-8"))
+            if job.get("remote"):
+                raw = Remote(job["remote"]["url"]).diarize(job, prior, progress)
+            else:
+                raw = self._local_diarization(job, audio, speech, progress)
             transcript = transcript_from_dict(raw)
             if len(transcript.segments) != len(prior["segments"]):
                 raise ValueError("The diarization output no longer matches the saved transcript.")
             fresh = self.store.job(job_id)
-            if fresh["diarization_state"] != "running":
+            if (fresh["diarization_state"] != "running"
+                    or fresh.get("lease_owner") not in (None, self.store.owner)):
                 raise Cancelled
             metadata = raw.setdefault("metadata", {})
             prior_edits = prior.get("metadata", {}).get("line_edits", {})
@@ -983,7 +1000,8 @@ class Jobs:
                 })
             with self.material_lock:
                 current = self.store.job(job_id)
-                if current["diarization_state"] != "running":
+                if (current["diarization_state"] != "running"
+                        or current.get("lease_owner") not in (None, self.store.owner)):
                     raise Cancelled
                 fresh["title"] = current["title"]
                 result = self._publish(fresh, raw)
@@ -1004,6 +1022,9 @@ class Jobs:
             self.emit("transcribed", {
                 "id": job_id, "review": True, "summarize": bool(current.get("summary_requested")),
             })
+        except Offline:
+            self.store.wait_for_server(job_id, diarizing=True)
+            self.emit("sync", {})
         except Cancelled:
             pass
         except Exception as exc:

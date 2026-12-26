@@ -43,6 +43,12 @@
     </button>
   {/if}
   {#if api}
+    {#if task?.stage === 'offline' && task.state === 'queued'}
+      <button type="button" role="menuitem" tabindex="-1" data-log="task.process-here"
+        onclick={() => void act(() => api.call('processHere', { id: job.id }))}>
+        <Captions />{words.processHere}
+      </button>
+    {/if}
     {#if task?.action === 'cancel'}
       <button type="button" role="menuitem" tabindex="-1" data-log="task.cancel"
         onclick={() => void act(() => api.call('cancelTask', { id: task.id }))}>

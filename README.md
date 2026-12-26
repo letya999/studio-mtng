@@ -76,6 +76,49 @@ docker compose run --rm --build local-whisper-studio /app/data/recordings/meetin
 
 The CLI writes transcripts to `data/outputs` and caches models in `data/models`. The desktop app uses the checkout’s `data/` directory in development and your platform’s application data directory when installed. OBS uses the recording folder from its own profile. See [storage and integrations](docs/architecture.md).
 
+## Optional processing server
+
+**Settings → Recording mode** has independent controls for automatically opening
+Meeting Panel and creating live text. Both start enabled. The processing mode
+defaults to this computer. Disabling live text keeps the final transcription.
+
+For a private single-user server, install FFmpeg and uv, use the same checkout,
+and unlock the operating system credential store. Run this command on the server.
+
+```sh
+uv run --extra desktop --extra diarization python -m local_whisper_studio.desktop.processing_server --files ./data/server --set-key
+```
+
+Enter a unique random key of 32–256 printable ASCII characters without spaces.
+Omit `--set-key` on subsequent starts. The service listens on `127.0.0.1:8077`.
+For another machine, use a private HTTPS reverse proxy to that port, with
+requests up to 4 MiB and timeouts long enough for model loading. Use a trusted
+certificate. Back up the files directory. The first transcription can download
+models into `data/models` or the directory set by `LWS_MODELS_DIR`.
+
+In **Settings → Recording mode → Transcription and storage**, select **Desktop and
+server**, enter the server origin and key, then verify and save. The choice
+applies to new jobs. The client records locally and uploads FLAC audio. Including
+the original video sends the entire file, including all audio tracks. After a
+connection failure, the queue retries every 30 seconds. To switch a waiting job
+to this computer, use its menu. Already uploaded data stays on the server.
+
+- Local video retention is unlimited by default. A positive day count applies
+  to new built-in recordings with video upload. While the desktop is open, it
+  periodically checks eligibility and verifies both copies before moving the
+  local original to the trash. Imported files and OBS originals are excluded.
+  The local audio used for playback remains. Server filenames appear in the
+  recording details. A `.video` file contains the original bytes.
+- For optional server live text, install a streaming dictation model in the
+  server model directory first. Enable live text and server audio streaming.
+  A connection loss can leave gaps in the preview. The final transcript always
+  uses the recording.
+- To use the server for summaries, also pass `--summary-url https://provider.example`
+  on setup and every start. Supply the provider key during setup. Configure a
+  Chat Completions agent on the desktop with the processing server origin,
+  server key and provider model name. The server sends the prompt and transcript
+  to that provider only when this agent is used.
+
 ## Plugins and development
 
 - [Plugin catalog](plugins/README.md) for Google Calendar, Yandex Calendar, Bitrix24, and AI harnesses.

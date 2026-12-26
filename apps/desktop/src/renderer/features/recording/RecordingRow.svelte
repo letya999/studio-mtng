@@ -25,6 +25,8 @@
       : task.state === 'running' ? words.summaryRunning
       : task.state === 'failed' ? words.summaryFailed
       : task.state === 'pending' ? words.queued : words.pending
+    : task.stage === 'offline' && task.state === 'queued' ? words.processingOffline
+    : task.stage === 'upload' && task.state === 'running' ? words.processingUpload
     : task.diarization_state === 'running' && task.stage === 'identify' ? words.recognizingSpeakers
     : task.diarization_state === 'running'
       ? words.diarization + ' · ' + Math.round((task.diarization_progress ?? 0) * 100) + '%'

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from .speakers import person_key
 
@@ -50,8 +51,12 @@ _JOB_COLUMNS = {
     "diarization_progress",
     "summary_requested",
     "worker_pid",
+    "remote",
+    "retry_at",
+    "lease_owner",
+    "lease_until",
 }
-_JOB_JSON = {"attendees", "attendee_contacts", "names", "overrides"}
+_JOB_JSON = {"attendees", "attendee_contacts", "names", "overrides", "remote"}
 
 
 def pid_alive(pid: int | None) -> bool:
@@ -100,6 +105,7 @@ def pid_alive(pid: int | None) -> bool:
 class Store:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.owner = uuid4().hex
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
@@ -219,6 +225,10 @@ class Store:
                 "summary_requested": "ALTER TABLE jobs ADD COLUMN summary_requested INTEGER "
                     "NOT NULL DEFAULT 0",
                 "worker_pid": "ALTER TABLE jobs ADD COLUMN worker_pid INTEGER",
+                "remote": "ALTER TABLE jobs ADD COLUMN remote TEXT NOT NULL DEFAULT '{}'",
+                "retry_at": "ALTER TABLE jobs ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0",
+                "lease_owner": "ALTER TABLE jobs ADD COLUMN lease_owner TEXT",
+                "lease_until": "ALTER TABLE jobs ADD COLUMN lease_until INTEGER",
             }
             for column, sql in migrations.items():
                 if column not in columns:
@@ -280,9 +290,8 @@ class Store:
                 self._patch(conn, id, metadata)
             return bool(cursor.rowcount)
 
-    @staticmethod
     def _patch(
-        conn: sqlite3.Connection, job_id: str, values: Record, expected: str | None = None
+        self, conn: sqlite3.Connection, job_id: str, values: Record, expected: str | None = None
     ) -> bool:
         if not values.keys() <= _JOB_COLUMNS:
             raise ValueError("Unknown job field")
@@ -295,6 +304,9 @@ class Store:
         if expected:
             sql += " AND state = ?"
             params.append(expected)
+            if expected == "running" and values.get("state") != "cancelled":
+                sql += " AND (lease_owner IS NULL OR lease_owner = ?)"
+                params.append(self.owner)
         return bool(conn.execute(sql, params).rowcount)
 
     def patch(self, job_id: str, *, expected: str | None = None, **values: Any) -> bool:
@@ -353,13 +365,15 @@ class Store:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("""
-                SELECT id, state, diarization_state, worker_pid FROM jobs
+                SELECT id, state, diarization_state, worker_pid, lease_owner,
+                    lease_until <= unixepoch() AS expired FROM jobs
                 WHERE state = 'running' OR diarization_state = 'running'
             """).fetchall()
             for row in rows:
-                if row["worker_pid"] != stopped and pid_alive(row["worker_pid"]):
+                interrupted = row["worker_pid"] == stopped and row["lease_owner"] == self.owner
+                if not interrupted and not row["expired"] and pid_alive(row["worker_pid"]):
                     continue
-                patches = {"worker_pid": None}
+                patches = {"worker_pid": None, "lease_owner": None, "lease_until": None}
                 if row["state"] == "running":
                     patches.update(state="queued", progress=0, audio_processed=0)
                 if row["diarization_state"] == "running":
@@ -383,35 +397,73 @@ class Store:
                     AND diarization_state IN ('off', 'ready', 'failed')
             """)]
 
+    def renew_lease(self) -> None:
+        with self.connection() as conn:
+            conn.execute("""
+                UPDATE jobs SET lease_until = unixepoch() + 120
+                WHERE lease_owner = ? AND (state = 'running' OR diarization_state = 'running')
+            """, (self.owner,))
+
     def has_foreign_work(self) -> bool:
         own = os.getpid()
         with self.connection() as conn:
             rows = conn.execute("""
-                SELECT worker_pid FROM jobs
-                WHERE state = 'running' OR diarization_state = 'running'
+                SELECT worker_pid, lease_owner FROM jobs
+                WHERE (state = 'running' OR diarization_state = 'running')
+                AND (lease_until IS NULL OR lease_until > unixepoch())
             """).fetchall()
-        return any(pid_alive(row["worker_pid"]) and row["worker_pid"] != own for row in rows)
+        return any(
+            (row["lease_owner"] != self.owner if row["lease_owner"] else row["worker_pid"] != own)
+            and pid_alive(row["worker_pid"]) for row in rows
+        )
+
+    def wait_for_server(self, id: str, *, diarizing: bool = False) -> None:
+        column = "diarization_state" if diarizing else "state"
+        with self.connection() as conn:
+            conn.execute(f"""
+                UPDATE jobs SET {column} = 'queued', worker_pid = NULL,
+                    stage = 'offline', retry_at = unixepoch() + 30
+                WHERE id = ? AND {column} = 'running' AND lease_owner = ?
+            """, (id, self.owner))
+
+    def process_here(self, id: str) -> None:
+        with self.connection() as conn:
+            changed = conn.execute("""
+                UPDATE jobs SET remote = '{}', retry_at = 0, stage = NULL
+                WHERE id = ? AND stage = 'offline'
+                    AND (state = 'queued' OR diarization_state = 'queued')
+            """, (id,))
+            if not changed.rowcount:
+                raise ValueError("The task is no longer waiting for a server.")
 
     def claim(self) -> Record | None:
         with self.connection() as conn:
             row = conn.execute("""
-                UPDATE jobs SET state = 'running', progress = 0, error = NULL, worker_pid = ?
+                UPDATE jobs SET state = 'running', progress = 0, error = NULL, worker_pid = ?,
+                    lease_owner = ?, lease_until = unixepoch() + 120
                 WHERE id = (
-                    SELECT id FROM jobs WHERE state = 'queued' ORDER BY started LIMIT 1
+                    SELECT id FROM jobs WHERE state = 'queued' AND retry_at <= unixepoch()
+                    ORDER BY started LIMIT 1
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM jobs WHERE state = 'running' OR diarization_state = 'running'
                 ) RETURNING *
-            """, (os.getpid(),)).fetchone()
+            """, (os.getpid(), self.owner)).fetchone()
         return self.job_data(row) if row else None
 
     def claim_diarization(self) -> Record | None:
         with self.connection() as conn:
             row = conn.execute("""
                 UPDATE jobs SET diarization_state = 'running', diarization_progress = 0,
-                    diarization_error = NULL, worker_pid = ?
+                    diarization_error = NULL, worker_pid = ?,
+                    lease_owner = ?, lease_until = unixepoch() + 120
                 WHERE id = (
                     SELECT id FROM jobs WHERE diarization_state = 'queued'
+                    AND retry_at <= unixepoch()
                     ORDER BY started LIMIT 1
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM jobs WHERE state = 'running' OR diarization_state = 'running'
                 ) RETURNING *
-            """, (os.getpid(),)).fetchone()
+            """, (os.getpid(), self.owner)).fetchone()
         return self.job_data(row) if row else None
 
     def patch_diarization(
@@ -433,6 +485,9 @@ class Store:
         if expected:
             sql += " AND diarization_state = ?"
             params.append(expected)
+            if expected == "running" and values.get("diarization_state") != "cancelled":
+                sql += " AND (lease_owner IS NULL OR lease_owner = ?)"
+                params.append(self.owner)
         with self.connection() as conn:
             return bool(conn.execute(sql, params).rowcount)
 

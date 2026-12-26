@@ -49,6 +49,15 @@
         {/each}
       </div>
     {/if}
+    {#if job.remote?.audio}
+      <div class="materials">
+        <small class="muted">{words.processOnServer} · {job.remote.url}</small>
+        <small class="mono material-path">{job.remote.audio}.flac</small>
+        {#if job.remote.original}
+          <small class="mono material-path">{job.remote.original}.video</small>
+        {/if}
+      </div>
+    {/if}
     {#if materials.length}
       <div class="materials">
         <small class="muted">{words.filesLocation}</small>
