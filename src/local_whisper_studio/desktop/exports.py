@@ -343,6 +343,7 @@ class Exports:
             receipt = job["remote"]
             key = receipt.get("original")
             if (not key or not receipt.get("days") or receipt.get("url") != policy["url"]
+                    or receipt.get("username") != policy.get("username")
                     or job["origin"] != "native" or job["capture_state"] != "complete"
                     or job["state"] not in {"ready", "review"} or not job.get("result")
                     or job["diarization_state"] not in {"off", "ready"}
@@ -361,7 +362,7 @@ class Exports:
             ):
                 continue
             before = path.stat()
-            server = Remote(policy["url"])
+            server = Remote.for_target(policy)
             if (server.request("/files/video/" + key, timeout=90).get("sha256") != key
                     or digest(path) != key):
                 continue

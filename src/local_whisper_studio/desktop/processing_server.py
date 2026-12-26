@@ -23,6 +23,7 @@ from ..storage import transcript_from_dict, transcript_to_dict
 from ..transcriber import transcribe_audio
 from .credentials import save_secret, secret
 from .dictation_models import bundled_catalog
+from .processing_auth import Account, LoginBusy, create_account
 from .remote import CHUNK, Remote, digest
 
 FILE = re.compile(r"/files/(audio|video)/([a-f0-9]{64})(?:/(\d{1,12})/(\d{1,12}))?")
@@ -30,9 +31,11 @@ MODELS = bundled_catalog()[1]
 
 
 class ProcessingServer(ThreadingHTTPServer):
-    def __init__(self, port: int, root: Path, token: str, summary_url: str = ""):
-        if not re.fullmatch(r"[!-~]{32,256}", token):
-            raise ValueError("Set the server key with --set-key before starting.")
+    def __init__(self, port: int, root: Path, token: str = "", summary_url: str = "",
+                 *, account: Account | None = None):
+        if (not account or summary_url) and not re.fullmatch(r"[!-~]{32,256}", token):
+            raise ValueError("Set up a processing login or a separate summary key.")
+        self.account = account
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self.token = token
@@ -190,21 +193,37 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+    def authorized(self) -> bool:
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer ") or not header.isascii():
+            return False
+        token = header[7:]
+        account = self.server.account
+        if account and not (self.path == "/v1/chat/completions" and self.server.summary_url):
+            return account.valid(token)
+        return bool(self.server.token) and secrets.compare_digest(token, self.server.token)
+
     def do_POST(self):
         try:
-            if not secrets.compare_digest(
-                self.headers.get("Authorization", ""), "Bearer " + self.server.token
-            ):
+            login = self.path == "/login" and self.server.account is not None
+            if not login and not self.authorized():
                 self.send_error(401)
                 return
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 <= size <= CHUNK or self.headers.get("Transfer-Encoding"):
+            limit = 4096 if login else CHUNK
+            if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
                 self.send_error(413)
                 return
             body = self.rfile.read(size)
             if len(body) != size:
                 raise ValueError("Truncated request")
-            if self.path == "/health":
+            if login:
+                token = self.server.account.login(json.loads(body))
+                if not token:
+                    self.send_error(401)
+                    return
+                reply = {"token": token}
+            elif self.path == "/health":
                 reply = {"protocol": 1}
             elif match := FILE.fullmatch(self.path):
                 reply = self.server.receive(match, body)
@@ -218,6 +237,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             output = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode()
+        except LoginBusy:
+            self.send_error(429)
+            return
         except (ValueError, KeyError, TypeError):
             self.send_error(400)
             return
@@ -227,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(output)))
         self.end_headers()
         with suppress(OSError):
@@ -237,11 +260,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--files", required=True, type=Path)
     parser.add_argument("--port", type=int, default=8077)
-    parser.add_argument("--set-key", action="store_true")
+    parser.add_argument("--set-login", metavar="USERNAME")
+    parser.add_argument("--set-key", action="store_true", help="Set the summary or legacy key")
     parser.add_argument("--summary-url", default="")
     args = parser.parse_args()
     if not shutil.which("ffmpeg"):
         parser.error("Install FFmpeg first.")
+    if args.set_login:
+        password = getpass("Processing password (15–256 characters): ")
+        if password != getpass("Repeat password: "):
+            parser.error("Passwords do not match.")
+        save_secret("processing-account", create_account(args.set_login, password))
     if args.set_key:
         token = getpass("Server key (32–256 characters): ")
         if not re.fullmatch(r"[!-~]{32,256}", token):
@@ -250,8 +279,10 @@ def main():
         if args.summary_url:
             from .remote import origin
             save_secret("summary:" + origin(args.summary_url), getpass("Summary API key: "))
+    record = secret("processing-account")
     with ProcessingServer(
         args.port, args.files.resolve(), secret("processing-server"), args.summary_url,
+        account=Account(record) if record else None,
     ) as server:
         print("Listening on", server.server_address, flush=True)
         server.serve_forever()

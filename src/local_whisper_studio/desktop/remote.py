@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import ssl
 import subprocess
 import time
 from contextlib import closing
@@ -14,6 +15,7 @@ from ..audio import NO_WINDOW
 from ..diarization import assign_speaker_turns
 from ..storage import transcript_from_dict, transcript_to_dict
 from .credentials import save_secret, secret
+from .processing_auth import validate_login
 
 CHUNK = 4 * 1024 * 1024
 MAX_RESULT = 64 * 1024 * 1024
@@ -39,8 +41,8 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def configure(store, *, url: str = "", token: str = "", video: bool = False,
-              days: int = 0, live: bool = False) -> None:
+def configure(store, *, url: str = "", username: str = "", password: str = "",
+              token: str = "", video: bool = False, days: int = 0, live: bool = False) -> None:
     if url == "":
         store.save_settings({"processing": {}})
         return
@@ -48,41 +50,94 @@ def configure(store, *, url: str = "", token: str = "", video: bool = False,
         days == 0 or video and 1 <= days <= 365
     ):
         raise ValueError("Choose valid server options and a retention period in days.")
-    server = Remote(url, token)
+    server = Remote(url, token, username=username, password=password)
     try:
         if server.request("/health").get("protocol") != 1:
             raise ValueError("The server does not support this version.")
     except Offline as exc:
         raise ValueError("Cannot reach the processing server. Check its address.") from exc
-    if token:
-        save_secret("processing:" + server.url, token)
-    store.save_settings({"processing": {
-        "url": server.url, "video": video, "days": days, "live": live,
-    }})
+    if password or token:
+        save_secret(server.credential_name, password or token)
+    settings = {"url": server.url, "video": video, "days": days, "live": live}
+    if username:
+        settings["username"] = username
+    store.save_settings({"processing": settings})
+
+
+class Unauthorized(ValueError):
+    pass
 
 
 class Remote:
-    def __init__(self, url: str, token: str = ""):
+    @classmethod
+    def for_target(cls, target: dict) -> Remote:
+        return cls(target["url"], username=target.get("username", ""))
+
+    def __init__(self, url: str, token: str = "", *, username: str = "", password: str = ""):
         self.url = origin(url)
-        self.token = secret("processing:" + self.url) if token == "" else token
-        if not isinstance(self.token, str) or not re.fullmatch(r"[!-~]{32,256}", self.token):
-            raise ValueError("Enter a server key of 32–256 printable ASCII characters.")
+        self.username = username
+        self.context = None
+        if username or password:
+            if token or not isinstance(username, str) or not username:
+                raise ValueError("Enter the server username and password.")
+            self.credential_name = f"processing-login:{self.url}:{username}"
+            self.password = password or secret(self.credential_name)
+            validate_login(username, self.password)
+            self.token = ""
+            if self.url.startswith("https://"):
+                # Private deployments can provision a trusted PEM for this origin only.
+                pem = secret("processing-tls:" + self.url)
+                self.context = ssl.create_default_context(cadata=pem or None)
+        else:
+            # Existing jobs and optional Chat Completions agents can use a legacy key.
+            self.credential_name = "processing:" + self.url
+            self.token = token or secret(self.credential_name)
+            if not isinstance(self.token, str) or not re.fullmatch(r"[!-~]{32,256}", self.token):
+                raise ValueError("Enter the server username and password.")
+
+    def _login(self) -> None:
+        result = self._post("/login", {"username": self.username, "password": self.password}, 20)
+        token = result.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            raise ValueError("Invalid server session.")
+        self.token = token
 
     def request(self, path: str, data: dict | bytes = b"", timeout: int = 20) -> dict:
-        url = urlsplit(self.url)
-        connection = HTTPSConnection if url.scheme == "https" else HTTPConnection
-        body = data if isinstance(data, bytes) else json.dumps(data, allow_nan=False).encode()
+        renew = bool(self.username and self.token)
+        if not self.token:
+            self._login()
         try:
-            with closing(connection(url.hostname, url.port, timeout=timeout)) as client:
-                client.request("POST", path, body, {"Authorization": "Bearer " + self.token})
+            return self._post(path, data, timeout)
+        except Unauthorized:
+            if not renew:
+                raise
+            self._login()
+            return self._post(path, data, timeout)
+
+    def _post(self, path: str, data: dict | bytes, timeout: int) -> dict:
+        url = urlsplit(self.url)
+        body = data if isinstance(data, bytes) else json.dumps(data, allow_nan=False).encode()
+        headers = {} if path == "/login" else {"Authorization": "Bearer " + self.token}
+        try:
+            connection = (
+                HTTPSConnection(url.hostname, url.port, timeout=timeout, context=self.context)
+                if url.scheme == "https"
+                else HTTPConnection(url.hostname, url.port, timeout=timeout)
+            )
+            with closing(connection) as client:
+                client.request("POST", path, body, headers)
                 response = client.getresponse()
                 if response.status in (502, 503, 504, 429):
                     raise Offline
                 if response.status == 401:
-                    raise ValueError("Check the processing server key in Settings.")
+                    if self.username:
+                        raise Unauthorized("Check the server username and password in Settings.")
+                    raise Unauthorized("Check the processing server key in Settings.")
                 if response.status != 200:
                     raise ValueError(f"Processing server returned HTTP {response.status}.")
                 raw = response.read(MAX_RESULT + 1)
+        except ssl.SSLCertVerificationError as exc:
+            raise ValueError("The processing server certificate is not trusted.") from exc
         except (OSError, HTTPException) as exc:
             raise Offline from exc
         if len(raw) > MAX_RESULT:

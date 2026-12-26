@@ -86,18 +86,21 @@ For a private single-user server, install FFmpeg and uv, use the same checkout,
 and unlock the operating system credential store. Run this command on the server.
 
 ```sh
-uv run --extra desktop --extra diarization python -m local_whisper_studio.desktop.processing_server --files ./data/server --set-key
+uv run --extra desktop --extra diarization python -m local_whisper_studio.desktop.processing_server --files ./data/server --set-login studio
 ```
 
-Enter a unique random key of 32–256 printable ASCII characters without spaces.
-Omit `--set-key` on subsequent starts. The service listens on `127.0.0.1:8077`.
+Choose a unique password of 15–256 characters at the prompt. The server
+stores a salted password verifier. Omit `--set-login studio` on subsequent
+starts. Repeat the setup command to change the login or password. The service listens on `127.0.0.1:8077`.
 For another machine, use a private HTTPS reverse proxy to that port, with
 requests up to 4 MiB and timeouts long enough for model loading. Use a trusted
 certificate. Back up the files directory. The first transcription can download
 models into `data/models` or the directory set by `LWS_MODELS_DIR`.
 
 In **Settings → Recording mode → Transcription and storage**, select **Desktop and
-server**, enter the server origin and key, then verify and save. The choice
+server**, enter the HTTPS origin, username and password, then sign in and save.
+The desktop keeps the password in the system credential store for that origin
+and username. Leave the password blank to reuse it for the same account. The choice
 applies to new jobs. The client records locally and uploads FLAC audio. Including
 the original video sends the entire file, including all audio tracks. After a
 connection failure, the queue retries every 30 seconds. To switch a waiting job
@@ -114,7 +117,8 @@ to this computer, use its menu. Already uploaded data stays on the server.
   A connection loss can leave gaps in the preview. The final transcript always
   uses the recording.
 - To use the server for summaries, also pass `--summary-url https://provider.example`
-  on setup and every start. Supply the provider key during setup. Configure a
+  on setup and every start. Add `--set-key` during setup to provide a separate
+  server key for the summary agent and the upstream provider key. Configure a
   Chat Completions agent on the desktop with the processing server origin,
   server key and provider model name. The server sends the prompt and transcript
   to that provider only when this agent is used.

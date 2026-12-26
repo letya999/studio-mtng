@@ -613,6 +613,27 @@ test('empty meeting exposes only applicable actions and keeps its calendar provi
   await expect(page.getByRole('menuitem', { name: words.attachTranscriptFile })).toBeVisible()
 })
 
+test('server sign-in remembers only the login and never reuses a password for another host', async ({ page }) => {
+  await page.getByRole('button', { name: words.settings, exact: true }).click()
+  const recording = page.getByRole('button', { name: words.recordingMode, exact: true })
+  await recording.click()
+  await page.getByLabel(words.processingMode).selectOption({ label: words.processOnServer })
+  await page.getByLabel(words.processingAddress).fill('https://studio.example.org')
+  await page.getByLabel(words.processingUsername).fill('studio')
+  const password = page.getByLabel(words.processingPassword, { exact: true })
+  await password.fill('controlled password')
+  await page.getByRole('button', { name: words.processingSignIn }).click()
+  await expect(password).toHaveValue('')
+  await expect(password).toHaveAttribute('placeholder', words.processingSavedPassword)
+  await page.getByRole('button', { name: words.appearance, exact: true }).click()
+  await recording.click()
+  await expect(page.getByLabel(words.processingUsername)).toHaveValue('studio')
+  await expect(page.getByRole('button', { name: words.processingVerify })).toBeEnabled()
+  await expect(password).toHaveValue('')
+  await page.getByLabel(words.processingAddress).fill('https://other.example.org')
+  await expect(page.getByRole('button', { name: words.processingSignIn })).toBeDisabled()
+})
+
 test('panel auto-open and live transcription can be turned off independently', async ({ page }) => {
   await page.getByRole('button', { name: words.settings, exact: true }).click()
   const recording = page.getByRole('button', { name: words.recordingMode, exact: true })

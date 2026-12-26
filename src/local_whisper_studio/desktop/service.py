@@ -279,7 +279,7 @@ class Studio:
             settings = self.store.settings().get("processing", {})
             if not settings.get("live"):
                 raise ValueError("Server live transcription is disabled.")
-            self.live_server = Remote(settings["url"])
+            self.live_server = Remote.for_target(settings)
         return self.live_server.request("/live", {
             "session": session, "method": method, "args": args,
         }, timeout=40 if method == "meetingStart" else 4)

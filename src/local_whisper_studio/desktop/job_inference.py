@@ -60,7 +60,7 @@ class JobInference:
                 self.emit("jobStage", {"id": job_id, "stage": stage, "model": job["model"]})
 
         if job.get("remote") and job["stage"] == "offline":
-            Remote(job["remote"]["url"]).request("/health")
+            Remote.for_target(job["remote"]).request("/health")
         progress(0.01, "extract")
         source = Path(job["source"])
         if not source.is_file() and job["renamed_to"]:
@@ -78,7 +78,7 @@ class JobInference:
         if not has_audible_audio(audio):
             raise ValueError(SILENT_AUDIO)
         if job.get("remote"):
-            remote = Remote(job["remote"]["url"])
+            remote = Remote.for_target(job["remote"])
             transcript = remote.transcribe(audio, source, job, progress, self.store)
         else:
             with self.jobs.model_lock:
@@ -167,7 +167,7 @@ class JobInference:
             prior = json.loads(speech.read_text(encoding="utf-8"))
             self.emit("jobStage", {"id": job_id, "stage": "diarize", "model": job["model"]})
             if job.get("remote"):
-                raw = Remote(job["remote"]["url"]).diarize(job, prior, progress)
+                raw = Remote.for_target(job["remote"]).diarize(job, prior, progress)
             else:
                 raw = self._local_diarization(job, audio, speech, progress)
             transcript = transcript_from_dict(raw)

@@ -2,6 +2,13 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.6.0 - 2026-12-26
+
+### Added
+
+- Sign in to a processing server with a username and password. The desktop
+  saves the password in the system credential store and renews expired sessions.
+
 ## v0.5.0 - 2026-12-26
 
 ### Added

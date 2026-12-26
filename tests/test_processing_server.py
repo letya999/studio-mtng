@@ -6,6 +6,7 @@ from threading import Thread
 import pytest
 
 from local_whisper_studio.desktop import processing_server, remote
+from local_whisper_studio.desktop.processing_auth import Account, LoginBusy, create_account
 from local_whisper_studio.desktop.processing_server import ProcessingServer
 from local_whisper_studio.desktop.service import Studio
 from local_whisper_studio.desktop.store import Store
@@ -184,3 +185,77 @@ def test_server_summary_uses_only_configured_upstream(tmp_path, monkeypatch):
     with ProcessingServer(0, tmp_path, KEY, "https://ai.example.org") as server:
         server.summary(json.dumps({**data, "url": "https://untrusted.example"}))
     assert received == [("https://ai.example.org", "upstream-only", "/v1/chat/completions", data)]
+
+
+def test_password_login_is_scoped_to_account_and_renews_on_restart(tmp_path, monkeypatch):
+    passwords = {}
+    monkeypatch.setattr(remote, "save_secret", passwords.__setitem__)
+    monkeypatch.setattr(remote, "secret", lambda name: passwords.get(name, ""))
+    password = "a synthetic Пароль 42"
+    record = create_account("studio", password)
+    assert password not in record
+    account = Account(record)
+    studio = Studio(tmp_path / "profile", lambda *_: None)
+    with ProcessingServer(0, tmp_path / "storage", account=account) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            settings = {"url": url, "username": "studio"}
+            with pytest.raises(remote.Unauthorized):
+                remote.Remote(url, KEY).request("/health")
+            for invalid in ({"username": "guest"}, {"password": "incorrect password"}):
+                with pytest.raises(remote.Unauthorized):
+                    studio.dispatch("configureProcessing", {
+                        **settings, "password": password, **invalid,
+                    })
+            assert not passwords and not studio.store.settings().get("processing")
+            studio.dispatch("configureProcessing", {**settings, "password": password})
+            assert list(passwords.values()) == [password]
+            studio.dispatch("configureProcessing", settings)
+            target = studio.store.settings()["processing"]
+            assert target["username"] == "studio"
+            client = remote.Remote.for_target(target)
+            assert client.request("/health") == {"protocol": 1}
+            old = client.token
+            server.account = Account(record)
+            assert client.request("/health") == {"protocol": 1}
+            assert old != client.token
+            with pytest.raises(remote.Unauthorized):
+                remote.Remote(url, old).request("/health")
+            studio.store.add_job(id="b" * 32, source="test.wav", title="Test", origin="file",
+                                 started="2026-12-24T10:00:00Z", ended=None)
+            studio.jobs.queue("b" * 32)
+            job = studio.store.claim()
+            assert job["remote"] == target
+            assert password not in json.dumps(job, ensure_ascii=False)
+            assert client.token not in json.dumps(studio.store.settings())
+            with pytest.raises(ValueError):
+                remote.Remote.for_target({**target, "username": "other"})
+            with pytest.raises(ValueError):
+                remote.Remote.for_target({**target, "url": "http://127.0.0.1:7777"})
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_expired_login_and_failed_attempt_limit(monkeypatch):
+    from types import SimpleNamespace
+
+    import local_whisper_studio.desktop.processing_auth as auth
+
+    monkeypatch.setattr(auth, "_derive", lambda password, salt: password.encode().ljust(32))
+    now = [42]
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    creds = {"username": "user", "password": "only for testing"}
+    account = Account(create_account(**creds))
+    token = account.login(creds)
+    assert account.valid(token)
+    now[0] += 3601
+    assert not account.valid(token)
+    for _ in range(6):
+        assert not account.login({**creds, "password": "wrong test password"})
+    with pytest.raises(LoginBusy):
+        account.login(creds)
+    now[0] += 61
+    assert account.login(creds)

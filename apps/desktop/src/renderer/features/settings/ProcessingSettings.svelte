@@ -10,7 +10,12 @@
 
   let enabled = $state(false)
   let url = $state('')
-  let token = $state('')
+  let username = $state('')
+  let password = $state('')
+  const saved = $derived(Boolean(username.trim()) && username.trim() === snapshot.settings.processing?.username
+    && url.trim() === snapshot.settings.processing?.url)
+  const missingLogin = $derived(!url.trim() || !username.trim() || (!password && !saved)
+    || (password.length > 0 && [...password].length < 15))
   let video = $state(false)
   let days = $state(0)
   let live = $state(false)
@@ -22,6 +27,7 @@
     const target = snapshot.settings.processing
     enabled = Boolean(target?.url)
     url = target?.url ?? ''
+    username = target?.username ?? ''
     video = target?.video ?? false
     days = target?.days ?? 0
     live = target?.live ?? false
@@ -31,11 +37,15 @@
     busy = true
     try {
       await api.call('configureProcessing', enabled
-        ? { url: url.trim(), token, video, days: video ? days : 0, live } : {})
-      token = ''
+        ? { url: url.trim(), username: username.trim(), password, video, days: video ? days : 0, live } : {})
+      password = ''
       await refresh()
       notice(words.processingSaved)
-    } catch (error) { notice((error as Error).message, true) }
+    } catch (error) {
+      const message = (error as Error).message
+      notice(message.includes('server username and password') ? words.processingLoginError
+        : message.includes('server certificate') ? words.processingCertError : message, true)
+    }
     finally { busy = false }
   }
 </script>
@@ -50,12 +60,16 @@
       </select>
     </label>
     {#if enabled}
+      <label class="field">{words.processingAddress}
+        <input type="url" bind:value={url} placeholder="https://studio.example.org" oninput={() => password = ''} />
+      </label>
       <div class="form-grid">
-        <label class="field">{words.processingAddress}
-          <input type="url" bind:value={url} placeholder="https://studio.example.org" />
+        <label class="field">{words.processingUsername}
+          <input autocomplete="username" bind:value={username} maxlength="80" oninput={() => password = ''} />
         </label>
-        <label class="field">{words.processingKey}
-          <input type="password" autocomplete="new-password" bind:value={token} maxlength="256" />
+        <label class="field">{words.processingPassword}
+          <input type="password" autocomplete="current-password" bind:value={password} maxlength="256"
+            placeholder={saved ? words.processingSavedPassword : words.processingNewPassword} />
         </label>
       </div>
       <label class="field">{words.processingFiles}
@@ -75,8 +89,8 @@
       {/if}
     {/if}
     <div class="row">
-      <Button disabled={busy || (enabled && (!url.trim() || (video && (!Number.isInteger(days) || days < 0 || days > 365))))}
-        onclick={save}>{enabled ? words.processingVerify : words.save}</Button>
+      <Button disabled={busy || (enabled && (missingLogin || (video && (!Number.isInteger(days) || days < 0 || days > 365))))}
+        onclick={save}>{enabled ? (saved ? words.processingVerify : words.processingSignIn) : words.save}</Button>
     </div>
   </fieldset>
 </section>
