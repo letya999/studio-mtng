@@ -58,7 +58,7 @@ def _run_queue(jobs: Jobs) -> None:
                 jobs.processing.add(job["id"])
         if job is not None:
             try:
-                jobs._process(job)
+                jobs.inference.process(job)
             except Offline:
                 jobs.store.wait_for_server(job["id"])
                 jobs.emit("sync", {})
@@ -84,7 +84,7 @@ def _run_queue(jobs: Jobs) -> None:
                 jobs.processing.add(diarization["id"])
         if diarization is not None:
             try:
-                jobs._diarize(diarization)
+                jobs.inference.diarize(diarization)
             finally:
                 with jobs.material_lock:
                     jobs.processing.discard(diarization["id"])
@@ -92,7 +92,7 @@ def _run_queue(jobs: Jobs) -> None:
         with jobs.process_lock:
             recognition = None if foreign else next(iter(jobs.recognition_jobs), None)
         if recognition:
-            jobs._recognize_saved(recognition)
+            jobs.inference.recognize_saved(recognition)
             continue
         if not foreign and not jobs.wake.is_set() and jobs.voice_profiles_dirty.is_set():
             jobs.voice_profiles_dirty.clear()

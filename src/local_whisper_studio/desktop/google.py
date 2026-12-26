@@ -18,7 +18,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from .calendar_plugins import GOOGLE_PLUGIN, CalendarPlugins
 from .credentials import remove_secret, save_secret, secret
-from .jobs import md5_file
+from .media_files import md5_file
 from .store import Record, Store
 
 DRIVE = "https://www.googleapis.com/drive/v3"

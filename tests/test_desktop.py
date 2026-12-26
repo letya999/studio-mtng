@@ -26,8 +26,9 @@ from local_whisper_studio.desktop.calendar import (
 from local_whisper_studio.desktop.calendar_plugins import GOOGLE_PLUGIN, CalendarPluginManifest
 from local_whisper_studio.desktop.calendar_sync import CalendarSync
 from local_whisper_studio.desktop.detection import Detection, call_controls
-from local_whisper_studio.desktop.jobs import Jobs, md5_file
+from local_whisper_studio.desktop.jobs import Jobs
 from local_whisper_studio.desktop.mcp_tools import find_transcripts
+from local_whisper_studio.desktop.media_files import md5_file
 from local_whisper_studio.desktop.obs import OBS, local_obs, obs_endpoint, obs_host
 from local_whisper_studio.desktop.service import Studio
 from local_whisper_studio.desktop.store import Store
@@ -133,7 +134,7 @@ def test_obs_duplicate_stop_inserts_one_inbox_item(archive, tmp_path):
     store, jobs, emitted = archive
     fixture = tmp_path / "capture.mkv"
     fixture.write_bytes(b"recorded")
-    obs = OBS(store.settings, lambda: "", jobs.obs_finished, store.save_settings)
+    obs = OBS(store.settings, lambda: "", jobs.recordings.obs_finished, store.save_settings)
     begin = {
         "op": 5,
         "d": {
@@ -217,7 +218,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     store, jobs, emitted = archive
     media = tmp_path / "audio.wav"
     media.write_bytes(b"test audio")
-    job = jobs.import_media(str(media))
+    job = jobs.recordings.import_media(str(media))
     job_id = job["id"]
     jobs.queue(job_id, {"title": "Команда Б", "diarize": False})
     assert store.claim()["id"] == job_id
@@ -252,9 +253,13 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
             ],
         )
 
-    monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
-    monkeypatch.setattr("local_whisper_studio.desktop.jobs.transcribe_audio", fake_inference)
-    jobs._process(claimed)
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.job_inference.extract_audio_16k_mono", fake_extract
+    )
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.job_inference.transcribe_audio", fake_inference
+    )
+    jobs.inference.process(claimed)
     result = store.job(job_id)
     assert result["state"] == "ready"
     assert Path(result["source"]) == media
@@ -273,7 +278,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     Path(result["result"]).replace(moved)
     store.patch(job_id, result=str(moved))
 
-    jobs.name_speakers(job_id, {"SPEAKER_01": "Анна"}, {"2": "Олег"})
+    jobs.transcripts.name_speakers(job_id, {"SPEAKER_01": "Анна"}, {"2": "Олег"})
     exported = json.loads(Path(result["result"]).with_suffix(".json").read_text(encoding="utf-8"))
     assert [segment["speaker"] for segment in exported["segments"]] == [
         "Анна",
@@ -293,9 +298,11 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     assert find_transcripts(store.path, "Команда")[0]["path"] == str(moved)
     assert find_transcripts(store.path, "другая") == []
 
-    jobs.edit_transcript_line(job_id, 1, 4, 6, text="Исправленная фраза", speaker_id="SPEAKER_01")
-    jobs.name_speakers(job_id, {"SPEAKER_01": "Мария"}, {"2": "Олег"})
-    segments = jobs.transcript(job_id)["segments"]
+    jobs.transcripts.edit_transcript_line(
+        job_id, 1, 4, 6, text="Исправленная фраза", speaker_id="SPEAKER_01"
+    )
+    jobs.transcripts.name_speakers(job_id, {"SPEAKER_01": "Мария"}, {"2": "Олег"})
+    segments = jobs.transcripts.transcript(job_id)["segments"]
     assert [line["speaker"] for line in segments] == ["Мария", "Мария", "Олег"]
     assert [line["text"] for line in segments] == [
         "Первая фраза", "Исправленная фраза", "Третья фраза",
@@ -303,7 +310,7 @@ def test_retry_resume_archive_and_transcript_speaker_edits(archive, tmp_path, mo
     assert segments[1]["speaker_id"] == "SPEAKER_00"
     assert "Исправленная фраза" in moved.read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="changed"):
-        jobs.edit_transcript_line(job_id, 1, 8, 11, text="Wrong segment")
+        jobs.transcripts.edit_transcript_line(job_id, 1, 8, 11, text="Wrong segment")
     assert "Wrong segment" not in moved.read_text(encoding="utf-8")
 
 
@@ -312,7 +319,7 @@ def test_no_speech_never_creates_a_finished_transcript(archive, tmp_path, monkey
     store, jobs, emitted = archive
     source = tmp_path / "test.wav"
     source.write_bytes(b"fixture")
-    job = jobs.import_media(str(source))
+    job = jobs.recordings.import_media(str(source))
     base = jobs.paths.outputs_dir / job["id"]
     base.mkdir()
     (base / "speech.json").write_text('{"segments": [], "duration": 1}', encoding="utf-8")
@@ -330,8 +337,13 @@ def test_no_speech_never_creates_a_finished_transcript(archive, tmp_path, monkey
         recognition.append(audio)
         return Transcript(str(audio), "ru", 1, kwargs["model_name"], [])
 
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.job_inference.extract_audio_16k_mono", fake_extract
+    )
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.job_inference.transcribe_audio", fake_inference
+    )
     monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
-    monkeypatch.setattr("local_whisper_studio.desktop.jobs.transcribe_audio", fake_inference)
     assert jobs.preview(job["id"])["running"] is True
     preview = {"running": True}
     for _ in range(100):
@@ -342,7 +354,7 @@ def test_no_speech_never_creates_a_finished_transcript(archive, tmp_path, monkey
         preview = jobs.preview(job["id"])
     assert preview == {"audible": not silent, "running": False}
     with pytest.raises(ValueError, match="track is silent" if silent else "No speech detected"):
-        jobs._process(store.claim())
+        jobs.inference.process(store.claim())
     assert bool(recognition) is not silent
     assert store.job(job["id"])["result"] is None
     assert all(name == "jobStage" for name, _ in emitted)
@@ -428,9 +440,9 @@ def test_drive_requires_confirmation_for_other_accounts_and_keeps_legacy_origina
         },
     )
     with pytest.raises(ValueError, match="Confirm the destination account"):
-        studio.export("recording", "drive")
+        studio.exports.export("recording", "drive")
     with pytest.raises(ValueError, match="Cleanup is available"):
-        studio.export("recording", "drive", remove_video=True, allow_cross_account=True)
+        studio.exports.export("recording", "drive", remove_video=True, allow_cross_account=True)
     assert source.read_bytes() == b"legacy recording"
 
 
@@ -458,7 +470,7 @@ def test_drive_original_is_removed_only_after_rechecking_the_copy(tmp_path, monk
     })
     original = paths[kind]
     with pytest.raises(ValueError, match="wait for verification"):
-        studio.remove_drive_original(job_id, "drive")
+        studio.exports.remove_drive_original(job_id, "drive")
     assert original.is_file()
 
     url = "https://drive.google.com/open?id=published"
@@ -486,16 +498,16 @@ def test_drive_original_is_removed_only_after_rechecking_the_copy(tmp_path, monk
     monkeypatch.setattr(google, "request", drive_metadata)
     metadata["trashed"] = True
     with pytest.raises(RuntimeError, match="could not be verified"):
-        studio.remove_drive_original(job_id, "drive")
+        studio.exports.remove_drive_original(job_id, "drive")
     assert original.is_file()
     metadata["trashed"] = False
     original.write_bytes(kind.upper().encode())  # Same size, different contents.
     with pytest.raises(ValueError, match="could not be verified against the local original"):
-        studio.remove_drive_original(job_id, "drive")
+        studio.exports.remove_drive_original(job_id, "drive")
     assert original.read_bytes() == kind.upper().encode()
     original.write_bytes(kind.encode())
-    studio.remove_drive_original(job_id, "drive")
-    opened = studio.transcript(job_id)
+    studio.exports.remove_drive_original(job_id, "drive")
+    opened = studio.library.transcript(job_id)
     assert opened["job"][f"{kind}_url"] == url
     assert opened["job"][f"{kind}_path"] is None
     assert opened["exports"][0]["verified"] is True
@@ -571,33 +583,37 @@ def test_calendar_drive_resumes_after_restart_and_updates_the_same_file(tmp_path
 
     monkeypatch.setattr(google, "request", fake_request)
     monkeypatch.setattr(google.Google, "access", lambda _, account: account)
-    monkeypatch.setattr(studio.jobs, "transcript", lambda id: {"job": studio.store.job(id)})
+    monkeypatch.setattr(
+        studio.jobs.transcripts, "transcript", lambda id: {"job": studio.store.job(id)}
+    )
 
     def upload_finished():
         assert signal.wait(5)
         signal.clear()
 
-    studio.calendar_drive("work/primary", "work", ["transcript"])
-    studio.export_calendar("recording", "work")
+    studio.exports.calendar_drive("work/primary", "work", ["transcript"])
+    studio.exports.export_calendar("recording", "work")
     upload_finished()
     assert studio.store.records("uploads")[0]["pending"]
     studio = Studio(tmp_path, studio.emit)
-    monkeypatch.setattr(studio.jobs, "transcript", lambda id: {"job": studio.store.job(id)})
-    studio.resume_exports()
+    monkeypatch.setattr(
+        studio.jobs.transcripts, "transcript", lambda id: {"job": studio.store.job(id)}
+    )
+    studio.exports.resume_exports()
     upload_finished()
     assert remote["work", "file-work"]["parents"] == ["folder-work"]
 
-    studio.calendar_drive("work/primary", "personal", ["transcript"])
+    studio.exports.calendar_drive("work/primary", "personal", ["transcript"])
     with pytest.raises(ValueError, match="Confirm the destination account"):
-        studio.export_calendar("recording", "personal")
+        studio.exports.export_calendar("recording", "personal")
     assert ("personal", "file-personal") not in remote
-    studio.export_calendar("recording", "personal", allow_cross_account=True)
+    studio.exports.export_calendar("recording", "personal", allow_cross_account=True)
     upload_finished()
     assert remote["personal", "file-personal"]["parents"] == ["folder-personal"]
 
     local.write_text("Corrected transcript", encoding="utf8")
-    assert all(row["stale"] for row in studio.transcript("recording")["exports"])
-    studio.export("recording", "work")
+    assert all(row["stale"] for row in studio.library.transcript("recording")["exports"])
+    studio.exports.export("recording", "work")
     upload_finished()
     assert uploads == [("POST", "work", "file-work"), ("POST", "personal", "file-personal"),
                        ("PATCH", "work", "file-work")]
@@ -772,16 +788,16 @@ def test_call_calendar_match_respects_identity_time_and_manual_choice(tmp_path):
     call = {"id": "tab", "client": "Google Meet", "state": "active",
             "started": "2026-12-05T08:20:00Z", "reference": "https://meet.google.com/abc-defg-hij"}
     assert call_candidates(call, [match, other, yesterday]) == [match]
-    studio.detection.calls["tab"] = call
-    studio.preferences({"detectors": {"Google Meet": "auto"}})
+    studio.meetings.detection.calls["tab"] = call
+    studio.meetings.preferences({"detectors": {"Google Meet": "auto"}})
     studio.store.sync_events("work", "primary", start, end, [match, other])
-    assert studio.detected_recording("tab", "daily", True) == {
+    assert studio.meetings.detected_recording("tab", "daily", True) == {
         "event_key": "daily", "title": "Daily", "diarize": True,
     }
     studio.store.sync_events("work", "primary", start, end, [match, {**match, "id": "alias"}])
     with pytest.raises(ValueError, match="matching calendar event"):
-        studio.detected_recording("tab", "daily", True)
-    assert studio.detected_recording("tab", "daily")["event_key"] == "daily"
+        studio.meetings.detected_recording("tab", "daily", True)
+    assert studio.meetings.detected_recording("tab", "daily")["event_key"] == "daily"
 
 
 def test_zoom_web_id_matches_invite_and_time_only_offer_requires_confirmation(tmp_path):
@@ -790,19 +806,19 @@ def test_zoom_web_id_matches_invite_and_time_only_offer_requires_confirmation(tm
     client, ref = conference_reference("https://app.zoom.us/wc/123456789/join")
     call = {"id": "tab", "client": client, "state": "active", "reference": ref,
             "started": "2026-12-05T08:20:00Z"}
-    studio.detection.calls["tab"] = call
-    studio.preferences({"detectors": {"Zoom": "auto"}})
+    studio.meetings.detection.calls["tab"] = call
+    studio.meetings.preferences({"detectors": {"Zoom": "auto"}})
     event = {"id": "daily", "account": "a", "calendar": "calendar", "start": start, "end": end,
              "title": "Daily", "meeting_url": "https://team.zoom.us/j/123456789?pwd=unused"}
     studio.store.sync_events("a", "calendar", start, end, [event])
-    assert studio.detected_recording("tab", "daily", True)["event_key"] == "daily"
+    assert studio.meetings.detected_recording("tab", "daily", True)["event_key"] == "daily"
     studio.store.sync_events("a", "calendar", start, end, [{**event, "meeting_url": ""}])
-    assert studio.detected_calls(studio.store.settings())[0]["time_match"]
+    assert studio.meetings.detected_calls(studio.store.settings())[0]["time_match"]
     with pytest.raises(ValueError, match="matching calendar event"):
-        studio.detected_recording("tab", "daily", True)
-    assert studio.detected_recording("tab", "daily")["event_key"] == "daily"
-    assert studio.detected_recording("tab", "") == {"title": "Zoom", "diarize": True}
-    assert studio.detected_recording("tab", "", True) == {"title": "Zoom", "diarize": True}
+        studio.meetings.detected_recording("tab", "daily", True)
+    assert studio.meetings.detected_recording("tab", "daily")["event_key"] == "daily"
+    assert studio.meetings.detected_recording("tab", "") == {"title": "Zoom", "diarize": True}
+    assert studio.meetings.detected_recording("tab", "", True) == {"title": "Zoom", "diarize": True}
 
 
 def test_new_meet_link_arrives_after_capture_and_vacation_is_never_suggested(tmp_path, monkeypatch):
@@ -813,24 +829,29 @@ def test_new_meet_link_arrives_after_capture_and_vacation_is_never_suggested(tmp
              "meeting_url": "https://meet.google.com/abc-defg-hij", "occurrence": "google/test"}
     holiday = {**scope, "id": "vacation", "title": "Vacation", "start": "2026-11-22T21:00:00Z",
                "end": "2026-12-09T21:00:00Z", "all_day": False}
-    studio.detection.calls["tab"] = {"id": "tab", "state": "active", "client": "Google Meet",
-                                     "reference": "/abc-defg-hij", "started": begin}
-    studio.preferences({"detectors": {"Google Meet": "auto"}})
+    studio.meetings.detection.calls["tab"] = {
+        "id": "tab",
+        "state": "active",
+        "client": "Google Meet",
+        "reference": "/abc-defg-hij",
+        "started": begin,
+    }
+    studio.meetings.preferences({"detectors": {"Google Meet": "auto"}})
     studio.store.sync_events("work", "primary", begin, end, [holiday])
     refresh = []
     monkeypatch.setattr(studio.calendars, "refresh_for_call", refresh.append)
-    studio._detector_event("detected", {"id": "tab", "state": "active"})
+    studio.meetings._detector_event("detected", {"id": "tab", "state": "active"})
     assert refresh == [begin]
-    offer, = studio.detected_calls(studio.store.settings())
+    offer, = studio.meetings.detected_calls(studio.store.settings())
     assert offer["meetings"] == [] and offer["auto_event"] == ""
-    assert studio.detected_recording("tab", "", True)["title"] == "Google Meet"
+    assert studio.meetings.detected_recording("tab", "", True)["title"] == "Google Meet"
     studio.store.sync_events("work", "primary", begin, end, [holiday, event])
     studio.store.sync_events("shared", "primary", begin, end, [
         {**event, "account": "shared", "id": "copy"},
     ])
-    offer, = studio.detected_calls(studio.store.settings())
+    offer, = studio.meetings.detected_calls(studio.store.settings())
     assert len(offer["meetings"]) == 1 and offer["auto_event"]
-    assert studio.detected_recording("tab", "", True)["event_key"] == offer["auto_event"]
+    assert studio.meetings.detected_recording("tab", "", True)["event_key"] == offer["auto_event"]
 
 
 def test_meeting_marks_survive_restart_and_agenda_template_applies_to_series(tmp_path):
@@ -843,18 +864,18 @@ def test_meeting_marks_survive_restart_and_agenda_template_applies_to_series(tmp
     ])
     id = "a" * 32
     agenda = [{"title": "Updates", "minutes": 5}, {"title": "Blockers", "minutes": 3}]
-    studio.meeting_annotation(id, "daily", 14, "agenda", agenda=agenda, save_series=True)
-    studio.meeting_annotation(id, "daily", 16.9, "mark")
-    studio.meeting_annotation(id, "daily", 50, "note", text="Check equipment")
-    studio.meeting_annotation(id, "daily", 60, "next")
+    studio.meetings.meeting_annotation(id, "daily", 14, "agenda", agenda=agenda, save_series=True)
+    studio.meetings.meeting_annotation(id, "daily", 16.9, "mark")
+    studio.meetings.meeting_annotation(id, "daily", 50, "note", text="Check equipment")
+    studio.meetings.meeting_annotation(id, "daily", 60, "next")
 
     restarted = Studio(tmp_path, lambda *_: None)
-    saved = restarted.meeting_panel(id, "daily")
+    saved = restarted.meetings.meeting_panel(id, "daily")
     assert [(row["offset"], row["text"]) for row in saved["entries"]] == [
         (16.9, ""), (50, "Check equipment"),
     ]
     assert (saved["agenda_index"], saved["agenda_started"]) == (1, 60)
-    future = restarted.meeting_panel("b" * 32, "future")
+    future = restarted.meetings.meeting_panel("b" * 32, "future")
     assert future["agenda"] == agenda
     assert future["entries"] == []
 
@@ -866,21 +887,23 @@ def test_saved_meeting_agenda_outlives_calendar_changes_and_keeps_markers(tmp_pa
              "description": "Review", "description_html": '<p><a href="https://example.test">Review</a></p>'}
     studio.store.sync_events("work", "primary", begin, end, [event])
     capture_id = "c" * 32
-    source = studio.meeting_agenda_source(capture_id, "daily")
+    source = studio.meetings.meeting_agenda_source(capture_id, "daily")
     assert source["description_html"] == event["description_html"]
     document = "## Review\n\n| Item | Owner |\n| --- | --- |\n| Check | Alex |\n\n- [x] Done"
-    studio.meeting_annotation(capture_id, "daily", 10, "document", markdown=document)
-    studio.meeting_annotation(capture_id, "daily", 11, "mark")
+    studio.meetings.meeting_annotation(capture_id, "daily", 10, "document", markdown=document)
+    studio.meetings.meeting_annotation(capture_id, "daily", 11, "mark")
     revised = {**event, "description_html": "<p>Changed</p>"}
     studio.store.sync_events("work", "primary", begin, end, [revised])
     restarted = Studio(tmp_path, lambda *_: None)
-    saved = restarted.meeting_agenda_source(capture_id, "daily")
+    saved = restarted.meetings.meeting_agenda_source(capture_id, "daily")
     assert saved["markdown"] == document
     assert saved["entries"][0]["offset"] == 11
     assert "description_html" not in saved
     with pytest.raises(ValueError, match="64,000"):
-        restarted.meeting_annotation(capture_id, "daily", 15, "document", markdown="x" * 64001)
-    assert restarted.meeting_panel(capture_id)["markdown"] == document
+        restarted.meetings.meeting_annotation(
+            capture_id, "daily", 15, "document", markdown="x" * 64001
+        )
+    assert restarted.meetings.meeting_panel(capture_id)["markdown"] == document
 
 
 def test_obs_host_supports_ipv4_ipv6_and_localhost():
@@ -904,12 +927,12 @@ def test_native_capture_publishes_one_managed_job(archive):
     assert not store.jobs()
     audio = folder / "source.webm"
     audio.write_bytes(b"captured audio")
-    job = jobs.native_finished(id)
+    job = jobs.recordings.native_finished(id)
     assert job["origin"] == "native" and Path(job["source"]).name == "Microphone recording.webm"
     assert Path(job["source"]).read_bytes() == b"captured audio"
     assert not audio.exists()
     assert job["state"] == "queued"
-    assert jobs.native_finished(id) == job
+    assert jobs.recordings.native_finished(id) == job
     assert len(emitted) == 1 and emitted[0][0] == "recorded"
 
 
@@ -1197,16 +1220,16 @@ def test_meeting_files_are_suggested_attached_and_imported(archive, tmp_path):
     for file in (recording, transcript):
         os.utime(file, (when, when))
     os.utime(unrelated, (when - 86400, when - 86400))
-    studio.preferences({"meeting_files_dir": str(folder)})
+    studio.meetings.preferences({"meeting_files_dir": str(folder)})
     results = studio.dispatch("suggestMeetingFiles", {"id": "meeting"})
     assert {item["name"]: item["kind"] for item in results} == {
         "clip.wav": "media", "notes.md": "transcript",
     }
     studio.dispatch("attachMeetingFile", {"id": "meeting", "path": str(transcript)})
-    assert studio.meeting_file_path("meeting") == str(transcript)
+    assert studio.meetings.meeting_file_path("meeting") == str(transcript)
     with pytest.raises(ValueError, match="HTTPS"):
-        studio.attach_meeting_file("meeting", url="file:///somewhere.txt")
-    assert studio.meeting_file("meeting")["name"] == "notes.md"
+        studio.meetings.attach_meeting_file("meeting", url="file:///somewhere.txt")
+    assert studio.meetings.meeting_file("meeting")["name"] == "notes.md"
     job = studio.dispatch("importMedia", {"media": str(recording), "event": "meeting"})
     assert (job["event_key"], job["title"], job["attendees"]) == (
         "meeting", "Planning", ["Participant"],
@@ -1245,7 +1268,7 @@ def test_submit_transcription_validates_fields_and_preserves_event_tags(archive,
     event = dict(id="event", title="Original", attendees=["A"], description="Notes",
                  start=start, end=end, meeting_url="https://example.test")
     studio.store.sync_events("a", "b", start, end, [event])
-    tags = studio.update_event_tags("event", [" Design ", "design", "Week 1"])
+    tags = studio.meetings.update_event_tags("event", [" Design ", "design", "Week 1"])
     assert tags == ["Design", "Week 1"]
     studio.store.sync_events("a", "b", start, end, [{**event, "title": "New event title"}])
     assert studio.store.event_tags()["event"] == ["Design", "Week 1"]
@@ -1298,7 +1321,7 @@ def test_track_previews_are_cached_separately(archive, tmp_path, monkeypatch):
     store, jobs, _ = archive
     source = tmp_path / "multi-track.mp4"
     source.write_bytes(b"fixture")
-    job = jobs.import_media(str(source))
+    job = jobs.recordings.import_media(str(source))
     calls = []
 
     def fake_extract(source, target, *, track, seconds=None):
@@ -1341,7 +1364,7 @@ def test_legacy_job_without_fingerprint_is_matched_by_size_and_hash(archive, tmp
         id=legacy_id, source=str(legacy), title="Legacy", started="2025-01-01T10:00:00+00:00",
         ended="2025-01-01T10:00:01+00:00", origin="file",
     )
-    found, created = jobs.import_media_once(str(candidate))
+    found, created = jobs.recordings.import_media_once(str(candidate))
     assert not created and found["id"] == legacy_id
     assert store.job(legacy_id)["fingerprint"] == found["fingerprint"]
     assert len(store.jobs()) == 1
@@ -1351,23 +1374,23 @@ def test_same_media_is_recognized_after_rename_and_source_can_be_relocated(archi
     store, jobs, _ = archive
     source = tmp_path / "original.wav"
     write_test_wav(source)
-    job = jobs.import_media(str(source))
+    job = jobs.recordings.import_media(str(source))
     renamed = tmp_path / "renamed.wav"
     source.rename(renamed)
-    again, created = jobs.import_media_once(str(renamed))
+    again, created = jobs.recordings.import_media_once(str(renamed))
     assert not created and again["id"] == job["id"]
     moved = tmp_path / "folder" / "elsewhere.wav"
     moved.parent.mkdir()
     renamed.rename(moved)
-    assert jobs.import_media(str(moved))["id"] == job["id"]
+    assert jobs.recordings.import_media(str(moved))["id"] == job["id"]
     other = tmp_path / "other.wav"
     write_test_wav(other, 2)
     store.patch(job["id"], state="failed", error="missing")
     with pytest.raises(ValueError, match="same recording"):
-        jobs.locate_source(job["id"], str(other))
+        jobs.recordings.locate_source(job["id"], str(other))
     other.unlink()
     moved.rename(other)
-    located = jobs.locate_source(job["id"], str(other))
+    located = jobs.recordings.locate_source(job["id"], str(other))
     assert located["source"] == str(other) and located["error"] is None
 
 
@@ -1377,7 +1400,7 @@ def test_diarization_failure_keeps_transcript_and_retry(
     store, jobs, _ = archive
     source = tmp_path / "speech.wav"
     write_test_wav(source)
-    job = jobs.import_media(str(source))
+    job = jobs.recordings.import_media(str(source))
     jobs.queue(job["id"], {"diarize": True, "title": "Diarization"})
     claimed = store.claim()
 
@@ -1385,14 +1408,16 @@ def test_diarization_failure_keeps_transcript_and_retry(
         target.parent.mkdir(parents=True, exist_ok=True)
         write_test_wav(target)
 
-    monkeypatch.setattr("local_whisper_studio.desktop.jobs.extract_audio_16k_mono", fake_extract)
     monkeypatch.setattr(
-        "local_whisper_studio.desktop.jobs.transcribe_audio",
+        "local_whisper_studio.desktop.job_inference.extract_audio_16k_mono", fake_extract
+    )
+    monkeypatch.setattr(
+        "local_whisper_studio.desktop.job_inference.transcribe_audio",
         lambda audio, **_: Transcript(
             str(audio), "ru", 1, "test", [Segment(0, 1, "text", "SPEAKER_00")]
         ),
     )
-    jobs._process(claimed)
+    jobs.inference.process(claimed)
     ready = store.job(job["id"])
     assert ready["state"] == "ready" and ready["diarization_state"] == "queued"
     assert Path(ready["result"]).is_file()
@@ -1401,15 +1426,15 @@ def test_diarization_failure_keeps_transcript_and_retry(
         raise RuntimeError("diarization broke")
 
     monkeypatch.setattr(
-        "local_whisper_studio.desktop.jobs.run_diarization_process", broken_diarization
+        "local_whisper_studio.desktop.job_inference.run_diarization_process", broken_diarization
     )
-    jobs._diarize(store.claim_diarization())
+    jobs.inference.diarize(store.claim_diarization())
     failed = store.job(job["id"])
     assert failed["state"] == "ready"
     assert failed["diarization_state"] == "failed"
     assert "diarization broke" in failed["diarization_error"]
     assert Path(failed["result"]).is_file()
-    jobs.rediarize(job["id"])
+    jobs.inference.rediarize(job["id"])
     assert store.job(job["id"])["diarization_state"] == "queued"
 
 
@@ -1518,7 +1543,7 @@ def test_dismissed_task_keeps_recording_until_explicitly_deleted(tmp_path):
     assert studio.store.job(job_id)["event_key"] == "linked-event"
     assert all((folder / "artifact").is_file() for folder in managed)
     assert studio.tasks() == []
-    staged = studio.remove_recording(job_id)
+    staged = studio.library.remove_recording(job_id)
     assert len(staged) == 2 and all((Path(path) / "artifact").is_file() for path in staged)
     assert not any(folder.exists() for folder in managed)
     with pytest.raises(ValueError):
@@ -1570,12 +1595,14 @@ def test_cancel_summary_prevents_late_result_from_replacing_saved_markdown(tmp_p
     transcript.write_text("Transcript", encoding="utf-8")
     studio.store.add_job(id=id, source="test.wav", title="Review", started=when, ended=when,
                          origin="file", state="ready", result=str(transcript))
-    first = studio.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
-    original = studio.finish_summary(id, first["token"], markdown="Saved")
-    rerun = studio.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
+    first = studio.library.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
+    original = studio.library.finish_summary(id, first["token"], markdown="Saved")
+    rerun = studio.library.prepare_summary(id=id, agent_id="cli:codex", prompt="List decisions")
     studio.cancel_task(id + ":summary")
     assert studio.tasks()[0]["state"] == "cancelled"
-    assert studio.finish_summary(id, rerun["token"], markdown="Late")["status"] == "cancelled"
+    assert (
+        studio.library.finish_summary(id, rerun["token"], markdown="Late")["status"] == "cancelled"
+    )
     studio.delete_task(id + ":summary")
     assert studio.tasks() == []
     assert Path(original["path"]).read_text(encoding="utf-8") == "Saved\n"
@@ -1590,7 +1617,7 @@ def test_merging_recordings_preserves_fragments_and_aligns_edited_transcript(tmp
         source.parent.mkdir(parents=True)
         write_test_wav(source, duration)
         transcript = studio.paths.outputs_dir / id / "original.md"
-        studio.jobs._write_speech(id, {
+        studio.jobs.transcripts.write_speech(id, {
             "duration": duration,
             "metadata": {"line_edits": {"0": {"text": "Edited " + title}}},
             "segments": [{"start": 0.25, "end": 1.0, "speaker": "SPEAKER_00",
@@ -1601,7 +1628,7 @@ def test_merging_recordings_preserves_fragments_and_aligns_edited_transcript(tmp
                              origin="file", event_key="same-event", state="ready",
                              result=str(transcript))
     merged = studio.jobs.merge(ids, "Both")
-    result = studio.transcript(merged)
+    result = studio.library.transcript(merged)
     assert result["job"]["event_key"] == "same-event"
     assert result["duration"] == 5 and result["audio"]
     assert [(line["start"], line["end"], line["text"]) for line in result["segments"]] == [
@@ -1617,7 +1644,7 @@ def test_merging_recordings_preserves_fragments_and_aligns_edited_transcript(tmp
 
 def test_model_catalog_and_task_rows_include_diarization(tmp_path):
     studio = Studio(tmp_path / "data", lambda *_: None)
-    roles = {row["id"]: row["role"] for row in studio.jobs.catalog()}
+    roles = {row["id"]: row["role"] for row in studio.jobs.models.catalog()}
     assert roles["sherpa-onnx-pyannote-segmentation-3-0"] == "segmentation"
     assert roles["wespeaker_en_voxceleb_resnet34_LM.onnx"] == "embedding"
     source = tmp_path / "source.wav"
@@ -1664,13 +1691,13 @@ def test_local_export_only_moves_originals_when_requested(tmp_path, move_origina
     for kind in ("video", "transcript", "summary"):
         folder = tmp_path / kind
         folder.mkdir()
-        destinations[kind] = studio._local_folder(str(folder), kind)["id"]
+        destinations[kind] = studio.exports.local_folder(str(folder), kind)["id"]
         if move_original:
-            studio.export(job_id, destinations[kind], move_original=True)
+            studio.exports.export(job_id, destinations[kind], move_original=True)
         else:
-            studio.export(job_id, destinations[kind])
+            studio.exports.export(job_id, destinations[kind])
     for _ in range(100):
-        if not studio.export_progress and not studio.uploading:
+        if not studio.library.export_progress and not studio.exports.uploading:
             break
         import time
         time.sleep(0.02)
@@ -1692,12 +1719,12 @@ def test_local_export_only_moves_originals_when_requested(tmp_path, move_origina
     assert Path(studio.store.record("meeting_summaries", job_id)["path"]) == (
         summary_copy if move_original else summary
     )
-    materials = studio.materials(job_id)
+    materials = studio.library.materials(job_id)
     assert materials["video_path"] == str((video_copy if move_original else video).resolve())
     published_transcript = transcript_copy if move_original else transcript
     assert materials["transcript_path"] == str(published_transcript.resolve())
     assert materials["summary_path"] == str((summary_copy if move_original else summary).resolve())
-    opened = studio.transcript(job_id)["job"]
+    opened = studio.library.transcript(job_id)["job"]
     assert opened["video_path"] == materials["video_path"]
     assert opened["transcript_path"] == materials["transcript_path"]
     assert opened["summary_path"] == materials["summary_path"]
@@ -1723,13 +1750,13 @@ def test_rename_old_meeting_updates_managed_file_paths(tmp_path):
     collision = summary.with_name("Review QA — Summary.md")
     collision.write_text("Existing", encoding="utf-8")
     with pytest.raises(FileExistsError):
-        studio.link_meeting(id, {"title": "Review: QA"})
+        studio.library.link_meeting(id, {"title": "Review: QA"})
     assert studio.store.job(id)["title"] == "Old"
     assert recording.exists() and transcript.exists() and summary.exists()
     assert collision.read_text(encoding="utf-8") == "Existing"
 
     collision.unlink()
-    renamed = studio.link_meeting(id, {"title": "Review: QA"})
+    renamed = studio.library.link_meeting(id, {"title": "Review: QA"})
     assert Path(renamed["source"]).name == "Review QA.webm"
     assert Path(renamed["source"]).read_bytes() == b"recording"
     assert Path(renamed["result"]).name == "Review QA.md"
@@ -1769,9 +1796,9 @@ def test_restart_recovers_closed_capture_once_and_marks_unclosed_capture(archive
             "mode": "microphone", "started": "2025-01-01T08:00:00Z",
         }), encoding="utf-8")
         (folder / name).write_bytes(b"capture")
-    first = jobs.native_finished(complete)
-    second = jobs.native_finished(complete)
-    partial = jobs.native_interrupted(incomplete)
+    first = jobs.recordings.native_finished(complete)
+    second = jobs.recordings.native_finished(complete)
+    partial = jobs.recordings.native_interrupted(incomplete)
     assert first["id"] == second["id"] == complete
     assert len([row for row in store.jobs() if row["id"] == complete]) == 1
     assert first["capture_state"] == "complete" and first["state"] == "queued"
@@ -1807,7 +1834,7 @@ def test_title_only_link_meeting_renames_without_requeueing(tmp_path):
         state="failed",
         error="ffmpeg failed",
     )
-    updated = studio.link_meeting(job_id, {"title": "Renamed recording"})
+    updated = studio.library.link_meeting(job_id, {"title": "Renamed recording"})
     assert updated["title"] == "Renamed recording"
     assert updated["state"] == "failed"
     assert updated["error"] == "ffmpeg failed"
@@ -1831,7 +1858,7 @@ def test_link_queue_metadata_while_processing_and_name_files_afterward(tmp_path)
         "id": "review", "account": "work", "calendar": "team", "start": start, "end": end,
         "title": "Architecture review", "attendees": ["Alex"], "attendee_contacts": contacts,
     }])
-    linked = studio.link_meeting(id, {"event_key": "review"})
+    linked = studio.library.link_meeting(id, {"event_key": "review"})
     assert (linked["state"], linked["title"], linked["event_key"]) == (
         "running", "Architecture review", "review",
     )
@@ -1858,10 +1885,10 @@ def test_summary_task_survives_a_finished_transcription(tmp_path):
                          origin="file", state="ready", result=str(path))
     task = studio.summaries.prepare(id, agent_id="cli:devin", prompt="List decisions")
     assert [(item["kind"], item["state"]) for item in studio.tasks()] == [("summary", "running")]
-    studio.finish_summary(id, task["token"], error="Agent failed")
+    studio.library.finish_summary(id, task["token"], error="Agent failed")
     assert studio.tasks()[0]["action"] == "retry_summary"
     retry = studio.summaries.prepare(id, agent_id="cli:devin", prompt="List decisions")
-    studio.finish_summary(id, retry["token"], markdown="# Decisions")
+    studio.library.finish_summary(id, retry["token"], markdown="# Decisions")
     assert studio.tasks() == []
     saved = studio.summaries.get(id)
     assert saved["status"] == "ready" and saved["available"]
@@ -1877,7 +1904,7 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
         "start": start, "end": end, "all_day": False, "start_date": None,
         "end_date": None, "url": "", "meeting_url": "",
     }])
-    studio.update_event_tags("event", ["Release"])
+    studio.meetings.update_event_tags("event", ["Release"])
     first, second = "a" * 32, "b" * 32
     for job_id, title in ((first, "First"), (second, "Second")):
         source = tmp_path / f"{title}.wav"
@@ -1886,15 +1913,15 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
             id=job_id, title=title, source=str(source), started=start, ended=end,
             origin="file", state="inbox",
         )
-    studio.link_meeting(first, {"event_key": "event"})
+    studio.library.link_meeting(first, {"event_key": "event"})
     assert studio.store.recording_tags()[first] == ["Release"]
-    assert studio.update_recording_tags(first, ["release", "Offline", "Offline"]) == [
+    assert studio.meetings.update_recording_tags(first, ["release", "Offline", "Offline"]) == [
         "Release", "Offline"
     ]
-    studio.update_recording_tags(second, ["Release"])
-    studio.set_tag_color("Release", "lilac")
+    studio.meetings.update_recording_tags(second, ["Release"])
+    studio.meetings.set_tag_color("Release", "lilac")
     assert studio.snapshot()["tag_colors"] == {"Release": "lilac"}
-    result = studio.rename_recording_tag("release", "Launch")
+    result = studio.meetings.rename_recording_tag("release", "Launch")
     assert result == {"tag": "Launch", "count": 2}
     tags = studio.store.recording_tags()
     assert tags[first] == ["Launch", "Offline"]
@@ -1902,13 +1929,16 @@ def test_recording_tags_copy_from_meeting_edit_and_rename_globally(tmp_path):
     assert studio.store.event_tags()["event"] == ["Launch"]
     reopened = Studio(studio.paths.data_dir, lambda *_: None)
     assert reopened.snapshot()["tag_colors"] == {"Launch": "lilac"}
-    assert studio.update_recording_tags(first, []) == []
+    assert studio.meetings.update_recording_tags(first, []) == []
     reopened = Studio(studio.paths.data_dir, lambda *_: None)
     assert reopened.store.recording_tags()[first] == []
     assert reopened.snapshot()["tag_catalog"] == ["Launch", "Offline"]
-    assert reopened.rename_recording_tag("Offline", "Archive") == {"tag": "Archive", "count": 0}
+    assert reopened.meetings.rename_recording_tag("Offline", "Archive") == {
+        "tag": "Archive",
+        "count": 0,
+    }
     with pytest.raises(ValueError, match="already exists"):
-        reopened.rename_recording_tag("Archive", "launch")
+        reopened.meetings.rename_recording_tag("Archive", "launch")
     assert reopened.snapshot()["tag_catalog"] == ["Archive", "Launch"]
 
 
@@ -1985,10 +2015,10 @@ def test_asr_and_vad_share_bounded_cpu_options(monkeypatch):
 def test_meeting_options_are_independent_booleans(tmp_path):
     studio = Studio(tmp_path, lambda *_: None)
     for key in ("meeting_panel_auto", "meeting_live"):
-        studio.preferences({key: False})
+        studio.meetings.preferences({key: False})
         with pytest.raises(ValueError, match="meeting option"):
-            studio.preferences({key: "false"})
-    studio.preferences({"meeting_live": True})
+            studio.meetings.preferences({key: "false"})
+    studio.meetings.preferences({"meeting_live": True})
     assert studio.store.settings()["meeting_panel_auto"] is False
     assert studio.store.settings()["meeting_live"] is True
 
@@ -2003,7 +2033,9 @@ def test_queue_continues_after_a_database_error(archive, monkeypatch):
             id=job_id, title="Recording", source="meeting.wav", ended=None,
             started="2026-01-14T10:00:00+00:00", origin="file", state="queued",
         )
-    monkeypatch.setattr(jobs, "_process", lambda job: store.patch(job["id"], state="ready"))
+    monkeypatch.setattr(
+        jobs.inference, "process", lambda job: store.patch(job["id"], state="ready")
+    )
     claim = store.claim
     failures = iter([True])
 
@@ -2060,16 +2092,16 @@ def test_detached_engine_releases_the_chrome_port_and_stops_listening(tmp_path, 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    serve = studio.detection._serve
-    monkeypatch.setattr(studio.detection, "_serve", lambda: serve(port))
-    studio.detection.pair()
+    serve = studio.meetings.detection._serve
+    monkeypatch.setattr(studio.meetings.detection, "_serve", lambda: serve(port))
+    studio.meetings.detection.pair()
     studio.detach()
 
     with socket.socket() as successor:
         successor.bind(("127.0.0.1", port))
-    studio.detection.pair()
-    assert studio.detection.bridge is None
-    studio.detection._poll()
+    studio.meetings.detection.pair()
+    assert studio.meetings.detection.bridge is None
+    studio.meetings.detection._poll()
     assert studio.obs.closed.is_set() and studio.calendars.closed.is_set()
 
 

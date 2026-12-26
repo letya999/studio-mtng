@@ -110,7 +110,7 @@ def test_preview_and_install_require_approval_for_calendar_write_upgrade(tmp_pat
     install(studio.calendars.plugins, path)
     original = studio.calendars.plugins.get("example.calendar")
     write_package(path, "example.calendar", auth="token", write=True, version="2.0.0")
-    inspected = studio.inspect_plugin(str(path))
+    inspected = studio.meetings.inspect_plugin(str(path))
     assert inspected["update"] == {
         "previous": "1.0.0", "additions": [{"kind": "write", "value": ""}],
         "reconnect": False, "blocked": False,
@@ -135,13 +135,13 @@ def test_changed_calendar_server_requires_accounts_to_be_detached(tmp_path, monk
                "calendar_plugin": "example.calendar"}
     studio.store.put("accounts", account)
     write_package(path, "example.calendar", auth="token", origin="https://replacement.test")
-    inspected = studio.inspect_plugin(str(path))
+    inspected = studio.meetings.inspect_plugin(str(path))
     assert inspected["update"]["blocked"] is True
     with pytest.raises(ValueError, match="Remove the plugin’s calendar accounts"):
         sync.install_calendar_plugin(str(path), inspected["digest"], approve=True)
     sync.remove_connection(account["id"])
     assert removed == ["calendar:account"]
-    assert studio.inspect_plugin(str(path))["update"]["blocked"] is False
+    assert studio.meetings.inspect_plugin(str(path))["update"]["blocked"] is False
     previous = sync.plugins.get("example.calendar")
     sync.install_calendar_plugin(str(path), inspected["digest"], approve=True)
     monkeypatch.setattr(
@@ -385,12 +385,12 @@ def test_bitrix_browser_connection_registers_and_syncs(tmp_path, monkeypatch):
     saved[key] = json.dumps({**json.loads(saved[key]), "expires": 0})
     client._sync_account(account["id"], START, END)
     assert json.loads(saved[key])["expires"] > time.time()
-    event, = studio.calendar_events()
+    event, = studio.meetings.calendar_events()
     assert event["title"] == "Browser-connected meeting"
     client.connect_calendar_plugin(BITRIX_PLUGIN, connection="mcp-token", token="fixture-access")
     stored, = studio.store.records("accounts")
     assert stored["id"] == account["id"] and stored["calendar_connection"] == "mcp-token"
-    event_after_switch, = studio.calendar_events()
+    event_after_switch, = studio.meetings.calendar_events()
     assert event_after_switch["id"] == event["id"]
 
 
@@ -433,7 +433,7 @@ def test_bitrix_caldav_uses_the_user_portal(tmp_path, monkeypatch):
     account, = studio.store.records("accounts")
     assert account["calendar_portal"] == portal and "fixture-password" not in str(account)
     client._sync_account(account["id"], START, END)
-    event, = studio.calendar_events()
+    event, = studio.meetings.calendar_events()
     assert event["title"] == "CalDAV meeting"
 
 
@@ -511,7 +511,7 @@ def test_bitrix_can_reconnect_with_an_unlisted_exchange_calendar(tmp_path, monke
     account, = studio.store.records("accounts")
     client._sync_account(account["id"], START, END)
     assert [item["id"] for item in studio.store.records("calendars")] == [personal]
-    assert studio.calendar_events() == []
+    assert studio.meetings.calendar_events() == []
 
     client.connect_calendar_plugin(
         BITRIX_PLUGIN, portal=origin + exchange, expected_account=account["id"], **fields,
@@ -520,7 +520,7 @@ def test_bitrix_can_reconnect_with_an_unlisted_exchange_calendar(tmp_path, monke
     reconnected, = studio.store.records("accounts")
     assert reconnected["id"] == account["id"]
     assert {item["id"] for item in studio.store.records("calendars")} == {personal, exchange}
-    meeting, = studio.calendar_events()
+    meeting, = studio.meetings.calendar_events()
     assert meeting["title"] == "Exchange meeting" and meeting["calendar"] == exchange
 
     monkeypatch.setattr(calendar_sync, "remove_secret", lambda key: saved.pop(key, None))
@@ -531,7 +531,7 @@ def test_bitrix_can_reconnect_with_an_unlisted_exchange_calendar(tmp_path, monke
     restored, = studio.store.records("accounts")
     assert restored["id"] == account["id"] and restored["calendar_portal"] == origin + exchange
     assert {item["id"] for item in studio.store.records("calendars")} == {personal, exchange}
-    restored_meeting, = studio.calendar_events()
+    restored_meeting, = studio.meetings.calendar_events()
     assert restored_meeting["id"] == meeting["id"]
 
 
@@ -583,7 +583,7 @@ def test_bitrix_ical_link_loads_distinct_events_and_keeps_cache_on_invalid_expor
     calendar, = studio.store.records("calendars")
     assert calendar["name"] == "Work calendar" and not calendar["writable"]
     assert calendar["sync_event_count"] == 2
-    assert {row["title"] for row in studio.calendar_events()} == {
+    assert {row["title"] for row in studio.meetings.calendar_events()} == {
         "First appointment", "Second appointment",
     }
     assert len(calls) == 3
@@ -591,7 +591,7 @@ def test_bitrix_ical_link_loads_distinct_events_and_keeps_cache_on_invalid_expor
     data = "<html>Sign in</html>"
     with pytest.raises(RuntimeError, match="did not return an iCal calendar"):
         client._sync_calendar(calendar, START, END)
-    assert len(studio.calendar_events()) == 2
+    assert len(studio.meetings.calendar_events()) == 2
 
 
 def test_ical_link_broker_does_not_follow_redirects_or_expose_signed_url(monkeypatch):
@@ -867,15 +867,15 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
     values = {"summary": "Planning", "start": {"dateTime": EVENT_START},
               "end": {"dateTime": EVENT_END}, "location": "https://meet.google.com/abc-defg-hij"}
     operation = "1c5ccf81-cc48-40d8-8bbc-6d3fd06e1571"
-    copied = studio.calendar_write("create", dav_account, DAV_CALENDAR, operation,
+    copied = studio.meetings.calendar_write("create", dav_account, DAV_CALENDAR, operation,
                                    values=values, original=legacy_event_id)
     assert copied["meeting_url"] == values["location"] and len(resources) == 1
-    assert studio.calendar_write("create", dav_account, DAV_CALENDAR, operation,
+    assert studio.meetings.calendar_write("create", dav_account, DAV_CALENDAR, operation,
                                  values=values, original=legacy_event_id)["id"] == copied["id"]
     assert sum(method == "PUT" for method, _ in requests) == 1
     client._sync_account(dav_account, START, END)
-    assert {row["occurrence"] for row in studio.calendar_events()} == {"google/planning"}
-    changed = studio.calendar_write("update", dav_account, DAV_CALENDAR, operation,
+    assert {row["occurrence"] for row in studio.meetings.calendar_events()} == {"google/planning"}
+    changed = studio.meetings.calendar_write("update", dav_account, DAV_CALENDAR, operation,
                                     id=copied["id"], values={**values, "summary": "Planning 2"})
     assert changed["id"] == copied["id"] and changed["title"] == "Planning 2"
     google_account = studio.store.record("accounts", google_id)
@@ -884,21 +884,25 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
     google_cal = next(row for row in studio.store.records("calendars") if row["id"] == "primary")
     assert google_cal["writable"] and not google_cal["can_authorize_write"]
     with pytest.raises(ValueError, match="Choose a single event in this calendar"):
-        studio.calendar_write("delete", google_id, "primary", operation, id=copied["id"])
-    found = studio.calendar_write("create", google_id, "primary", operation,
+        studio.meetings.calendar_write("delete", google_id, "primary", operation, id=copied["id"])
+    found = studio.meetings.calendar_write("create", google_id, "primary", operation,
                                   values=values, original=copied["id"])
     assert found["id"] == legacy_event_id and not google_resources
     studio.store.patch(job_id, event_key=copied["id"])
-    studio.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=copied["id"])
-    assert not resources and [row["id"] for row in studio.calendar_events()] == [legacy_event_id]
+    studio.meetings.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=copied["id"])
+    assert not resources and [row["id"] for row in studio.meetings.calendar_events()] == [
+        legacy_event_id
+    ]
     assert studio.store.job(job_id)["event_key"] == legacy_event_id
-    recopy = studio.calendar_write(
+    recopy = studio.meetings.calendar_write(
         "create", dav_account, DAV_CALENDAR, str(uuid5(NAMESPACE_URL, "recopy")),
         values=values, original=legacy_event_id,
     )
     assert recopy["remote_id"] != copied["remote_id"]
-    studio.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=recopy["id"])
-    created = studio.calendar_write("create", google_id, "primary", operation, values=values)
+    studio.meetings.calendar_write("delete", dav_account, DAV_CALENDAR, operation, id=recopy["id"])
+    created = studio.meetings.calendar_write(
+        "create", google_id, "primary", operation, values=values
+    )
     assert created["remote_id"] in google_resources and created["id"] != legacy_event_id
 
     connection = {"account": google_id, "calendar": "primary"}
@@ -908,11 +912,14 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
                    for row in client._active_calendars())
     assert studio.store.record("events", legacy_event_id)["title"] == "Planning"
     with pytest.raises(ValueError, match="Reconnect this calendar"):
-        studio.calendar_write("create", google_id, "primary", operation, values=values)
+        studio.meetings.calendar_write("create", google_id, "primary", operation, values=values)
     assert list(google_resources) == [created["remote_id"]]
     studio.dispatch("calendarConnection", {**connection, "connected": True})
     client._sync_account(google_id, START, END)
-    assert {row["id"] for row in studio.calendar_events()} == {legacy_event_id, created["id"]}
+    assert {row["id"] for row in studio.meetings.calendar_events()} == {
+        legacy_event_id,
+        created["id"],
+    }
 
     studio.dispatch("calendarConnection", {"account": google_id, "connected": False})
     with pytest.raises(ValueError, match="Reconnect this calendar"):
@@ -920,7 +927,7 @@ def test_built_plugins_sync_and_copy_between_accounts(tmp_path, monkeypatch):
     assert studio.store.record("events", legacy_event_id)["title"] == "Planning"
     assert studio.store.record("accounts", google_id)["email"] == "work@example.test"
     assert studio.store.job(job_id)["event_key"] == legacy_event_id
-    assert [event["id"] for event in studio.match(job_id)] == [legacy_event_id]
+    assert [event["id"] for event in studio.meetings.match(job_id)] == [legacy_event_id]
     studio.dispatch("calendarConnection", {"account": google_id, "connected": True})
     client._sync_account(google_id, START, END)
     reopened = Studio(tmp_path, lambda *_: None)
@@ -1012,7 +1019,7 @@ def test_yandex_oauth_syncs_events_on_its_mcp_endpoint(tmp_path, monkeypatch):
     assert saved == {f"calendar:{account['id']}": "fixture-token"}
     client._sync_account(account["id"], START, END)
     calendar, = studio.store.records("calendars")
-    meeting, = studio.calendar_events()
+    meeting, = studio.meetings.calendar_events()
     assert (calendar["id"], calendar["name"], calendar["writable"]) == ("12", "Work", False)
     assert (meeting["calendar"], meeting["remote_id"], meeting["title"]) == (
         "12", "379", "Yandex meeting",
@@ -1029,7 +1036,7 @@ def test_yandex_oauth_syncs_events_on_its_mcp_endpoint(tmp_path, monkeypatch):
         "account": account["id"], "calendar": "12", "connected": False,
     })
     studio.dispatch("calendarConnection", {"account": account["id"], "connected": False})
-    assert studio.meeting(meeting["id"])["title"] == "Yandex meeting"
+    assert studio.meetings.meeting(meeting["id"])["title"] == "Yandex meeting"
     with pytest.raises(ValueError, match="same calendar account"):
         client.connect_calendar_plugin(
             YANDEX_PLUGIN, login=account["email"], token="different-id",

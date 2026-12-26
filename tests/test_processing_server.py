@@ -137,15 +137,15 @@ def test_retention_requires_matching_copies_and_explicit_native_policy(tmp_path,
         studio.store.add_job(id=id, source=str(source), title="Test", origin="native",
                              started="2026-12-24T10:00:00Z", ended=None, state="ready",
                              result=str(text), remote=receipt)
-        assert studio.verified_videos() == []
+        assert studio.exports.verified_videos() == []
         receipt["verified"] -= 86401
         studio.store.patch(id, remote=receipt)
-        assert studio.verified_videos() == [str(source)]
+        assert studio.exports.verified_videos() == [str(source)]
         studio.store.save_settings({"processing": {}})
-        assert studio.verified_videos() == []
+        assert studio.exports.verified_videos() == []
         studio.store.save_settings({"processing": policy})
         source.write_bytes(b"changed")
-        assert studio.verified_videos() == []
+        assert studio.exports.verified_videos() == []
         assert source.read_bytes() == b"changed"
 
 

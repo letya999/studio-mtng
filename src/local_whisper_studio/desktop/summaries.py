@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from .jobs import material_name, media_stem
+from .media_files import material_name, media_stem
 from .prompts import DEFAULT_PROMPT, Prompts
 from .store import Record, Store
 

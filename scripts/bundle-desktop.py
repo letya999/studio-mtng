@@ -50,7 +50,7 @@ def main() -> None:
         "--paths",
         str(root / "src"),
         "--hidden-import",
-        "local_whisper_studio.desktop.service",
+        "local_whisper_studio.desktop.protocol",
         "--hidden-import",
         "local_whisper_studio.desktop.mcp_tools",
         "--collect-submodules",

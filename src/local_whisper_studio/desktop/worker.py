@@ -77,7 +77,7 @@ def main() -> None:
 
         serve_dictation(Path(os.environ["LWS_MODELS_DIR"]))
         return
-    from local_whisper_studio.desktop.service import serve
+    from local_whisper_studio.desktop.protocol import serve
 
     serve(data)
 
