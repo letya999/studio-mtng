@@ -98,6 +98,7 @@ export type Job = {
   video_url?: string | null
 }
 export type Meeting = {
+  version?: number
   id: string
   calendar_removed?: boolean
   remote_id?: string
@@ -291,7 +292,7 @@ export type Segment = {
   person_id?: string
 }
 export type AttendeeContact = { name: string; email: string }
-export type Person = { id: string; name: string; emails?: string[]; is_self?: boolean }
+export type Person = { id: string; version?: number; name: string; emails?: string[]; is_self?: boolean }
 export type PersonRecording = {
   id: string; title: string; started: string; meeting?: string | null
   examples: { start: number; end: number; excluded?: boolean; prepared?: boolean; quality?: number | null }[]

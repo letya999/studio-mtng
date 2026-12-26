@@ -2,6 +2,17 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.8.0 - 2026-12-27
+
+### Added
+
+- Share desktop navigation and calendar views with the web workspace. Manage
+  server events, contacts, prompt versions, tags, notes and speaker groups.
+- Pause browser capture, choose a microphone, enable live text, import several
+  files and follow jobs in Tasks. Restore meetings and earlier edits.
+- Open the server archive after signing in. Copy an existing desktop recording
+  explicitly or opt into automatic publication of new server jobs.
+
 ## v0.7.0 - 2026-12-27
 
 ### Added

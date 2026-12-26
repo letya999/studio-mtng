@@ -71,6 +71,8 @@
     frame = requestAnimationFrame(check)
     return () => cancelAnimationFrame(frame)
   })
+  let sharing = $state(false)
+  let shared = $state('')
   let exportOpen = $state(false)
   let targetType = $state<Destination['type']>('local')
   let pickDriveFor = $state<MediaKind>()
@@ -530,6 +532,21 @@
         <label class="check"><input type="radio" name={paneId + '-export'} value="local" bind:group={targetType} />{words.exportLocalFolder}</label>
         <label class="check"><input type="radio" name={paneId + '-export'} value="drive" bind:group={targetType} />{words.drive}</label>
       </div>
+      {#if snapshot.settings.processing?.username && content.audio}
+        {@const server = snapshot.settings.processing}
+        <div class="stack">
+          <p class="small muted">{words.archiveExportHint} · {server.username} · {server.url}</p>
+          <Button disabled={sharing || shared === job.id} onclick={() => action(async () => {
+            const id = job.id
+            sharing = true
+            try {
+              await api.call('exportArchive', { id, url: server.url, username: server.username })
+              shared = id
+              notice(words.saved)
+            } finally { sharing = false }
+          })}>{shared === job.id ? words.saved : sharing ? words.archiveWorking : words.archiveExport}</Button>
+        </div>
+      {/if}
       {#if targetType === 'drive' && !snapshot.accounts.length}
         <div><Button onclick={() => settings('googleIntegration')}>{words.driveConnectAccount}</Button></div>
       {/if}

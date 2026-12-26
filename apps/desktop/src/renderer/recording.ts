@@ -1,6 +1,6 @@
 import { openCapture } from './shared/capture'
-import type { CaptureMode, LiveTrack } from '../shared/contracts'
-import workletUrl from './shared/pcm.worklet.js?url&no-inline'
+import type { CaptureMode } from '../shared/contracts'
+import { liveCapture } from './shared/liveCapture'
 import { pcmRate } from './shared/streamPcm'
 
 export function setupRecorder() {
@@ -29,29 +29,9 @@ export function setupRecorder() {
     const pcm = new AudioContext({ sampleRate: pcmRate })
     liveAudio = pcm
     try {
-      await pcm.audioWorklet.addModule(workletUrl)
-      if (liveAudio !== pcm) return
-      const listen = (track: LiveTrack, source: MediaStream) => {
-        const input = new AudioWorkletNode(pcm, 'studio-pcm-capture', {
-          channelCount: 1, channelCountMode: 'explicit',
-          processorOptions: { frameSize: 6400, limit: Number.POSITIVE_INFINITY },
-        })
-        let seenGeneration = -1
-        let offset = 0
-        input.port.onmessage = ({ data }: MessageEvent<Float32Array>) => {
-          if (liveAudio !== pcm || recorder?.state !== 'recording') return
-          if (generation !== seenGeneration) {
-            seenGeneration = generation
-            offset = Math.max(0, (performance.now() - started - liveOffset) / 1000 - data.length / pcmRate)
-          }
-          void api!.captureLive(track, data, offset).catch(() => {})
-          offset += data.length / pcmRate
-        }
-        pcm.createMediaStreamSource(source).connect(input).connect(pcm.destination)
-      }
-      listen('microphone', microphone)
-      if (display?.getAudioTracks().length) listen('call', display)
-      await pcm.resume()
+      await liveCapture(pcm, microphone, display, () => liveAudio === pcm, () => recorder?.state === 'recording',
+        () => generation, () => performance.now() - started - liveOffset,
+        (track, data, offset) => { void api!.captureLive(track, data, offset).catch(() => {}) })
     } catch {
       if (liveAudio === pcm) liveAudio = undefined
       if (pcm.state !== 'closed') await pcm.close().catch(() => {})

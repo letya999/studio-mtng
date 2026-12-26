@@ -80,3 +80,52 @@ test('a web recording can stop and download after the session expires', async ({
   await expect(page.getByRole('link', { name: words.archiveLocalCopy })).toBeVisible()
   await expect(page.getByLabel(words.processingPassword)).toBeVisible()
 })
+
+test('web shares the desktop calendar, directory, filters and speaker editor', async ({ page }) => {
+  const at = new Date()
+  at.setHours(10, 30, 0, 0)
+  let doc = { id: 'a'.repeat(32), state: 'ready', title: 'Design discussion', tags: ['Team'], duration: 15,
+    started: at.toISOString(), revision: 1, model: 'demo', original: '', ext: '', summary: 'Plan',
+    segments: [{ start: 0, end: 13, speaker: 'Ada', text: 'Test the editor' }] }
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/save') doc = route.request().postDataJSON()
+    const json = path === '/api/list' ? { meetings: [doc, { ...doc, id: 'b'.repeat(32), title: 'Launch' }], free: 1e10 }
+      : path === '/api/people' ? [{ name: 'Ada Lovelace', id: 'ada', recordings: [] }]
+      : path === '/api/summarySettings' ? { prompts: [] } : doc
+    await route.fulfill({ json })
+  })
+  await page.setViewportSize({ width: 1472, height: 900 })
+  await page.goto('/src/web/index.html')
+  const nav = page.getByRole('navigation', { name: words.workspace })
+  await expect(page.getByLabel(words.calendarView)).toHaveValue('timeGridWeek')
+  for (const view of ['timeGridDay', 'listWeek', 'dayGridMonth']) {
+    await page.getByLabel(words.calendarView).selectOption(view)
+  }
+  await expect(page.getByText('Design discussion', { exact: true })).toBeVisible()
+  await page.getByText('Design discussion', { exact: true }).click()
+  await expect(page.getByRole('heading', { name: words.library, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: words.transcriptBySpeaker }).click()
+  await page.getByRole('button', { name: words.speakerGroupsMode }).click()
+  await expect(page.getByText('Ada', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: words.speakerChronology }).click()
+  await page.getByRole('button', { name: words.editTranscriptText }).click()
+  await page.getByLabel(words.editTranscriptText).fill('Updated line')
+  await page.getByRole('button', { name: words.save, exact: true }).click()
+  await expect(page.getByText('Updated line', { exact: true })).toBeVisible()
+  await page.getByLabel(words.searchTitle).fill('Design')
+  await expect(page.getByText('Launch', { exact: true })).toBeHidden()
+  await nav.getByRole('button', { name: words.people }).click()
+  await expect(page.getByText('Ada Lovelace')).toBeVisible()
+  await nav.getByRole('button', { name: words.prompts }).click()
+  await expect(page.getByRole('button', { name: words.addPrompt })).toBeVisible()
+  await nav.getByRole('button', { name: words.settings }).click()
+  await page.getByLabel(words.theme).selectOption('dark')
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: words.showSidebar }).click()
+  await nav.getByRole('button', { name: words.library }).click()
+  await page.getByRole('button', { name: /Design discussion/ }).click()
+  await expect(page.getByRole('heading', { name: 'Design discussion' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})

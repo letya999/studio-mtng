@@ -131,6 +131,7 @@
         const fields = {
           action: action === 'copy' ? 'create' : action, account: selected.account, calendar: selected.id,
           id: action === 'update' || action === 'delete' ? meeting?.id : '', operation,
+          ...(fixedTarget && meeting?.version ? { version: meeting.version } : {}),
           original: action === 'copy' ? meeting?.id : '',
         }
         if (action === 'delete') {

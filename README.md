@@ -82,12 +82,20 @@ The browser and installed desktop can each run on their own. Sign in to the
 HTTPS site, upload a file or record a microphone or shared screen. Keep the
 tab open while recording and uploading. Download a copy before leaving the
 page. After the meeting enters the queue, the server can finish on its own.
-The web library includes a calendar, playback, speaker and transcript edits,
-Markdown export and an editable summary. Automatic excerpts are verbatim.
+The shared workspace opens on the calendar. Switch between day, week, month
+and agenda. Create an event in Studio Meeting, attach a recording, add notes,
+or import several files. Enable live text before starting to stream audio to
+the server. Recording also supports pause and resume. Use Tasks to follow
+processing and Library to filter by date or tag. Select a transcript to edit
+lines, assign a person to one or more turns, review earlier versions, export
+Markdown or edit a summary. Automatic excerpts are verbatim. Server contacts
+and prompts are separate from local ones.
 
 In **Settings → Recording mode → Transcription and storage**, choose **Desktop
-and server** and enable archive sync for new jobs to see the same meetings
-under **Server archive**. Previously queued jobs stay separate. Editing in
+and server** and sign in to open **Server archive**. Enable archive sync
+only if you want new server jobs published automatically. To copy an existing
+meeting with local audio, open its **Export files** dialog and choose
+**Copy to server archive**. Previously queued jobs stay separate. Editing in
 the archive preserves the desktop's own documents. A manual archive edit
 prevents background publishing from overwriting it. Local recording and
 Drive exports remain available independently.

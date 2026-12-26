@@ -1496,3 +1496,21 @@ test('suggest current meetings before starting a recording', async ({ page }) =>
     metadata: { event_key: meeting.id, title: 'Launch planning', attendees: ['Alex'] },
   })
 })
+
+test('copying a previous desktop recording to the archive is explicit', async ({ page }) => {
+  await page.evaluate(() => {
+    window.testHarness.transcript.audio = true
+    window.testHarness.snapshot.settings.processing = { archive: true, username: 'studio', url: 'https://example.test' }
+    window.testHarness.emitStudioEvent({ event: 'changed', data: {} })
+  })
+  await page.getByRole('button', { name: words.library, exact: true }).click()
+  await page.getByRole('button', { name: /Launch recording/ }).click()
+  await page.locator('.heading').getByRole('button', { name: words.rowActions }).click()
+  await page.getByRole('menuitem', { name: words.exportFiles }).click()
+  const dialog = page.getByRole('dialog', { name: words.exportFiles })
+  await expect(dialog.getByText(/example.test/)).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.some(c => c.name === 'exportArchive'))).toBe(false)
+  await dialog.getByRole('button', { name: words.archiveExport, exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.testHarness.calls.find(c => c.name === 'exportArchive')?.fields))
+    .toEqual({ id: 'a'.repeat(32), url: 'https://example.test', username: 'studio' })
+})

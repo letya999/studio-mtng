@@ -3,9 +3,9 @@
   import { calendarSource, calendarSourceLabel } from './entities/meeting/calendarSource'
   import { onMount, setContext } from 'svelte'
   import {
-    ArrowUpRight, Bot, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2,
-    Square, Users, X, Cloud,
+    ArrowUpRight, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
+    Inbox, Plus, Search,
+    Square, X,
   } from '@lucide/svelte'
   import type { BatchResult, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
   import { wordsFor } from '../shared/i18n'
@@ -17,7 +17,7 @@
   import CalendarGrid from './entities/calendar/CalendarGrid.svelte'
   import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
   import CalendarSyncStatus from './features/calendar/CalendarSyncStatus.svelte'
-  import MiniCalendar from './features/calendar/MiniCalendar.svelte'
+  import Workspace from './Workspace.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
   import MeetingPresentation from './features/calendar/MeetingPresentation.svelte'
   import WorkspaceActions from './WorkspaceActions.svelte'
@@ -37,7 +37,7 @@
   import AgentSettings from './features/agents/AgentSettings.svelte'
   import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
   import ModelCatalog from './features/models/ModelCatalog.svelte'
-  import Archive from './features/archive/Archive.svelte'
+  import Archive from './Archive.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
@@ -148,17 +148,6 @@
   let clock = $state(Date.now())
   let inFlight = false
   let fullPending = false
-  const sidebar = [
-    { id: 'calendar', icon: CalendarDays }, { id: 'inbox', icon: Inbox },
-    { id: 'library', icon: Captions }, { id: 'archive', icon: Cloud },
-    { id: 'people', icon: Users }, { id: 'models', icon: HardDrive },
-    { id: 'prompts', icon: FileText }, { id: 'aiAgents', icon: Bot },
-    { id: 'settings', icon: Settings2 },
-  ] as const
-  const views = [
-    { id: 'timeGridDay', label: 'day' }, { id: 'timeGridWeek', label: 'week' },
-    { id: 'dayGridMonth', label: 'month' }, { id: 'listWeek', label: 'agenda' },
-  ] as const
   const localEvents = $derived(localMeetings(snapshot.jobs, words.localRecordings))
   const availableCalendars = $derived(new Map(snapshot.calendars.map((item) => [item.account + '/' + item.id, item])))
   const eventCopies = $derived(calendarCopies([...snapshot.events, ...localEvents]))
@@ -578,11 +567,6 @@
     await refresh()
   }
   function goDate(next: Date) { date = next; section = 'calendar' }
-  function move(by: number) {
-    if (view === 'dayGridMonth') goDate(new Date(date.getFullYear(), date.getMonth() + by, 1))
-    else goDate(new Date(date.getFullYear(), date.getMonth(),
-                        date.getDate() + by * (view === 'timeGridDay' ? 1 : 7)))
-  }
   function rangeChanged(title: string, _day: Date, start: string, end: string) {
     pageTitle = view === 'dayGridMonth' ? title : new Intl.DateTimeFormat(locale, {
       day: 'numeric', month: 'long', year: 'numeric', timeZone: zoneOption(timeZone),
@@ -801,10 +785,17 @@
     <Button onclick={() => { void api?.showMain() }}>{words.openStudio}<ArrowUpRight /></Button>
   </div>
 {:else}
-  <div class="workspace" class:sidebar-closed={sidebarClosed}>
-    {#if !sidebarClosed}
-    <aside class="sidebar" id="workspace-sidebar">
-      {#if section === 'settings'}
+  {#if section === 'archive' && api && snapshot.settings.processing?.username}
+    <Archive {words} {locale} request={(action, data) => api.call('archive', { action, data })}
+      leave={() => go('calendar')}>
+      {#snippet actions()}{@render recordButton()}{/snippet}
+    </Archive>
+  {:else}
+  <Workspace {section} {locale} {words} {date} {goDate} {pageTitle} {sidebarClosed} bind:view {go}
+    heading={section === 'settings' ? words[settingsSection] : undefined} active={taskEntries.length}
+    createEvent={api && snapshot.calendars.some((item) => item.writable) ? () => { calendarAction = 'create' } : undefined}
+    toggle={() => { layout.sidebarClosed = !sidebarClosed }}>
+    {#snippet settingsNav()}
         <div class="settings-sidebar-head">
           <Button tone="icon" label={words.backFromSettings} onclick={() => go(settingsReturn)}><ChevronLeft /></Button>
           <strong>{words.settings}</strong>
@@ -815,24 +806,8 @@
               onclick={() => { settingsSection = item }}><span>{words[item]}</span></button>
           {/each}
         </nav>
-      {:else}
-      <div class="identity">
-        <div class="mark"><CalendarDays /></div>
-        <div><strong>{words.appName}</strong><div class="small muted">{words.workspace}</div></div>
-      </div>
-      <nav aria-label={words.workspace}>
-        {#each sidebar as item}
-          <button type="button" class:chosen={section === item.id} aria-current={section === item.id ? 'page' : undefined}
-            data-log={'nav.' + item.id}
-            onclick={() => go(item.id)}>
-            <item.icon /><span>{words[item.id]}</span>
-            {#if item.id === 'inbox' && taskEntries.length}<small>{taskEntries.length}</small>{/if}
-          </button>
-        {/each}
-      </nav>
-      {#if section === 'calendar'}
-      <hr class="separator" />
-      <MiniCalendar {date} {locale} {words} select={goDate} />
+    {/snippet}
+    {#snippet calendars()}
       <div class="work-calendars">
         <div class="row spread">
           <h3>{words.calendars}</h3>
@@ -878,47 +853,20 @@
           <button class="text-link" type="button" onclick={() => go('settings', 'calendars')}>{words.connect}<ArrowUpRight /></button>
         {/if}
       </div>
-      {/if}
+    {/snippet}
+    {#snippet footer()}
       <button type="button" class="obs-state" onclick={() => go('settings', 'recordingMode')}>
         <span class:linked={native || snapshot.obs.connected} class:live={recording}></span>
         {recording ? words.recording : native ? words.readyNative : snapshot.obs.connected ? words.obsReady : words.obsWaiting}
       </button>
-      {/if}
-    </aside>
-    {/if}
-
-    <div class="work-area">
-      <header class="topbar">
-        <div class="row wrap">
-          <Button tone="icon" label={sidebarClosed ? words.showSidebar : words.hideSidebar}
-            onclick={() => { layout.sidebarClosed = !sidebarClosed }}>
-            {#if sidebarClosed}<PanelLeftOpen />{:else}<PanelLeftClose />{/if}
-          </Button>
-          {#if section === 'calendar'}
-            <div class="row arrows">
-              <Button tone="icon" label={words.previous} onclick={() => move(-1)}><ChevronLeft /></Button>
-              <Button tone="icon" label={words.next} onclick={() => move(1)}><ChevronRight /></Button>
-            </div>
-            <Button onclick={() => goDate(new Date())}>{words.today}</Button>
-          {/if}
-          <h1>{section === 'calendar' ? pageTitle || words.calendar : section === 'settings' ? words[settingsSection] : words[section]}</h1>
-          {#if section === 'calendar'}
-            <select class="calendar-view" aria-label={words.calendarView} bind:value={view}>
-              {#each views as mode}<option value={mode.id}>{words[mode.label]}</option>{/each}
-            </select>
-            {#if api && snapshot.calendars.some((item) => item.writable)}
-              <Button onclick={() => { calendarAction = 'create' }}><CalendarPlus />{words.createCalendarEvent}</Button>
-            {/if}
-          {/if}
-        </div>
-        <div class="row top-actions">
+    {/snippet}
+    {#snippet tools()}
           {@render recordButton()}
           <WorkspaceActions {words} available={Boolean(api)} importFile={addMedia}
             dictationDisabled={recording} openDictation={() => { if (api) void act(() => api.dictation('open')) }}
             syncing={snapshot.syncing} syncDisabled={!connectedAccounts.length}
             sync={() => { if (api) void act(() => api.call('sync')) }} />
-        </div>
-      </header>
+    {/snippet}
       {@render callStatus()}
       {#if connectivity || !snapshot.version && api}
         <div class="engine-message" role="status">{connectivity || words.initializing}</div>
@@ -950,14 +898,10 @@
         </div>
       {:else if section === 'archive' && api}
         <div class="scroll-pane">
-          {#if snapshot.settings.processing?.archive}
-            <Archive {words} {locale} request={(action, data) => api.call('archive', { action, data })} />
-          {:else}
             <div class="detail-empty stack">
               <p>{words.archiveEnable}</p>
               <Button onclick={() => go('settings', 'recordingMode')}>{words.archiveLink}</Button>
             </div>
-          {/if}
         </div>
       {:else if section === 'people' && api}
         <div class="scroll-pane">
@@ -1065,8 +1009,8 @@
           </div>
         </div>
       {/if}
-    </div>
-  </div>
+  </Workspace>
+  {/if}
 {/if}
 {#if batchPreview.length}
   <Modal title={words.importMedia} label={words.close} close={() => { if (!batchBusy) batchPreview = [] }}>
@@ -1265,20 +1209,11 @@
 {/if}
 
 <style>
-  .workspace { height: 100%; min-height: 0; display: grid; grid-template-columns: 225px minmax(0, 1fr); }
-  .workspace.sidebar-closed { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: flex; flex-direction: column; gap: 14px; overflow: auto; padding: 17px 16px 13px; background: var(--sidebar); border-right: 1px solid var(--line); }
-  .identity { display: flex; gap: 11px; align-items: center; padding: 2px 3px 4px; }
-  .identity strong { display: block; font-size: 17px; letter-spacing: -.035em; line-height: 1.3; }
-  .mark { display: grid; place-items: center; width: 37px; height: 37px; background: var(--button); color: var(--button-ink); border-radius: 9px; }
-  .mark :global(svg) { width: 21px; height: 21px; }
   nav { display: grid; gap: 3px; }
   nav button, .calendar-filter, .obs-state { border: 0; display: flex; background: transparent; align-items: center; text-align: left; }
-  nav button { gap: 10px; min-height: 37px; border-radius: 7px; padding: 0 9px; color: var(--muted); width: 100%; }
-  nav button span { flex: 1; }
+  nav button { min-height: 37px; border-radius: 7px; padding: 0 9px; color: var(--muted); width: 100%; }
   nav button:hover, .calendar-filter:hover, .obs-state:hover { background: var(--hover); }
   nav button.chosen { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
-  nav button small { background: var(--surface); color: var(--muted); padding: 2px 6px; border-radius: 5px; }
   .work-calendars h3 { font-size: 12px; }
   .calendar-filter { gap: 7px; width: 100%; min-height: 28px; padding: 2px 5px; border-radius: 6px; font-size: 12px; }
   .calendar-filter[aria-pressed=false] { color: var(--subtle); }
@@ -1300,13 +1235,7 @@
   .obs-state { margin-top: auto; gap: 8px; color: var(--muted); font-size: 12px; padding: 8px 5px; border-radius: 6px; }
   .obs-state .linked { background: var(--positive); }
   .obs-state .live { background: var(--danger); }
-  .work-area { display: flex; flex-direction: column; min-width: 0; height: 100%; overflow: hidden; }
-  .topbar { min-height: 68px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 11px 17px; }
-  .topbar h1 { font-size: 24px; }
-  .arrows { gap: 0; }
-  .top-actions { flex-shrink: 0; }
-  .top-actions :global(svg), .tray-panel :global(svg) { width: 15px; height: 15px; }
-  .calendar-view { padding: 6px 8px; min-height: 33px; }
+  .tray-panel :global(svg) { width: 15px; height: 15px; }
   .text-link { display: flex; align-items: center; gap: 4px; background: none; color: var(--accent); border: 0; padding: 3px 3px; font-size: 12px; font-weight: 580; }
   .text-link :global(svg) { width: 12px; height: 12px; }
   .text-link:hover { text-decoration: underline; }
@@ -1328,8 +1257,6 @@
   .notice.problem { color: var(--danger); }
   .tray-panel { padding: 13px 15px; background: var(--surface); min-height: 100%; }
   @media(max-width: 960px) {
-    .workspace { grid-template-columns: 187px minmax(0, 1fr); }
-    .topbar h1 { font-size: 20px; }
     .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) 255px; }
   }
 </style>

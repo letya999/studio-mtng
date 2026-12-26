@@ -2,6 +2,7 @@ import json
 import time
 from contextlib import contextmanager
 from http.client import HTTPConnection
+from pathlib import Path
 from threading import Thread
 
 import pytest
@@ -194,3 +195,98 @@ def test_optional_services_require_server_config_and_current_revision(tmp_path, 
     ])
     events = integrations.run(archive, "events", {"start": "2026-01-01", "end": "2026-02-01"})
     assert events["events"][0]["title"] == "Planning"
+
+
+def test_shared_workspace_and_revision_conflicts(tmp_path):
+    with serving(tmp_path) as server:
+        api = server.archive.command
+        p = api("addPerson", {"name": "Ada"})
+        q = api("addPerson", {"name": "Alan"})
+        update = {**p, "is_self": True, "emails": ["Ada@example.test"], "transfers": {}}
+        api("updatePerson", update)
+        with pytest.raises(Conflict):
+            api("updatePerson", update)
+        with pytest.raises(Conflict):
+            api("updatePerson", {**update, **q, "emails": ["ada@example.test"]})
+        assert len(api("people", {})) == 2
+        event = api("calendarWrite", {
+            "calendar": "studio", "action": "create",
+            "values": {"summary": "Demo", "description": "", "location": "",
+                       "start": {"date": "2026-12-27"}, "end": {"date": "2026-12-28"}},
+        })
+        assert api("list", {})["events"] == [event]
+        assert all("path" not in model for model in api("list", {})["models"])
+        assert event["all_day"]
+        api("calendarWrite", {**event, "action": "delete"})
+        assert not api("list", {})["events"]
+        prompt = api("saveSummaryPrompt", {"id": "", "name": "Summary", "body": "One"})
+        api("summaryDefault", prompt)
+        latest = api("saveSummaryPrompt", {**prompt, "body": "Two"})
+        assert api("summarySettings", {})["default_prompt"] == prompt["id"]
+        with pytest.raises(Conflict):
+            api("saveSummaryPrompt", prompt)
+        assert api("promptHistory", prompt) == [latest, prompt]
+        with pytest.raises(Conflict):
+            api("removeSummaryItem", prompt)
+        api("removeSummaryItem", latest)
+        assert not api("summarySettings", {})["prompts"]
+
+
+def test_meeting_versions_people_tags_and_trash(tmp_path):
+    with serving(tmp_path) as server:
+        api = server.archive.command
+        person = api("addPerson", {"name": "Ada"})
+        item = server.archive.repo.save({
+            "id": ID, "title": "Demo", "started": "2026-12-27", "revision": 0, "state": "ready",
+            "segments": [{"start": 1, "end": 2, "text": "Hello", "speaker": "A"}], "summary": "",
+        })
+        edited = api("save", {
+            **item, "tags": ["Demo"], "notes": "agenda", "attendees": "Ada",
+            "segments": [{**item["segments"][0], "person_id": person["id"], "speaker": "Ada"}],
+        })
+        assert api("get", item)["notes"] == "agenda"
+        assert api("people", {})[0]["recordings"][0]["id"] == ID
+        assert api("versions", edited) == [1]
+        with pytest.raises(ValueError):
+            api("save", {**edited, "tags": ["a" * 51]})
+        with pytest.raises(Conflict):
+            api("trash", item)
+        trashed = api("trash", edited)
+        assert not api("people", {})[0]["recordings"]
+        restored = api("restore", trashed)
+        assert restored["tags"] == ["Demo"]
+        old = api("revert", {**restored, "version": 1})
+        assert old["segments"] == item["segments"]
+        assert old["revision"] > restored["revision"]
+
+
+def test_selected_local_copy_uploads_once_and_protects_archive_edits(tmp_path, monkeypatch):
+    studio = Studio(tmp_path / "desktop", lambda *args: None)
+    monkeypatch.setattr(remote, "secret", lambda _: LOGIN["password"])
+    with serving(tmp_path) as server:
+        target = {"url": f"http://127.0.0.1:{server.server_port}", "username": "studio"}
+        studio.dispatch("configureProcessing", {**target, "archive": True})
+        folder = studio.jobs.paths.recordings_dir / ID
+        folder.mkdir(parents=True)
+        source = folder / "audio_16k_mono.wav"
+        source.write_bytes(b"fixture")
+        studio.store.add_job(id=ID, title="Selected", started="2026-12-27", origin="native",
+                             source=str(source), ended=None, state="ready", result=str(source))
+        doc = {"segments": [{"start": 0, "end": 1, "speaker": "A", "text": "Test"}]}
+        monkeypatch.setattr(studio.jobs.transcripts, "transcript", lambda _: doc)
+        monkeypatch.setattr(remote.subprocess, "run", lambda args, **kw: Path(args[-1]).write_bytes(
+            b"test flac",
+        ))
+        with pytest.raises(ValueError):
+            studio.dispatch("exportArchive", {**target, "id": ID, "username": "other"})
+        assert not server.archive.repo.list()
+        studio.dispatch("exportArchive", {**target, "id": ID})
+        studio.dispatch("exportArchive", {**target, "id": ID})
+        assert len(server.archive.repo.list()) == 1
+        item = server.archive.repo.get(ID)
+        assert item["state"] == "ready" and item["segments"] == doc["segments"]
+        studio.dispatch("archive", {"action": "save", "data": {**item, "summary": "Manual"}})
+        with pytest.raises(remote.ArchiveConflict):
+            studio.dispatch("exportArchive", {**target, "id": ID})
+        assert studio.dispatch("archive", {"action": "people", "data": {}}) == []
+        assert server.archive.repo.get(ID)["summary"] == "Manual"

@@ -9,7 +9,7 @@
   import PeopleProfile from './PeopleProfile.svelte'
 
   let { api, words, locale, accounts = [], openRecording }: {
-    api: Desktop; words: Words; locale: Locale; accounts?: Account[]; openRecording: (id: string) => void
+    api: Pick<Desktop, 'call'>; words: Words; locale: Locale; accounts?: Account[]; openRecording: (id: string) => void
   } = $props()
   let people = $state<PersonDetails[]>([])
   let selected = $state('')
@@ -89,7 +89,7 @@
     problem = ''
     try {
       await api.call('updatePerson', {
-        id: person.id, name: editName, emails: [...editEmails], is_self: editSelf,
+        id: person.id, ...(person.version ? { version: person.version } : {}), name: editName, emails: [...editEmails], is_self: editSelf,
         transfers: Object.fromEntries(editEmails.filter((email) => owners[email])
           .map((email) => [email, transfers[email]])),
       })

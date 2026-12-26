@@ -15,11 +15,11 @@
   import { calendarOverlaps, type CalendarOverlap } from './calendarOverlaps'
   import CalendarOverlapList from './CalendarOverlapList.svelte'
 
-  let { events, jobs, locale, words, view, date, changed, select, timeZone = 'local', zones = {}, sourceLabels = {} }: {
+  let { events, jobs, locale, words, view, date, changed, select, timeZone = 'local', initialScroll = '09:00:00', zones = {}, sourceLabels = {} }: {
     events: Meeting[]; jobs: Job[]; locale: Locale; words: Words; view: string; date: Date
     changed: (title: string, date: Date, start: string, end: string) => void
     select: (event: Meeting) => void
-    timeZone?: string
+    initialScroll?: string; timeZone?: string
     zones?: Record<string, string>
     sourceLabels?: Record<string, string>
   } = $props()
@@ -64,7 +64,7 @@
       return { domNodes: [card] }
     }
     const wrap = document.createElement('div')
-    wrap.className = 'event-cell'
+    wrap.className = arg.view.type === 'dayGridMonth' ? 'event-cell compact' : 'event-cell'
     const meeting = arg.event.extendedProps.meeting as Meeting
     const source = arg.event.extendedProps.source as string | undefined
     wrap.dataset.log = meeting.local_job_id ? 'calendar.local_recording' : 'calendar.meeting'
@@ -113,12 +113,13 @@
       locales: [russian], locale, timeZone, initialView: view, initialDate: dayKey(date),
       headerToolbar: false, firstDay: 1, height: '100%', nowIndicator: true,
       allDayText: words.allDay,
-      scrollTime: '09:00:00', slotMinHeight: 37,
+      scrollTime: initialScroll, slotMinHeight: 37,
       slotEventOverlap: false, eventMinHeight: 36, weekends: true, dayMaxEvents: true,
       slotHeaderFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
       eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
       dayHeaderFormat: { weekday: 'short', day: 'numeric' },
       dayHeaderContent: (info) => {
+        if (info.view.type === 'dayGridMonth') return info.weekdayText
         if (info.view.type !== 'timeGridWeek') return info.text
         const header = document.createElement('span')
         header.className = 'week-heading'
@@ -235,6 +236,8 @@
     border-radius: 4px; color: var(--ink);
     background: color-mix(in srgb, var(--event-color) 23%, var(--surface));
   }
+  .calendar-host :global(.event-cell.compact) { height: auto; padding: 1px 4px; line-height: 15px; }
+  .calendar-host :global(.compact .event-clock) { display: none; }
   .calendar-host :global(.event-cell:hover) { background: color-mix(in srgb, var(--event-color) 32%, var(--surface)); }
   .calendar-host :global(.overlap-cell) { position: relative; display: grid; gap: 2px; align-content: start; overflow: hidden; height: 100%; padding: 3px 6px;
     border: 1px solid var(--overlap-line); border-radius: 5px; color: var(--overlap-ink); background: var(--overlap-background); }

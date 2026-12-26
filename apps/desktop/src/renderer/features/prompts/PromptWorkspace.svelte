@@ -6,7 +6,7 @@
   import Button from '../../shared/ui/Button.svelte'
   import PromptEditor from './PromptEditor.svelte'
 
-  let { api, words }: { api: Desktop; words: Words } = $props()
+  let { api, words, server = false }: { server?: boolean; api: Pick<Desktop, 'call' | 'openLink'>; words: Words } = $props()
   const blank: SummaryPrompt = { id: '', name: '', body: '' }
   let settings = $state<SummarySettings>()
   let selection = $state('')
@@ -61,8 +61,10 @@
 <div class="stack workspace-prompts">
   <div class="row wrap">
     <Button tone="primary" onclick={() => { creating = true }}><Plus />{words.addPrompt}</Button>
+    {#if !server}
     <Button disabled={importing} onclick={() => void importFolder()}><FolderInput />{words.importPromptFolder}</Button>
     <Button onclick={() => void action(() => api.call('openPromptDirectory'))}><FolderOpen />{words.openPromptsFolder}</Button>
+    {/if}
     <Button label={words.reloadPrompts} tone="icon" onclick={() => void action(load)}><RefreshCw /></Button>
   </div>
   {#if error}<p class="small overflow" role="alert">{error}</p>{/if}
@@ -88,7 +90,7 @@
           })}><Star />{words.setDefault}</Button></div>
         {/if}
         {#key prompt.id}
-          <PromptEditor {prompt} {words} {api} changed={async (id) => {
+          <PromptEditor {prompt} {words} {api} {server} changed={async (id) => {
             creating = false
             await load(id)
           }} openLink={(url) => void action(() => api.openLink(url))} />

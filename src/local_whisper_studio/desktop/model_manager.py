@@ -20,6 +20,49 @@ AUX_MODELS = {
 }
 
 
+def model_catalog(models_dir, downloading=()) -> list[Record]:
+    choices = {**SPEECH_MODELS, **{k: {"role": v} for k, v in AUX_MODELS.items()}}
+    rows = []
+    for key, spec in choices.items():
+        path = models_dir / key
+        files = [path] if path.is_file() else list(path.rglob("*.onnx"))
+        files = [file for file in files if file.is_file()]
+        quantization = spec.get("quantization")
+        complete = bool(files)
+        if key.startswith("gigaam-"):
+            names = {p.name for p in files}
+            complete = all(
+                any(part in n and "int8" in n for n in names)
+                for part in (("encoder", "decoder", "joint") if "rnnt" in key else (".onnx",))
+            )
+        if key.startswith("nemo-"):
+            complete = len(files) >= 2
+        rows.append(
+            {
+                "id": key,
+                "path": str(path),
+                "role": spec["role"],
+                "quantization": quantization,
+                "languages": spec.get("languages", []),
+                "adapter": "onnx-asr" if key in SPEECH_MODELS else None,
+                "ready": complete,
+                "downloading": key in downloading,
+                "bytes": sum(p.stat().st_size for p in files if p.exists()),
+            }
+        )
+    for key, spec in dictation_catalog(models_dir).items():
+        path = model_path(models_dir, key)
+        rows.append({
+            "id": key, "label": spec.label, "path": str(path), "role": spec.role,
+            "quantization": spec.quantization, "ready": spec.ready(path),
+            "downloading": key in downloading,
+            "bytes": sum(file.bytes for file in spec.artifacts.values()),
+            "languages": spec.languages, "adapter": spec.adapter, "version": spec.version,
+            "quality": [item.model_dump() for item in spec.quality],
+        })
+    return rows
+
+
 class ModelManager:
     def __init__(self, jobs: Jobs) -> None:
         self.jobs = jobs
@@ -29,46 +72,7 @@ class ModelManager:
         self.model_catalog_refreshing = False
 
     def catalog(self) -> list[Record]:
-        choices = {**SPEECH_MODELS, **{k: {"role": v} for k, v in AUX_MODELS.items()}}
-        rows = []
-        for key, spec in choices.items():
-            path = self.jobs.paths.models_dir / key
-            files = [path] if path.is_file() else list(path.rglob("*.onnx"))
-            files = [file for file in files if file.is_file()]
-            quantization = spec.get("quantization")
-            complete = bool(files)
-            if key.startswith("gigaam-"):
-                names = {p.name for p in files}
-                complete = all(
-                    any(part in n and "int8" in n for n in names)
-                    for part in (("encoder", "decoder", "joint") if "rnnt" in key else (".onnx",))
-                )
-            if key.startswith("nemo-"):
-                complete = len(files) >= 2
-            rows.append(
-                {
-                    "id": key,
-                    "path": str(path),
-                    "role": spec["role"],
-                    "quantization": quantization,
-                    "languages": spec.get("languages", []),
-                    "adapter": "onnx-asr" if key in SPEECH_MODELS else None,
-                    "ready": complete,
-                    "downloading": key in self.downloading,
-                    "bytes": sum(p.stat().st_size for p in files if p.exists()),
-                }
-            )
-        for key, spec in dictation_catalog(self.jobs.paths.models_dir).items():
-            path = model_path(self.jobs.paths.models_dir, key)
-            rows.append({
-                "id": key, "label": spec.label, "path": str(path), "role": spec.role,
-                "quantization": spec.quantization, "ready": spec.ready(path),
-                "downloading": key in self.downloading,
-                "bytes": sum(file.bytes for file in spec.artifacts.values()),
-                "languages": spec.languages, "adapter": spec.adapter, "version": spec.version,
-                "quality": [item.model_dump() for item in spec.quality],
-            })
-        return rows
+        return model_catalog(self.jobs.paths.models_dir, self.downloading)
 
     def import_model(self, folder: str = "", url: str = "") -> None:
         if self.model_importing:

@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 
+from ..audio import NO_WINDOW
 from .remote import ArchiveConflict, Remote
 
 
@@ -32,21 +36,66 @@ class ArchiveSync:
         return self.client
 
     def request(self, action, data):
-        if action not in {"list", "get", "save", "retry", "listen"} or not isinstance(data, dict):
+        if action not in {
+            "list", "get", "save", "retry", "listen", "cancel", "trash", "restore", "reprocess",
+            "versions", "revert", "calendarWrite", "people", "addPerson", "updatePerson",
+            "summarySettings", "summaryDefault", "saveSummaryPrompt", "removeSummaryItem",
+            "promptHistory", "events", "summarize", "drive",
+        } or not isinstance(data, dict):
             raise ValueError("Invalid archive command")
         with self.lock:
             target = self.store.settings().get("processing", {})
-            if not target.get("archive"):
-                raise ValueError("Enable the server archive in Settings.")
+            if not target.get("username"):
+                raise ValueError("Sign in to the server in Settings.")
             client = self.connection(target)
             try:
-                result = client.request("/api/" + action, data)
+                result = client.request("/api/" + action, data,
+                                        timeout=160 if action in {"summarize", "drive"} else 20)
             except Exception:
                 self.account = None
                 raise
             if action == "list":
                 result["issues"] = self.issues.copy()
+            if action in {"people", "versions", "promptHistory"}:
+                return result["items"]
             return result
+
+    def export(self, id, url, username):
+        if not re.fullmatch("[0-9a-f]{32}", id):
+            raise ValueError("Invalid meeting.")
+        target = self.store.settings().get("processing", {})
+        if not target.get("username") or target["url"] != url or target["username"] != username:
+            raise ValueError("Check the server archive settings.")
+        job = self.store.job(id)
+        if job["state"] not in {"review", "ready"}:
+            raise ValueError("Wait for the transcript to finish.")
+        folder = self.jobs.paths.recordings_dir.resolve()
+        audio = folder / id / "audio_16k_mono.wav"
+        if not audio.is_file() or audio.resolve() != audio:
+            raise ValueError("The recording is unavailable.")
+        client = Remote.for_target(target)
+        with self.jobs.material_lock:
+            segments = self.jobs.transcripts.transcript(id)["segments"]
+            summary = self.summaries.get(id)
+            payload = {
+                "id": id, "title": job["title"], "started": job["started"],
+                "tags": self.store.recording_tags().get(id, []),
+                "segments": [{k: s[k] for k in ("start", "end", "text", "speaker")}
+                             for s in segments],
+                "summary": self.summaries.markdown(id) if summary and summary.get("available")
+                else "",
+            }
+            if job.get("model"):
+                payload["model"] = job["model"]
+        with TemporaryDirectory() as temp:
+            flac = Path(temp) / "audio.flac"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file",
+                "-f", "wav", "-i", str(audio), "-map_metadata", "-1", "-f", "flac", str(flac),
+            ], check=True, creationflags=NO_WINDOW, stderr=subprocess.DEVNULL, timeout=3600)
+            payload["audio"] = client.upload(flac, "audio", lambda _: None)
+        client.request("/api/import", payload)
+        return {"id": id}
 
     def run(self):
         while not self.closed.is_set():

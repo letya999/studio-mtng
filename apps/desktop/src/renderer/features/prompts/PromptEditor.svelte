@@ -8,8 +8,9 @@
   import RichMarkdownEditor from '../../shared/ui/RichMarkdownEditor.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
-  let { prompt, words, api, changed, openLink }: {
-    prompt: SummaryPrompt; words: Words; api: Desktop; changed: (id?: string) => Promise<void>
+  let { prompt, words, api, changed, openLink, server = false }: {
+    server?: boolean
+    prompt: SummaryPrompt; words: Words; api: Pick<Desktop, 'call'>; changed: (id?: string) => Promise<void>
     openLink: (url: string) => void
   } = $props()
   let draft = $state(untrack(() => ({ ...prompt })))
@@ -132,7 +133,7 @@
       <div class="modal-footer">
         <Button onclick={() => { deleting = false }}>{words.cancel}</Button>
         <Button tone="primary" disabled={pending} onclick={() => void perform(async () => {
-          await api.call('removeSummaryItem', { kind: 'prompt', id: prompt.id })
+          await api.call('removeSummaryItem', { kind: 'prompt', id: prompt.id, ...(server ? { version: prompt.version } : {}) })
           deleting = false
           await changed()
         })}>{words.deleteItem}</Button>

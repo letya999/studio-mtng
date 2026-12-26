@@ -48,7 +48,7 @@
   {/if}
   <div class="history">
     <h3>{words.personMeetings} <span>{person.recordings.length}</span></h3>
-    <p class="muted small">{words.usableVoiceExamples} · {usable}</p>
+    {#if !person.version}<p class="muted small">{words.usableVoiceExamples} · {usable}</p>{/if}
     {#each person.recordings as recording (recording.id)}
       <div class="recording">
         <button type="button" class="recording-link" onclick={() => openRecording(recording.id)}>

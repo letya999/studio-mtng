@@ -562,6 +562,19 @@ component('TranscriptPane', async (page) => {
   expect(await call(page, 'segmentIndex')).toMatchObject({ fields: { value: 1 } })
 })
 
+component('Workspace', async (page) => {
+  await expect(page.getByRole('heading', { name: 'Demo week' })).toBeVisible()
+  await button(page, words.library).click()
+  expect((await call(page, 'go'))?.fields?.value).toBe('library')
+})
+
+component('ArchiveDocument', async (page) => {
+  await button(page, words.transcriptBySpeaker).click()
+  await expect(page.getByText('Hello', { exact: true })).toBeVisible()
+  await button(page, words.archiveSummary).click()
+  await expect(page.getByText('Notes', { exact: true })).toBeVisible()
+})
+
 component('Archive', async (page) => {
   await page.getByRole('button', { name: /Team review/ }).click()
   await expect(page.getByText('Review complete')).toBeVisible()

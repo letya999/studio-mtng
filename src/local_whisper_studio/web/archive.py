@@ -9,13 +9,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from uuid import uuid4
 
+from ..desktop.model_manager import model_catalog
 from ..desktop.processing_server import MODELS
 from ..desktop.remote import digest
 from ..diarization import assign_speaker_turns
-from ..settings import DEFAULT_MODEL
+from ..settings import DEFAULT_MODEL, MODELS_DIR
 from ..storage import transcript_from_dict, transcript_to_dict
+from . import workspace
 from .repository import Conflict, Repository
+from .workspace import metadata, text
 
 FORMATS = {
     "webm": "matroska", "mkv": "matroska", "mp4": "mov", "mov": "mov", "m4a": "mov",
@@ -29,12 +33,6 @@ def identifier(value):
     return value
 
 
-def text(value, limit):
-    if not isinstance(value, str) or len(value) > limit or "\0" in value:
-        raise ValueError("Invalid text")
-    return value.strip()
-
-
 def lines(values):
     if not isinstance(values, list) or not 0 < len(values) <= 100_000:
         raise ValueError("Missing transcript")
@@ -45,8 +43,13 @@ def lines(values):
             0 <= start <= end <= 604800
         ):
             raise ValueError("Invalid timestamp")
-        result.append({"start": start, "end": end, "speaker": text(row["speaker"], 256),
-                       "text": text(row["text"], 50_000)})
+        segment = {"start": start, "end": end, "speaker": text(row["speaker"], 256),
+                   "text": text(row["text"], 50_000)}
+        if row.get("person_id"):
+            segment["person_id"] = identifier(row["person_id"])
+        if row.get("speaker_id"):
+            segment["speaker_id"] = text(row["speaker_id"], 256)
+        result.append(segment)
     return result
 
 
@@ -69,6 +72,8 @@ class Archive:
         self.closed = Event()
         self.worker = Thread(target=self.work, daemon=True)
         self.progress = {}
+        self.models = [{k: m[k] for k in ("id", "role", "ready", "bytes", "languages")}
+                       for m in model_catalog(MODELS_DIR)]
 
     def media(self, key, kind):
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
@@ -78,7 +83,7 @@ class Archive:
             raise ValueError("Missing media")
         return path
 
-    def register(self, data):
+    def register(self, data, *, imported=False):
         key = identifier(data["id"])
         audio = data.get("audio", "")
         original = data.get("original", "")
@@ -94,6 +99,8 @@ class Archive:
         except KeyError:
             pass
         else:
+            if imported and (not existing.get("imported") or existing["edited"]):
+                raise Conflict
             if existing["original"] != original or (audio and existing["audio"] != audio):
                 raise Conflict
             return existing
@@ -107,12 +114,23 @@ class Archive:
         started = datetime.fromisoformat(data["started"]) if data.get("started") else (
             datetime.now(UTC)
         )
-        row = self.repo.save({
+        item = {
             "id": key, "title": title, "started": started.astimezone(UTC).isoformat(),
             "model": model, "speakers": speakers, "state": "queued", "revision": 0,
             "audio": audio, "original": original, "ext": ext if original else "",
-            "segments": [], "summary": "", "duration": 0, "edited": False,
-        })
+            "segments": [], "summary": "", "duration": 0, "edited": False, **metadata(data, {}),
+        }
+        if imported:
+            if not audio:
+                raise ValueError
+            segments = lines(data["segments"])
+            summary = text(data["summary"], 1_048_576)
+            return self.repo.save({
+                **item, "imported": True, "state": "ready", "segments": segments,
+                "summary": summary or highlights(segments), "excerpt": not summary,
+                "duration": max(s["end"] for s in segments),
+            })
+        row = self.repo.save(item)
         self.wake.set()
         return row
 
@@ -123,7 +141,14 @@ class Archive:
             meetings = self.repo.list()
             for row in meetings:
                 row["progress"] = self.progress.get(row["id"], 0)
-            return {"meetings": meetings, "free": shutil.disk_usage(self.server.root).free}
+            with self.repo.transaction() as run:
+                events = workspace.records(run, "calendar")
+            return {"meetings": meetings, "free": shutil.disk_usage(self.server.root).free,
+                    "events": events, "models": self.models, "defaultModel": DEFAULT_MODEL}
+        if action in workspace.COMMANDS:
+            return workspace.command(self.repo, action, data)
+        if action == "import":
+            return self.register(data, imported=True)
         if action == "register":
             return self.register(data)
         key = identifier(data["id"])
@@ -131,7 +156,8 @@ class Archive:
         if action == "get":
             return row
         if action == "sync":
-            if row["edited"] or row["audio"] != data["audio"]:
+            if (row["edited"] or row["audio"] != data["audio"]
+                    or row["state"] in ("trash", "cancelled")):
                 raise Conflict
             row["segments"] = lines(data["segments"])
             row["title"] = text(data["title"], 500) or row["title"]
@@ -143,7 +169,32 @@ class Archive:
             return self.repo.save(row)
         if data.get("revision") != row["revision"]:
             raise Conflict
-        if action == "retry" and row["state"] == "failed":
+        state = row["state"]
+        if action == "cancel" and state in {"queued", "running"}:
+            return self.repo.save({**row, "state": "cancelled"})
+        if action == "trash" and state in {"cancelled", "failed", "ready"}:
+            return self.repo.save({**row, "previous": state, "state": "trash"})
+        if action == "restore" and state == "trash":
+            return self.repo.save({**row, "state": row["previous"]})
+        if action == "reprocess" and state == "ready":
+            return self.register({
+                **row, "id": uuid4().hex, "model": data["model"], "speakers": data["speakers"],
+            })
+        if action == "versions":
+            with self.repo.transaction() as run:
+                return [v for v, in run(
+                    "SELECT revision FROM revisions WHERE id=? ORDER BY revision DESC", (key,),
+                ).fetchall()]
+        if action == "revert" and state == "ready":
+            import json
+            with self.repo.transaction() as run:
+                saved = run("SELECT info, content FROM revisions WHERE id=? AND revision=?",
+                            (key, data["version"])).fetchone()
+            if not saved:
+                raise ValueError
+            return self.repo.save({**json.loads(saved[0]), **json.loads(saved[1]),
+                                   "edited": True, "revision": row["revision"]})
+        if action == "retry" and state in {"failed", "cancelled"}:
             result = self.repo.save({**row, "state": "queued"})
             self.wake.set()
             return result
@@ -154,7 +205,7 @@ class Archive:
             ]:
                 raise ValueError("Timing changed")
             return self.repo.save({
-                **row, "title": text(data["title"], 500) or row["title"],
+                **row, **metadata(data, row), "title": text(data["title"], 500) or row["title"],
                 "segments": updated, "summary": text(data["summary"], 1_048_576), "edited": True,
                 "excerpt": row.get("excerpt", False) and data["summary"] == row["summary"],
             })
@@ -180,6 +231,8 @@ class Archive:
                 return result
             self.progress[row["id"]] = result["progress"]
             self.closed.wait(.5)
+            if not self.repo.current(row):
+                raise Conflict
         raise InterruptedError
 
     def process(self, row):
@@ -213,7 +266,7 @@ class Archive:
                 except Exception:
                     if not self.closed.is_set():
                         item = self.repo.get(key)
-                        if item["state"] == "running":
+                        if item["state"] == "running" and item["revision"] <= row["revision"] + 1:
                             with suppress(Conflict):
                                 self.repo.save({**item, "state": "failed"})
                 finally:

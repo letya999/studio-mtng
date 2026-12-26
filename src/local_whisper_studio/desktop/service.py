@@ -305,6 +305,7 @@ class Studio:
             "preferences": self.meetings.preferences,
             "configureProcessing": lambda **values: configure(self.store, **values),
             "archive": self.archive.request,
+            "exportArchive": self.archive.export,
             "remoteLive": self.remote_live,
             "processHere": self.process_here,
             "verifiedVideos": self.exports.verified_videos,

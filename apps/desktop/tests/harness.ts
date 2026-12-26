@@ -18,6 +18,13 @@ const content = (html: string) => createRawSnippet(() => ({ render: () => html }
 const profile = { id: 'maria', name: 'Мария Волкова', emails: ['maria@example.test', 'maria@work.test'],
   recordings: [{ id: job.id, title: job.title, started: job.started, examples: [{ start: 12, end: 26 }] }] }
 const props: Record<string, Record<string, unknown>> = {
+  Workspace: { section: 'calendar', active: 1, pageTitle: 'Demo week', date: new Date(),
+    sidebarClosed: false, view: 'timeGridWeek', toggle: emit('toggle'), go: emit('go'),
+    goDate: emit('goDate'), children: content('<div>Workspace fixture</div>') },
+  ArchiveDocument: { initial: { id: 'fixture', title: 'Studio test', started: '2026-01-10T09:00:00Z',
+    duration: 10, model: 'demo', segments: [{ start: 0, end: 5, speaker: 'A', text: 'Hello' }], summary: 'Notes' },
+    list: { meetings: [], free: 1e10 }, tags: [], web: false, events: [], back: noOp, refresh: async () => {},
+    lock: noOp, queued: noOp, request: async (name: string) => name === 'people' ? [] : { prompts: [] } },
   Archive: { request: async (action: string, data: Record<string, unknown>) => {
     const row = { id: 'fixture', title: 'Team review', duration: 48, state: 'ready', started: '2026-01-10T09:00:00Z' }
     if (action === 'list') return { meetings: [row], free: 2 ** 30 }

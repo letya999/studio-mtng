@@ -87,8 +87,10 @@ See the [setup instructions](../README.md#optional-processing-server).
 ## Web deployment
 
 The web workspace supports one account per installation. The browser and
-Electron compile the same archive, player, calendar, Markdown renderer and
-capture code. Only the installed app starts the local worker, monitors calls,
+Electron compile the same workspace shell, calendar, prompt editor, directory,
+transcript pane, player, Markdown editor, capture and live transcription code.
+Only the server archive uses the shared HTTP commands. Server-side models,
+provider credentials and Google grants remain administrator-managed. Only the installed app starts the local worker, monitors calls,
 controls OBS, installs local plugins or offers system dictation.
 
 On a Linux host, run the following from the checkout. The setup uses Docker
@@ -137,7 +139,9 @@ secrets directory, readable by the web user. All sections are optional.
 
 One web process owns the database queue. Uploaded originals and normalized
 audio are content-addressed. PostgreSQL stores the index, transcript,
-summary, previous revisions and job state. An interrupted job resumes on
+summary, previous revisions, events, people, prompts and job state. Moving
+a job to Trash retains the files for recovery. Cancelled tasks stop publishing
+results. A shared CPU inference already in flight may complete in the cache. An interrupted job resumes on
 restart. A desktop job is registered once upload finishes. Desktop publication
 runs in the background while the app is open. An edit to the archive protects
 that version against silent replacement by the desktop. The local copy stays

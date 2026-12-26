@@ -20,6 +20,10 @@ class Repository:
                 id TEXT PRIMARY KEY, started TEXT NOT NULL, state TEXT NOT NULL,
                 revision INTEGER NOT NULL, info TEXT NOT NULL, content TEXT NOT NULL
             )""")
+            run("""CREATE TABLE IF NOT EXISTS workspace (
+                kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
+                payload TEXT NOT NULL, PRIMARY KEY (kind, id)
+            )""")
             run("CREATE INDEX IF NOT EXISTS queue ON meetings (state, started)")
             run("""CREATE TABLE IF NOT EXISTS revisions (
                 id TEXT NOT NULL, revision INTEGER NOT NULL, info TEXT NOT NULL,
@@ -35,6 +39,11 @@ class Repository:
         else:
             with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
                 yield db.execute
+
+    def current(self, item):
+        with self.transaction() as run:
+            return bool(run("SELECT 1 FROM meetings WHERE id=? AND revision=?",
+                            (item["id"], item["revision"])).fetchone())
 
     def pending(self):
         with self.transaction() as run:
@@ -56,9 +65,12 @@ class Repository:
 
     def save(self, item):
         info = item.copy()
+        info["people"] = sorted({s["person_id"] for s in item["segments"] if s.get("person_id")})
         previous = info["revision"]
         info["revision"] += 1
         content = {k: info.pop(k) for k in ("segments", "summary")}
+        if "notes" in info:
+            content["notes"] = info.pop("notes")
         info["hasSummary"] = bool(content["summary"])
         values = (info["state"], info["revision"], json.dumps(info, ensure_ascii=False),
                   json.dumps(content, ensure_ascii=False, allow_nan=False), info["id"])

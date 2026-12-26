@@ -58,7 +58,7 @@ def serve(data: Path) -> None:
             except (ValueError, KeyError, TypeError) as exc:
                 send({"id": None, "error": str(exc)})
                 continue
-            if method == "archive":
+            if method in {"archive", "exportArchive"}:
                 archive_worker.submit(respond, message)
             elif method in {"remoteLive", "configureProcessing"}:
                 live_worker.submit(respond, message)

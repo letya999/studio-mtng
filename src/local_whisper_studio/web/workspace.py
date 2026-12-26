@@ -1,0 +1,183 @@
+"""Versioned server-side data for the shared calendar, directory and prompt editor."""
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from ..desktop.calendar import calendar_event
+from .repository import Conflict
+
+CALENDAR = {"id": "studio", "name": "Studio Meeting", "color": "#295fba", "plugin": "studio"}
+COMMANDS = {
+    "calendarWrite": "calendar",
+    "people": "people", "addPerson": "people", "updatePerson": "people",
+    "summarySettings": "prompts", "summaryDefault": "prompts", "promptHistory": "prompts",
+    "saveSummaryPrompt": "prompts", "removeSummaryItem": "prompts",
+}
+
+
+def text(value, limit):
+    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+        raise ValueError("Invalid text")
+    return value.strip()
+
+
+def required(value, limit):
+    value = text(value, limit)
+    if not value:
+        raise ValueError("Empty field")
+    return value
+
+
+def metadata(data, previous):
+    tags = data.get("tags", previous.get("tags", []))
+    if not isinstance(tags, list) or len(tags) > 20:
+        raise ValueError("Invalid tags")
+    event = data.get("event", previous.get("event", ""))
+    if event and not re.fullmatch("[0-9a-f]{32}", event):
+        raise ValueError("Invalid event")
+    return {
+        "tags": list(dict.fromkeys(required(value, 50) for value in tags)),
+        "notes": text(data.get("notes", previous.get("notes", "")), 64_000),
+        "attendees": text(data.get("attendees", previous.get("attendees", "")), 8000),
+        "event": text(event, 32),
+    }
+
+
+def records(run, kind):
+    rows = run("SELECT payload FROM workspace WHERE kind=? ORDER BY id", (kind,)).fetchall()
+    return [json.loads(raw) for raw, in rows]
+
+
+def store(run, kind, key, payload, version):
+    item = {**payload, "id": key, "version": version + 1}
+    raw = json.dumps(item, ensure_ascii=False)
+    if version:
+        result = run("UPDATE workspace SET payload=?, version=version+1 "
+                     "WHERE kind=? AND id=? AND version=?", (raw, kind, key, version))
+    else:
+        result = run("INSERT INTO workspace (payload,kind,id,version) VALUES (?,?,?,1) "
+                     "ON CONFLICT DO NOTHING", (raw, kind, key))
+    if not result.rowcount:
+        raise Conflict
+    return item
+
+
+def remove(run, kind, key, version):
+    result = run("DELETE FROM workspace WHERE kind=? AND id=? AND version=?", (kind, key, version))
+    if not result.rowcount:
+        raise Conflict
+    return {}
+
+
+def calendar(run, data):
+    action = data["action"]
+    if action not in {"create", "update", "delete"} or data["calendar"] != CALENDAR["id"]:
+        raise ValueError
+    if action == "delete":
+        return remove(run, "calendar", data["id"], data["version"])
+    values = data["values"]
+    begin, end = values["start"], values["end"]
+    if not isinstance(begin, dict) or not isinstance(end, dict):
+        raise ValueError
+    field = "date" if "date" in begin else "dateTime"
+    raw = {
+        "id": uuid4().hex, "summary": required(values["summary"], 500),
+        "description": text(values["description"], 64000),
+        "location": text(values["location"], 2048),
+        "start": {field: required(begin[field], 50)}, "end": {field: required(end[field], 50)},
+    }
+    row = calendar_event("studio", CALENDAR, raw)
+    if row["end"] <= row["start"]:
+        raise ValueError
+    if action == "update":
+        return store(run, "calendar", data["id"], row, data["version"])
+    return store(run, "calendar", row["id"], row, 0)
+
+
+def directory(run, action, data):
+    profiles = records(run, "people")
+    if action == "people":
+        meetings = run("SELECT info FROM meetings WHERE state='ready' ORDER BY started DESC")
+        people = {p["id"]: {**p, "recordings": []} for p in profiles}
+        for raw, in meetings.fetchall():
+            row = json.loads(raw)
+            for key in row.get("people", []):
+                if key in people:
+                    people[key]["recordings"].append({
+                        "id": row["id"], "title": row["title"], "started": row["started"],
+                        "examples": [],
+                    })
+        return list(people.values())
+    name = required(data["name"], 160)
+    if action == "addPerson":
+        return store(run, "people", uuid4().hex, {"name": name, "emails": []}, 0)
+    key = data["id"]
+    values = data["emails"]
+    if not isinstance(values, list) or len(values) > 100:
+        raise ValueError
+    emails = list(dict.fromkeys(required(e, 254).lower() for e in values))
+    if not all(re.fullmatch(r"[^\s@]+@[^\s@]+", e) for e in emails):
+        raise ValueError
+    own = data["is_self"] is True
+    for p in profiles:
+        if p["id"] == key:
+            continue
+        shared = set(p["emails"]).intersection(emails)
+        if any(data["transfers"].get(e) != p["id"] for e in shared):
+            raise Conflict
+        if shared or (own and p.get("is_self")):
+            p["emails"] = [e for e in p["emails"] if e not in shared]
+            if own:
+                p["is_self"] = False
+            store(run, "people", p["id"], p, p["version"])
+    return store(run, "people", key, {"name": name, "emails": emails, "is_self": own},
+                 data["version"])
+
+
+def prompts(run, action, data):
+    items = records(run, "prompts")
+    defaults = records(run, "default")
+    if action == "summarySettings":
+        selected = defaults[0]["prompt"] if defaults else ""
+        if not any(p["id"] == selected for p in items):
+            selected = items[0]["id"] if items else ""
+        return {"prompts": items, "default_prompt": selected, "agents": []}
+    key = data["id"]
+    if action == "saveSummaryPrompt":
+        name = required(data["name"], 120)
+        version = data["version"] if key else 0
+        if key and not any(p["id"] == key for p in items):
+            raise Conflict
+        key = key or uuid4().hex
+        item = store(run, "prompts", key, {
+            "name": name, "body": required(data["body"], 24000),
+            "filename": name + ".md", "created_at": datetime.now(UTC).isoformat(),
+        }, version)
+        run("INSERT INTO workspace(kind,id,version,payload) VALUES (?,?,?,?)",
+            ("history/" + key, str(item["version"]), item["version"], json.dumps(item)))
+        return item
+    if not any(p["id"] == key for p in items):
+        raise Conflict
+    if action == "promptHistory":
+        return sorted(records(run, "history/" + key), key=lambda p: -p["version"])
+    if action == "removeSummaryItem":
+        run("DELETE FROM workspace WHERE kind=?", ("history/" + key,))
+        return remove(run, "prompts", key, data["version"])
+    return store(run, "default", "prompt", {"prompt": key},
+                 defaults[0]["version"] if defaults else 0)
+
+
+def command(repo, action, data):
+    kind = COMMANDS[action]
+    with repo.transaction() as run:
+        if kind == "calendar":
+            return calendar(run, data)
+        if kind == "people":
+            if action == "updatePerson":
+                # Serialize address transfers and changes of the primary profile.
+                run("UPDATE workspace SET version=version WHERE kind='people'")
+            return directory(run, action, data)
+        return prompts(run, action, data)

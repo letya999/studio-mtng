@@ -115,6 +115,12 @@ class WebHandler(Handler):
                 return self.result(200, self.server.upload(match, body))
             data = json.loads(body)
             action = self.path.removeprefix("/api/")
+            if action == "live" and browser:
+                if not isinstance(data, dict) or not isinstance(data.get("args"), dict):
+                    raise ValueError
+                return self.result(200, self.server.live(
+                    identifier(data["session"]), data["method"], data["args"],
+                ))
             if action == "listen" and not browser:
                 item = self.server.archive.repo.get(identifier(data["id"]))
                 path = self.server.archive.media(item["audio"], "audio")
@@ -127,11 +133,11 @@ class WebHandler(Handler):
                     return self.result(200, {"chunk": chunk, "end": source.tell(),
                                              "size": path.stat().st_size})
             integrations = self.server.integrations
-            if browser and integrations and action in ("drive", "events", "summarize"):
+            if integrations and action in ("drive", "events", "summarize"):
                 result = integrations.run(self.server.archive, action, data)
             else:
                 result = self.server.archive.command(action, data)
-                if browser and action == "list" and integrations:
+                if action == "list" and integrations:
                     result["services"] = integrations.services()
         except LoginBusy:
             return self.result(429, {})
@@ -142,6 +148,8 @@ class WebHandler(Handler):
         except Exception as exc:
             print("Web request failed", type(exc).__name__, flush=True)
             return self.result(503, {})
+        if not browser and isinstance(result, list):
+            result = {"items": result}
         self.result(200, result)
 
     def do_GET(self):

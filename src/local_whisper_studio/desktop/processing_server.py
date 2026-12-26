@@ -161,12 +161,16 @@ class ProcessingServer(ThreadingHTTPServer):
                     self.live_model = CpuModel(
                         model_path(MODELS_DIR, key), models[key], from_bytes=True,
                     )
-                self.streams.clear()
+                # Keep independent desktop and browser sessions, with bounded abandoned state.
+                if session not in self.streams and len(self.streams) >= 4:
+                    self.streams.pop(next(iter(self.streams)))
                 self.streams[session] = {}
                 return {}
             if method != "meetingAudio" or session not in self.streams:
                 raise ValueError("No active session")
-            return meeting_packet(self.live_model, self.streams[session], args)
+            track = self.streams.pop(session)
+            self.streams[session] = track
+            return meeting_packet(self.live_model, track, args)
 
     def summary(self, body):
         if not self.summary_url:
