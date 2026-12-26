@@ -1,0 +1,6 @@
+services:
+  web:
+    secrets: [integrations]
+secrets:
+  integrations:
+    file: ${STUDIO_SECRETS:-../data/secrets}/integrations

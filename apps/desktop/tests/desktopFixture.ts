@@ -399,8 +399,8 @@ export const api: Desktop = {
       }
       case 'match': result = snapshot.events; break
       case 'configureProcessing': {
-        const { url, username, video, days, live } = fields ?? {}
-        snapshot.settings.processing = url ? { url, username, video, days, live } as typeof snapshot.settings.processing : {}
+        const { url, username, video, days, live, archive } = fields ?? {}
+        snapshot.settings.processing = url ? { url, username, video, days, live, archive } as typeof snapshot.settings.processing : {}
         break
       }
       case 'preferences': Object.assign(snapshot.settings, fields?.values); break

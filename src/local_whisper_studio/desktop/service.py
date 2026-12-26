@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..settings import DEFAULT_MODEL, AppPaths
+from .archive_sync import ArchiveSync
 from .calendar_plugins import GOOGLE_PLUGIN
 from .calendar_sync import CalendarSync, calendar_connected, calendar_provider
 from .exports import Exports
@@ -56,6 +57,7 @@ class Studio:
         self.meetings = MeetingCommands(self.store, self.calendars, self.obs, self.paths, emit)
         self.library = Materials(self.jobs, self.summaries, emit)
         self.exports = Exports(self.library, self.google)
+        self.archive = ArchiveSync(self.jobs, self.summaries)
 
     def start(self) -> None:
         self.paths.ensure()
@@ -75,6 +77,7 @@ class Studio:
                     "id": job["id"], "errorType": type(error).__name__,
                 })
         self.jobs.start()
+        self.archive.start()
         self.obs.start()
         self.meetings.detection.start()
         self.calendars.sync()
@@ -89,6 +92,7 @@ class Studio:
             self.obs.close()
 
     def close(self) -> None:
+        self.archive.closed.set()
         self.jobs.close()
 
     def snapshot(self, light: bool = False) -> Record:
@@ -300,6 +304,7 @@ class Studio:
             "meetingAnnotation": self.meetings.meeting_annotation,
             "preferences": self.meetings.preferences,
             "configureProcessing": lambda **values: configure(self.store, **values),
+            "archive": self.archive.request,
             "remoteLive": self.remote_live,
             "processHere": self.process_here,
             "verifiedVideos": self.exports.verified_videos,

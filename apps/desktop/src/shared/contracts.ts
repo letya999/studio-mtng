@@ -216,7 +216,7 @@ export type Preferences = {
   account_labels?: Record<string, string>; calendar_labels?: Record<string, string>; meeting_files_dir?: string
   calendar_colors?: Record<string, string>
   capture_backend?: 'native' | 'obs'; capture_mode?: CaptureMode
-  processing?: { url?: string; username?: string; video?: boolean; days?: number; live?: boolean }
+  processing?: { url?: string; username?: string; video?: boolean; days?: number; live?: boolean; archive?: boolean }
   meeting_panel_auto?: boolean
   meeting_live?: boolean
   meeting_panel_protected?: boolean

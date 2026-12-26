@@ -5,7 +5,7 @@
   import {
     ArrowUpRight, Bot, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
     FileText, HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2,
-    Square, Users, X,
+    Square, Users, X, Cloud,
   } from '@lucide/svelte'
   import type { BatchResult, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
   import { wordsFor } from '../shared/i18n'
@@ -14,7 +14,7 @@
   import { dateLabel, dayKey, shortDate, time, zoneOption } from './shared/dates'
   import { applyTheme } from './shared/theme'
   import { audioOutput } from './shared/audioOutput'
-  import CalendarGrid from './features/calendar/CalendarGrid.svelte'
+  import CalendarGrid from './entities/calendar/CalendarGrid.svelte'
   import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
   import CalendarSyncStatus from './features/calendar/CalendarSyncStatus.svelte'
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
@@ -37,6 +37,7 @@
   import AgentSettings from './features/agents/AgentSettings.svelte'
   import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
   import ModelCatalog from './features/models/ModelCatalog.svelte'
+  import Archive from './features/archive/Archive.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
@@ -60,7 +61,7 @@
   const native = $derived(snapshot.recording?.backend === 'native' || (
     !snapshot.recording && snapshot.settings.capture_backend !== 'obs'
   ))
-  let section = $state<'calendar' | 'inbox' | 'library' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
+  let section = $state<'calendar' | 'inbox' | 'library' | 'archive' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
   let settingsSection = $state<SettingsSection>('calendars')
   let settingsReturn: Exclude<typeof section, 'settings'> = 'calendar'
   let harnessToConfigure = $state('')
@@ -149,7 +150,8 @@
   let fullPending = false
   const sidebar = [
     { id: 'calendar', icon: CalendarDays }, { id: 'inbox', icon: Inbox },
-    { id: 'library', icon: Captions }, { id: 'people', icon: Users }, { id: 'models', icon: HardDrive },
+    { id: 'library', icon: Captions }, { id: 'archive', icon: Cloud },
+    { id: 'people', icon: Users }, { id: 'models', icon: HardDrive },
     { id: 'prompts', icon: FileText }, { id: 'aiAgents', icon: Bot },
     { id: 'settings', icon: Settings2 },
   ] as const
@@ -944,6 +946,17 @@
                 {@render meetingBody(presentedMeeting)}
               </MeetingPresentation>
             {/key}
+          {/if}
+        </div>
+      {:else if section === 'archive' && api}
+        <div class="scroll-pane">
+          {#if snapshot.settings.processing?.archive}
+            <Archive {words} {locale} request={(action, data) => api.call('archive', { action, data })} />
+          {:else}
+            <div class="detail-empty stack">
+              <p>{words.archiveEnable}</p>
+              <Button onclick={() => go('settings', 'recordingMode')}>{words.archiveLink}</Button>
+            </div>
           {/if}
         </div>
       {:else if section === 'people' && api}

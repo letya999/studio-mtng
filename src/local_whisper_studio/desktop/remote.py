@@ -42,7 +42,8 @@ def digest(path: Path) -> str:
 
 
 def configure(store, *, url: str = "", username: str = "", password: str = "",
-              token: str = "", video: bool = False, days: int = 0, live: bool = False) -> None:
+              token: str = "", video: bool = False, days: int = 0, live: bool = False,
+              archive: bool = False) -> None:
     if url == "":
         store.save_settings({"processing": {}})
         return
@@ -51,9 +52,13 @@ def configure(store, *, url: str = "", username: str = "", password: str = "",
     ):
         raise ValueError("Choose valid server options and a retention period in days.")
     server = Remote(url, token, username=username, password=password)
+    if type(archive) is not bool or (archive and not username):
+        raise ValueError("Sign in to use the meeting archive.")
     try:
         if server.request("/health").get("protocol") != 1:
             raise ValueError("The server does not support this version.")
+        if archive:
+            server.request("/api/list", {})
     except Offline as exc:
         raise ValueError("Cannot reach the processing server. Check its address.") from exc
     if password or token:
@@ -61,10 +66,16 @@ def configure(store, *, url: str = "", username: str = "", password: str = "",
     settings = {"url": server.url, "video": video, "days": days, "live": live}
     if username:
         settings["username"] = username
+    if archive:
+        settings["archive"] = True
     store.save_settings({"processing": settings})
 
 
 class Unauthorized(ValueError):
+    pass
+
+
+class ArchiveConflict(ValueError):
     pass
 
 
@@ -129,6 +140,8 @@ class Remote:
                 response = client.getresponse()
                 if response.status in (502, 503, 504, 429):
                     raise Offline
+                if response.status == 409:
+                    raise ArchiveConflict("This meeting was edited in the server archive.")
                 if response.status == 401:
                     if self.username:
                         raise Unauthorized("Check the server username and password in Settings.")
@@ -202,6 +215,13 @@ class Remote:
             )
             target["verified"] = time.time()
         store.patch(job["id"], expected="running", remote=target)
+        if target.get("archive"):
+            self.request("/api/register", {
+                "id": job["id"], "title": job["title"], "started": job["started"],
+                "audio": target["audio"], "original": target.get("original", ""),
+                "ext": source.suffix.lower()[1:], "model": job["model"],
+                "speakers": (job.get("speaker_count") or -1) if job.get("diarize") else 0,
+            })
         result = self.compute(
             target["audio"], job["model"], 0, lambda p: progress(.34 + p * .57, "transcribe"),
         )

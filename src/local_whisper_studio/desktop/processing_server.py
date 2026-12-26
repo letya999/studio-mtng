@@ -32,7 +32,7 @@ MODELS = bundled_catalog()[1]
 
 class ProcessingServer(ThreadingHTTPServer):
     def __init__(self, port: int, root: Path, token: str = "", summary_url: str = "",
-                 *, account: Account | None = None):
+                 *, account: Account | None = None, host: str = "127.0.0.1", handler=None):
         if (not account or summary_url) and not re.fullmatch(r"[!-~]{32,256}", token):
             raise ValueError("Set up a processing login or a separate summary key.")
         self.account = account
@@ -48,7 +48,7 @@ class ProcessingServer(ThreadingHTTPServer):
         self.live_lock = Lock()
         self.streams = {}
         self.live_model = None
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((host, port), handler or Handler)
 
     def server_close(self):
         super().server_close()

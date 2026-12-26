@@ -76,6 +76,24 @@ docker compose run --rm --build local-whisper-studio /app/data/recordings/meetin
 
 The CLI writes transcripts to `data/outputs` and caches models in `data/models`. The desktop app uses the checkout’s `data/` directory in development and your platform’s application data directory when installed. OBS uses the recording folder from its own profile. See [storage and integrations](docs/architecture.md).
 
+## Personal web workspace
+
+The browser and installed desktop can each run on their own. Sign in to the
+HTTPS site, upload a file or record a microphone or shared screen. Keep the
+tab open while recording and uploading. Download a copy before leaving the
+page. After the meeting enters the queue, the server can finish on its own.
+The web library includes a calendar, playback, speaker and transcript edits,
+Markdown export and an editable summary. Automatic excerpts are verbatim.
+
+In **Settings → Recording mode → Transcription and storage**, choose **Desktop
+and server** and enable archive sync for new jobs to see the same meetings
+under **Server archive**. Previously queued jobs stay separate. Editing in
+the archive preserves the desktop's own documents. A manual archive edit
+prevents background publishing from overwriting it. Local recording and
+Drive exports remain available independently.
+
+See [web deployment, backup and optional connectors](docs/architecture.md#web-deployment).
+
 ## Optional processing server
 
 **Settings → Recording mode** has independent controls for automatically opening

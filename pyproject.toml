@@ -1,6 +1,6 @@
 [project]
 name = "local-whisper-studio"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local Russian-first transcription engine with GigaAM v3 ONNX, timestamps, exports, and optional diarization."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,6 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+web = ["psycopg[binary]>=3.2,<4"]
 diarization = [
   "sherpa-onnx>=1.12",
 ]

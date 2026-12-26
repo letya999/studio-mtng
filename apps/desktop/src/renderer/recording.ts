@@ -1,3 +1,4 @@
+import { openCapture } from './shared/capture'
 import type { CaptureMode, LiveTrack } from '../shared/contracts'
 import workletUrl from './shared/pcm.worklet.js?url&no-inline'
 import { pcmRate } from './shared/streamPcm'
@@ -6,8 +7,7 @@ export function setupRecorder() {
   const api = window.studio
   if (!api) return
   let recorder: MediaRecorder | undefined
-  let streams: MediaStream[] = []
-  let context: AudioContext | undefined
+  let closeCapture: (() => Promise<void>) | undefined
   let writes = Promise.resolve()
   let stopped: Promise<void> | undefined
   let liveAudio: AudioContext | undefined
@@ -17,11 +17,9 @@ export function setupRecorder() {
   let stopping = false
 
   async function release() {
-    for (const stream of streams) for (const track of stream.getTracks()) track.stop()
-    streams = []
     recorder = undefined
-    if (context && context.state !== 'closed') await context.close()
-    context = undefined
+    await closeCapture?.()
+    closeCapture = undefined
     const live = liveAudio
     liveAudio = undefined
     if (live && live.state !== 'closed') await live.close()
@@ -68,34 +66,10 @@ export function setupRecorder() {
       liveOffset = pausedAt = generation = 0
       stopping = false
       try {
-        const display = mode === 'screen' ? await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 15, max: 20 }, width: { ideal: 1920, max: 1920 } },
-          audio: loopback,
-        }) : undefined
-        if (display) streams.push(display)
-        const microphone = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: mode === 'screen', ...(input ? { deviceId: { exact: input } } : {}) },
-        })
-        streams.push(microphone)
-        if (loopback && !display?.getAudioTracks().length) {
-          throw new Error('Screen audio could not be captured. Check the Windows output device.')
-        }
-        let audio = microphone.getAudioTracks()
-        if (display?.getAudioTracks().length) {
-          context = new AudioContext()
-          const mixed = context.createMediaStreamDestination()
-          for (const source of [display, microphone]) {
-            context.createMediaStreamSource(source).connect(mixed)
-          }
-          await context.resume()
-          audio = mixed.stream.getAudioTracks()
-          streams.push(mixed.stream)
-        }
-        const video = display?.getVideoTracks() ?? []
-        recorder = new MediaRecorder(new MediaStream([...video, ...audio]), {
-          mimeType: video.length ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus',
-          ...(video.length ? { videoBitsPerSecond: 2_500_000 } : {}),
-        })
+        const capture = await openCapture(mode, loopback, input)
+        const { display, microphone } = capture
+        closeCapture = capture.close
+        recorder = capture.recorder
         stopped = new Promise((resolve) => recorder?.addEventListener('stop', () => {
           resolve()
           if (!stopping) api.captureEnded('recorder')

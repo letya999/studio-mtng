@@ -53,5 +53,7 @@ jobs:
           retention-days: 7
       - run: bun run build
         working-directory: apps/desktop
+      - run: bun run build:web
+        working-directory: apps/desktop
       - run: bun run build-storybook
         working-directory: apps/desktop

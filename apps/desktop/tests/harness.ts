@@ -18,6 +18,12 @@ const content = (html: string) => createRawSnippet(() => ({ render: () => html }
 const profile = { id: 'maria', name: 'Мария Волкова', emails: ['maria@example.test', 'maria@work.test'],
   recordings: [{ id: job.id, title: job.title, started: job.started, examples: [{ start: 12, end: 26 }] }] }
 const props: Record<string, Record<string, unknown>> = {
+  Archive: { request: async (action: string, data: Record<string, unknown>) => {
+    const row = { id: 'fixture', title: 'Team review', duration: 48, state: 'ready', started: '2026-01-10T09:00:00Z' }
+    if (action === 'list') return { meetings: [row], free: 2 ** 30 }
+    if (action === 'save') return data
+    return { ...row, segments: [{ start: 1, end: 3, speaker: 'Ada', text: 'Review complete' }], summary: 'Ready' }
+  } },
   Button: { children: content('<span>Run</span>'), onclick: emit('clicked') },
   StoryButton: { label: 'Unavailable', tone: 'plain', disabled: true },
   ActionMenu: { id: 'actions', label: 'Test actions',

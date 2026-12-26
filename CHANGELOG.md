@@ -2,6 +2,17 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.7.0 - 2026-12-27
+
+### Added
+
+- Run the personal web archive independently with Docker Compose and PostgreSQL.
+  Record in a browser or upload a file, check the queue, play audio at timestamps,
+  review speaker names and save or download revised transcripts and summaries.
+- Opt into publishing new server jobs and their local documents from the desktop.
+  Open the same archive in either app. Browser edits take priority in the archive.
+  Existing recordings, local-only mode and Drive exports stay independent.
+
 ## v0.6.0 - 2026-12-26
 
 ### Added

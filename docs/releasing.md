@@ -5,7 +5,8 @@
 1. Review the user-visible changes and choose a version using
    [Semantic Versioning](https://semver.org/). For a pre-1.0 release, communicate
    any compatibility changes in the notes.
-2. Set the same version in `pyproject.toml` and `apps/desktop/package.json`, then
+2. Set the same version in `pyproject.toml`, `apps/desktop/package.json` and
+   the web image tag in `deploy/compose.yaml`, then
    run `uv lock` and `bun install --cwd apps/desktop`. Add a `## vX.Y.Z - YYYY-MM-DD`
    section to `CHANGELOG.md`. The release copies that section as its notes.
 3. Run `just check`, review the lockfiles and scan for secrets. Use
@@ -42,7 +43,7 @@ If your local release directory contains old packages, target the unpacked
 payload with `uv run python scripts/check-release.py smoke --payload PATH`.
 
 Publishing uploads Windows NSIS, macOS arm64 DMG, Linux AppImage,
-and `.stplug` packages. The release also includes:
+the web Docker image archive and `.stplug` packages. The release also includes:
 
 - `BUILD-INFO.txt` with the tag, source commit, and GitHub Actions run.
 - `SHA256SUMS` for each uploaded asset.

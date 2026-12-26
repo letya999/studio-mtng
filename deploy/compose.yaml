@@ -1,0 +1,62 @@
+name: studio-meeting
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: studio
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "studio"]
+      interval: 5s
+      retries: 12
+    networks: [backend]
+  web:
+    image: studio-meeting-web:0.7.0
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    user: "${STUDIO_UID:-10001}:${STUDIO_GID:-10001}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 6g
+    cpus: 4
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    volumes:
+      - ${STUDIO_DATA:-../data/web}:/app/data
+      - ${STUDIO_MODELS:-../data/models}:/app/data/models:ro
+    environment:
+      PGHOST: db
+      PGDATABASE: studio
+      PGUSER: studio
+      HF_HUB_OFFLINE: "1"
+    secrets: [login, db_password]
+    ports:
+      - "127.0.0.1:${STUDIO_PORT:-8079}:8079"
+    networks: [backend, frontend]
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8079/ready',timeout=4)"]
+      interval: 20s
+      timeout: 6s
+      retries: 3
+secrets:
+  login:
+    file: ${STUDIO_SECRETS:-../data/secrets}/login
+  db_password:
+    file: ${STUDIO_SECRETS:-../data/secrets}/db_password
+volumes:
+  database:
+networks:
+  backend:
+    internal: true
+  frontend: {}

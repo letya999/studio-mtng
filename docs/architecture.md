@@ -78,10 +78,78 @@ desktop owns the queue, speaker names, edits and final exports.
 
 Live mode forwards bounded audio packets to a separate streaming model.
 Network loss can interrupt draft text. Local capture remains independent.
-The optional summary endpoint forwards the two chat messages to the
-administrator-configured Chat Completions provider. The server has one device
-key and no user accounts. Deploy it behind a private HTTPS reverse proxy.
+The optional processing-only summary endpoint forwards the two chat messages
+to the administrator-configured Chat Completions provider. The processing
+service supports personal password login and an optional separate legacy key.
+Deploy it behind an HTTPS reverse proxy.
 See the [setup instructions](../README.md#optional-processing-server).
+
+## Web deployment
+
+The web workspace supports one account per installation. The browser and
+Electron compile the same archive, player, calendar, Markdown renderer and
+capture code. Only the installed app starts the local worker, monitors calls,
+controls OBS, installs local plugins or offers system dictation.
+
+On a Linux host, run the following from the checkout. The setup uses Docker
+Compose and a TLS proxy. Run provisioning once with a private data directory.
+The example uses the default numeric container user. Point STUDIO_DATA,
+STUDIO_MODELS and STUDIO_SECRETS in deploy/.env at absolute paths to override
+the defaults. Keep secrets outside source control and the image.
+
+```sh
+cd apps/desktop
+bun install --frozen-lockfile
+bun run build:web
+cd ../..
+uv sync --locked --extra web --extra diarization
+uv run --no-sync lws-preload-model --quantization int8
+sudo install -d -m 700 -o 10001 -g 10001 data/web
+install -d -m 700 data/secrets
+umask 077
+uv run --no-sync python -c 'from getpass import getpass; from local_whisper_studio.desktop.processing_auth import create_account; from pathlib import Path; Path("data/secrets/login").open("x").write(create_account("studio", getpass()))'
+uv run --no-sync python -c 'from pathlib import Path; import secrets; Path("data/secrets/db_password").open("x").write(secrets.token_hex(32))'
+sudo chown 10001:10001 data/secrets/login
+chmod 444 data/secrets/db_password
+docker compose -f deploy/compose.yaml up -d --build --wait
+```
+
+Keep the secrets directory accessible only to the administrator. The database
+and web container both need to read the database secret. Mount a model cache
+readable by the container, including the speaker models before using speaker
+separation. The container runs with offline inference and a read-only model
+mount. Terminate HTTPS at a dedicated origin and proxy to 127.0.0.1:8079.
+Allow 4 MiB request bodies and time for inference. The browser uses a Secure,
+HttpOnly cookie. The desktop uses bearer sessions on the same origin.
+
+An optional read-only Docker secret named integrations enables server
+connectors. Start Compose with both -f deploy/compose.yaml and
+-f deploy/integrations.yaml. Supply a JSON file named integrations in the
+secrets directory, readable by the web user. All sections are optional.
+
+- google accepts client_id, client_secret, refresh_token and a Drive folder
+  ID in folder or a Google Calendar ID in calendar. Provision a separate OAuth
+  grant with only the required access. Calendar reads happen on opening the
+  calendar. A Drive export requires choosing the file and confirming the folder.
+- summary accepts an HTTPS origin in url, a model and a Chat Completions key.
+  The provider receives the transcript and prompt only on request. Without a
+  provider, the background process selects excerpts locally.
+
+One web process owns the database queue. Uploaded originals and normalized
+audio are content-addressed. PostgreSQL stores the index, transcript,
+summary, previous revisions and job state. An interrupted job resumes on
+restart. A desktop job is registered once upload finishes. Desktop publication
+runs in the background while the app is open. An edit to the archive protects
+that version against silent replacement by the desktop. The local copy stays
+independent. No previously recorded material is uploaded automatically.
+
+Run sh deploy/backup.sh from the project root with STUDIO_DATA and
+STUDIO_BACKUP set to absolute paths. The script snapshots PostgreSQL and
+copies new finalized media with checksum verification. Keep a copy on a
+separate volume. Restore a dump with pg_restore into an empty database and
+copy the matching files directory before starting the web service. Keep
+the account verifier, optional connector credentials and model cache separately.
+Monitor disk space and set a retention policy for the dated dumps.
 
 ## Diagnostics
 

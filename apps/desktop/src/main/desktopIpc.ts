@@ -9,7 +9,7 @@ import { openLink } from './openLink'
 import type { Recording } from './recording'
 
 const methods = new Set([
-  'configureProcessing', 'processHere',
+  'configureProcessing', 'processHere', 'archive',
   'snapshot', 'liveSnapshot', 'preferences', 'recordStart', 'recordDetected', 'recordStop', 'obsTest', 'importMedia', 'preview', 'queue',
   'cancel', 'importHistory', 'match', 'transcript', 'names', 'people', 'addPerson', 'preload', 'authorize', 'cancelAuthorize',
   'disconnect', 'sync', 'folders', 'driveFolder', 'localFolder', 'export', 'detector', 'calendarDrive', 'exportCalendar',

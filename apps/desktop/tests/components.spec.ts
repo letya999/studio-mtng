@@ -562,6 +562,17 @@ component('TranscriptPane', async (page) => {
   expect(await call(page, 'segmentIndex')).toMatchObject({ fields: { value: 1 } })
 })
 
+component('Archive', async (page) => {
+  await page.getByRole('button', { name: /Team review/ }).click()
+  await expect(page.getByText('Review complete')).toBeVisible()
+  await button(page, words.archiveEdit).click()
+  await page.getByLabel(words.title, { exact: true }).fill('Updated review')
+  await button(page, words.save).click()
+  await expect(page.getByRole('heading', { name: 'Updated review' })).toBeVisible()
+  await button(page, words.archiveSummary).click()
+  await expect(page.getByText('Ready', { exact: true })).toBeVisible()
+})
+
 component('ProcessingSettings', async (page) => {
   const mode = page.getByRole('combobox', { name: words.processingMode })
   await expect(page.getByLabel(words.processingAddress)).toBeHidden()
@@ -572,6 +583,8 @@ component('ProcessingSettings', async (page) => {
   await page.getByLabel(words.processingUsername).fill('studio')
   await expect(button(page, words.processingSignIn)).toBeDisabled()
   await password.fill('controlled password')
+  await expect(page.getByLabel(words.archiveEnable)).not.toBeChecked()
+  await page.getByLabel(words.archiveEnable).check()
   await expect(page.getByLabel(words.processingDays)).toBeHidden()
   await page.getByLabel(words.processingFiles).selectOption({ label: words.processingVideo })
   await expect(page.getByLabel(words.processingDays)).toHaveValue('0')
@@ -579,7 +592,7 @@ component('ProcessingSettings', async (page) => {
   await expect(password).toHaveValue('')
   expect((await call(page, 'configureProcessing'))?.fields)
     .toMatchObject({ url: 'https://studio.example.org', username: 'studio', password: 'controlled password',
-      video: true, days: 0, live: false })
+      video: true, days: 0, live: false, archive: true })
   await password.fill('a different password')
   await page.getByLabel(words.processingAddress).fill('https://other.example.org')
   await expect(password).toHaveValue('')

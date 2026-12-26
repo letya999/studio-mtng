@@ -8,6 +8,7 @@ check:
     cd apps/desktop && bun x --no-install playwright install --only-shell chromium
     cd apps/desktop && bun run test:ui
     cd apps/desktop && bun run build
+    cd apps/desktop && bun run build:web
     cd apps/desktop && bun run build-storybook
 
 dev:

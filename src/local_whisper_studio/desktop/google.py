@@ -406,7 +406,8 @@ class Google:
         return item
 
     def upload(
-        self, source: Path, dest: Record, export_id: str, progress: Callable, *, name: str
+        self, source: Path, dest: Record, export_id: str, progress: Callable, *, name: str,
+        cache_session: bool = True,
     ) -> Record:
         token = self.access(dest["account"])
         size, digest = source.stat().st_size, md5_file(source)
@@ -430,14 +431,16 @@ class Google:
             if remote:
                 saved.update(verified_digest=remote["md5Checksum"],
                              verified_size=int(remote["size"]))
-            remove_secret(f"upload:{export_id}")
+            if cache_session:
+                remove_secret(f"upload:{export_id}")
             saved.update(id=export_id, size=size, digest=digest, account=dest["account"])
             self.store.put("uploads", saved)
         elif remote:
-            remove_secret(f"upload:{export_id}")
+            if cache_session:
+                remove_secret(f"upload:{export_id}")
             return remote
         session_key = f"upload:{export_id}"
-        session = secret(session_key)
+        session = secret(session_key) if cache_session else ""
         offset = 0
         if session:
             try:
@@ -466,7 +469,8 @@ class Google:
             )
             session = headers["Location"]
             self._session_host(session)
-            save_secret(session_key, session)
+            if cache_session:
+                save_secret(session_key, session)
         with source.open("rb") as stream:
             while offset < size:
                 stream.seek(offset)
@@ -487,7 +491,8 @@ class Google:
         remote = self._uploaded(token, saved, dest)
         if not remote:
             raise RuntimeError("Google has not confirmed the uploaded file. Retry to verify.")
-        remove_secret(session_key)
+        if cache_session:
+            remove_secret(session_key)
         return remote
 
     @staticmethod

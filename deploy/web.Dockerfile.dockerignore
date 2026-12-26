@@ -1,0 +1,9 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE.md
+!NOTICE.md
+!src/local_whisper_studio/**/*.py
+!src/local_whisper_studio/desktop/model-catalog.json
+!apps/desktop/dist/web/**

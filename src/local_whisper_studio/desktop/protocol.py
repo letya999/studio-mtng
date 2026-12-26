@@ -47,6 +47,7 @@ def serve(data: Path) -> None:
     with (
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar") as calendar_worker,
         ThreadPoolExecutor(max_workers=1, thread_name_prefix="live") as live_worker,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="archive") as archive_worker,
     ):
         for line in sys.stdin:
             try:
@@ -57,7 +58,9 @@ def serve(data: Path) -> None:
             except (ValueError, KeyError, TypeError) as exc:
                 send({"id": None, "error": str(exc)})
                 continue
-            if method in {"remoteLive", "configureProcessing"}:
+            if method == "archive":
+                archive_worker.submit(respond, message)
+            elif method in {"remoteLive", "configureProcessing"}:
                 live_worker.submit(respond, message)
             elif method == "verifiedVideos":
                 Thread(target=respond, args=(message,), daemon=True).start()

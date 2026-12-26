@@ -1,11 +1,22 @@
-import { expect, test } from '@playwright/test'
+import { expect, test as base } from '@playwright/test'
 import { messages as words } from '../src/shared/i18n'
 import { calendarPlugin, detectedCall, driveFolder, finished, harnessPluginPath, job, meeting, pendingJob, pluginUpdatePath } from './desktopFixture'
 import type {} from './harness'
 
-test.beforeEach(async ({ page }) => {
-  await page.goto('/tests/harness.html')
-  await page.evaluate(() => window.testHarness.render('App'))
+// Keep the cold Windows Vite import outside the interaction timeout, as in components.spec.
+const test = base.extend<{ workspace: void }>({
+  workspace: [async ({ page }, use) => {
+    await page.goto('/tests/harness.html')
+    await page.evaluate(() => window.testHarness.render('App'))
+    await use()
+  }, { auto: true, timeout: 120_000 }],
+})
+
+test('server archive is opt-in and links to the connection settings', async ({ page }) => {
+  await page.getByRole('button', { name: words.archive, exact: true }).click()
+  await page.getByRole('button', { name: words.archiveLink }).click()
+  await expect(page.getByLabel(words.processingMode)).toBeVisible()
+  expect(await page.evaluate(() => window.testHarness.calls.some(c => c.name === 'archive'))).toBe(false)
 })
 
 test('install an external calendar plugin and copy a meeting into its calendar', async ({ page }) => {

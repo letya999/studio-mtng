@@ -78,3 +78,7 @@ class Account:
 
     def valid(self, token: str) -> bool:
         return self._sessions.get(token, 0) > time.monotonic()
+
+    def logout(self, token: str) -> None:
+        with self._lock:
+            self._sessions.pop(token, None)

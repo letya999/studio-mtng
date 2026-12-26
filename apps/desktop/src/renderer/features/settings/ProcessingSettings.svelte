@@ -19,6 +19,7 @@
   let video = $state(false)
   let days = $state(0)
   let live = $state(false)
+  let archive = $state(false)
   let busy = $state(false)
   let initialized = false
   $effect(() => {
@@ -31,13 +32,14 @@
     video = target?.video ?? false
     days = target?.days ?? 0
     live = target?.live ?? false
+    archive = target?.archive ?? false
   })
 
   async function save() {
     busy = true
     try {
       await api.call('configureProcessing', enabled
-        ? { url: url.trim(), username: username.trim(), password, video, days: video ? days : 0, live } : {})
+        ? { url: url.trim(), username: username.trim(), password, video, days: video ? days : 0, live, archive } : {})
       password = ''
       await refresh()
       notice(words.processingSaved)
@@ -72,6 +74,7 @@
             placeholder={saved ? words.processingSavedPassword : words.processingNewPassword} />
         </label>
       </div>
+      <label class="check"><input type="checkbox" bind:checked={archive} />{words.archiveEnable}</label>
       <label class="field">{words.processingFiles}
         <select bind:value={video}>
           <option value={false}>{words.processingAudio}</option>

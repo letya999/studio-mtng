@@ -1,6 +1,6 @@
 {
   "name": "studio-mtng",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Meeting calendar, recordings, and local CPU transcription",
   "license": "AGPL-3.0-only",
@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "bun run build:harness-packages && electron-vite dev",
     "build": "bun run build:harness-packages && electron-vite build",
+    "build:web": "vite build --config web.vite.config.ts",
     "build:harness-packages": "uv run --no-sync --project ../.. python ../../scripts/build-plugins.py --type harness --out resources/harness-packages",
     "check": "svelte-check --tsconfig tsconfig.json",
     "test": "bun test src",
