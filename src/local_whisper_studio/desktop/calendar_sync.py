@@ -53,6 +53,7 @@ class CalendarSync:
         self.plugins = google.plugins
         self.lock = Lock()
         self.oauth = CalendarOAuth()
+        self.closed = Event()
         self.refresh_lock = Lock()
         self.sync_lock = Lock()
         self.event_locks: dict[tuple[str, str], Lock] = {}
@@ -413,8 +414,7 @@ class CalendarSync:
 
     def start_polling(self) -> None:
         def run() -> None:
-            while True:
-                time.sleep(30)
+            while not self.closed.wait(30):
                 self.poll()
 
         Thread(target=run, daemon=True).start()

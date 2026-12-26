@@ -52,6 +52,8 @@ export class Engine {
         PYTHONIOENCODING: 'utf-8',
       },
       windowsHide: true,
+      // Windows ends attached children with the app, but this engine finishes the queue after it.
+      detached: app.isPackaged && process.platform === 'win32' && !this.mode,
     })
     this.process = child
     const lines = createInterface({ input: child.stdout })

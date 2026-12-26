@@ -158,6 +158,7 @@ class Detection:
         self.tabs: dict[str, tuple[float, str, str, bool]] = {}
         self.calls: dict[str, dict] = {}
         self.browser_signal = Event()
+        self.closed = Event()
         self.chrome_seen = -float("inf")
         self.recording_call = ""
         self.capture_active = False
@@ -168,12 +169,20 @@ class Detection:
         if sys.platform == "win32":
             Thread(target=self._poll_windows, daemon=True).start()
 
+    def close(self) -> None:
+        self.closed.set()
+        with self.lock:
+            bridge, self.bridge = self.bridge, None
+        if bridge:
+            bridge.shutdown()
+            bridge.server_close()
+
     def pair(self) -> str:
         with self.lock:
             if not self.key:
                 self.key = secret("meet-pairing") or secrets.token_urlsafe(32)
                 save_secret("meet-pairing", self.key)
-            if self.bridge is None:
+            if self.bridge is None and not self.closed.is_set():
                 self._serve()
             return self.key
 
@@ -274,7 +283,7 @@ class Detection:
 
     def _poll(self) -> None:
         restore_pairing = True
-        while True:
+        while not self.closed.is_set():
             self.browser_signal.wait(2)
             self.browser_signal.clear()
             values = {}
@@ -299,8 +308,7 @@ class Detection:
             self.sample(values, time.monotonic(), source="browser:")
 
     def _poll_windows(self) -> None:
-        while True:
-            time.sleep(2)
+        while not self.closed.wait(2):
             native = self._watched(frozenset(WINDOWS_APPS.values()))
             try:
                 values = windows_calls(native) if native else {}

@@ -3,9 +3,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
+import time
 import wave
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -814,8 +816,31 @@ class Jobs:
             return set(self.processing)
 
     def _work(self) -> None:
+        reported = ""
+        while True:
+            try:
+                # Only this thread claims jobs, so a job it still owns here was interrupted.
+                self.store.recover(stopped=os.getpid())
+                self._run_queue()
+            except Exception as exc:
+                # One failed database call must not leave every recording queued until restart.
+                message = f"{type(exc).__name__}: {exc}"
+                if message != reported:
+                    reported = message
+                    self.emit("queueInterrupted", {
+                        "message": message, "errorType": type(exc).__name__,
+                    })
+                time.sleep(1)
+
+    def _run_queue(self) -> None:
+        catch_up = True
         while True:
             foreign = self.store.has_foreign_work()
+            if catch_up and not foreign:
+                # An engine that outlived its app cannot ask the app for these summaries.
+                for id in self.store.summaries_due():
+                    self.emit("summaryDue", {"id": id, "summarize": True})
+            catch_up = foreign
             with self.material_lock:
                 job = None if foreign else self.store.claim()
                 if job is not None:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..audio import NO_WINDOW
 from ..diarization import apply_diarization
 from ..storage import transcript_from_dict, transcript_to_dict
 
@@ -96,7 +97,7 @@ def run_diarization_process(
     command = diarization_command(data, audio, speech, output, speaker_count)
     with errors.open("wb") as error_output:
         try:
-            creationflags = (
+            creationflags = NO_WINDOW | (
                 getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0) if os.name == "nt" else 0
             )
             process: subprocess.Popen = popen(

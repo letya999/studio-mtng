@@ -8,6 +8,9 @@ import wave
 from array import array
 from pathlib import Path
 
+# The desktop engine has no console, so Windows would open one for each console tool.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def ensure_ffmpeg() -> None:
     if shutil.which("ffmpeg") is None:
@@ -45,7 +48,10 @@ def extract_audio_16k_mono(
         "wav",
         str(target_path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False)
+    proc = subprocess.run(
+        cmd, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        creationflags=NO_WINDOW,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {proc.stderr[-2000:]}")
     return target_path
@@ -86,6 +92,7 @@ def media_duration(path: Path) -> float | None:
         errors="replace",
         check=False,
         timeout=15,
+        creationflags=NO_WINDOW,
     )
     if proc.returncode != 0:
         return None

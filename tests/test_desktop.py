@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import time
 import wave
 from datetime import UTC, datetime
@@ -1962,6 +1963,107 @@ def test_recover_requeues_diarization_owned_by_an_exited_process(tmp_path):
             "ready", "queued", 0,
         )
         assert store.claim_diarization()["id"] == job_id
+
+
+def test_queue_continues_after_a_database_error(archive, monkeypatch):
+    import sqlite3
+
+    store, jobs, emitted = archive
+    interrupted, waiting = "a" * 32, "b" * 32
+    for job_id in (interrupted, waiting):
+        store.add_job(
+            id=job_id, title="Recording", source="meeting.wav", ended=None,
+            started="2026-01-14T10:00:00+00:00", origin="file", state="queued",
+        )
+    monkeypatch.setattr(jobs, "_process", lambda job: store.patch(job["id"], state="ready"))
+    claim = store.claim
+    failures = iter([True])
+
+    def unreliable_claim():
+        job = claim()
+        if next(failures, False):
+            raise sqlite3.OperationalError("disk I/O error")
+        return job
+
+    monkeypatch.setattr(store, "claim", unreliable_claim)
+    jobs.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and any(
+        store.job(job_id)["state"] != "ready" for job_id in (interrupted, waiting)
+    ):
+        time.sleep(0.05)
+
+    assert [store.job(job_id)["state"] for job_id in (interrupted, waiting)] == ["ready", "ready"]
+    assert ("queueInterrupted", {
+        "message": "OperationalError: disk I/O error", "errorType": "OperationalError",
+    }) in emitted
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reuses process IDs")
+def test_reused_pid_of_another_program_does_not_block_the_queue(tmp_path):
+    import subprocess
+
+    from local_whisper_studio.desktop.store import Store
+
+    store = Store(tmp_path / "studio.sqlite3")
+    job_id = "a" * 32
+    store.add_job(
+        id=job_id, title="Recording", source="meeting.wav", ended=None,
+        started="2026-01-14T10:00:00+00:00", origin="file", state="running",
+    )
+    with subprocess.Popen(["ping", "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL) as other:
+        try:
+            store.patch(job_id, worker_pid=other.pid)
+            assert store.has_foreign_work() is False
+            store.recover()
+            assert store.claim()["id"] == job_id
+        finally:
+            other.kill()
+
+
+def test_detached_engine_releases_the_chrome_port_and_stops_listening(tmp_path, monkeypatch):
+    import socket
+
+    from local_whisper_studio.desktop import detection
+
+    monkeypatch.setattr(detection, "secret", lambda _: "key")
+    monkeypatch.setattr(detection, "save_secret", lambda *_: None)
+    studio = Studio(tmp_path / "data", lambda *_: None)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    serve = studio.detection._serve
+    monkeypatch.setattr(studio.detection, "_serve", lambda: serve(port))
+    studio.detection.pair()
+    studio.detach()
+
+    with socket.socket() as successor:
+        successor.bind(("127.0.0.1", port))
+    studio.detection.pair()
+    assert studio.detection.bridge is None
+    studio.detection._poll()
+    assert studio.obs.closed.is_set() and studio.calendars.closed.is_set()
+
+
+def test_queue_requests_summaries_finished_by_an_engine_without_its_app(archive):
+    store, jobs, emitted = archive
+    states = {
+        "a" * 32: {"state": "review", "diarization_state": "ready", "summary_requested": 1},
+        "b" * 32: {"state": "ready", "diarization_state": "cancelled", "summary_requested": 1},
+        "c" * 32: {"state": "ready", "diarization_state": "off"},
+    }
+    for job_id, fields in states.items():
+        store.add_job(
+            id=job_id, title="Recording", source="meeting.wav", ended=None,
+            started="2026-01-14T10:00:00+00:00", origin="file", **fields,
+        )
+    jobs.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not emitted:
+        time.sleep(0.05)
+    time.sleep(1.5)
+
+    assert emitted == [("summaryDue", {"id": "a" * 32, "summarize": True})]
 
 
 def test_engine_survives_stdin_eof_while_work_is_active(tmp_path):

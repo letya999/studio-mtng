@@ -104,7 +104,7 @@ const jobId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.
 const engine = new Engine((event) => {
   const { id, stage, model, errorType, message } = event.data
   const failed = ['jobFailed', 'failure', 'googleAuthFailed', 'speakerSuggestionFailed',
-    'materialNamingFailed', 'calendarSyncFailed', 'summaryFailed'].includes(event.event)
+    'materialNamingFailed', 'calendarSyncFailed', 'summaryFailed', 'queueInterrupted'].includes(event.event)
   const level = failed ? 'error' : 'info'
   if (persistentEvent(event.event, level)) {
     diagnostics.write('system', event.event, {
@@ -113,7 +113,7 @@ const engine = new Engine((event) => {
     }, level)
   }
   if (event.event === 'jobStage') return
-  if (['transcribed', 'jobFailed'].includes(event.event)
+  if (['transcribed', 'jobFailed', 'summaryDue'].includes(event.event)
     && event.data.summarize === true && typeof event.data.id === 'string') {
     void summaries.auto(event.data.id).catch(() => {})
   }

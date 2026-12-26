@@ -121,6 +121,7 @@ class OBS:
         self.metadata: Record = {}
         self.problem = ""
         self.refresh = Event()
+        self.closed = Event()
         self.thread = Thread(target=self._listen, daemon=True)
         self.launched = None
 
@@ -128,6 +129,10 @@ class OBS:
         self.thread.start()
 
     def reconnect(self) -> None:
+        self.refresh.set()
+
+    def close(self) -> None:
+        self.closed.set()
         self.refresh.set()
 
     def status(self) -> Record:
@@ -282,7 +287,7 @@ class OBS:
     def _listen(self) -> None:
         import websocket
 
-        while True:
+        while not self.closed.is_set():
             socket = None
             try:
                 settings = self.config()

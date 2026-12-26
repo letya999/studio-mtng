@@ -251,6 +251,13 @@ class Studio:
         self.calendars.start_polling()
         self.resume_exports()
 
+    def detach(self) -> None:
+        """Finish the queue without the app, leaving calls and calendars to its next engine."""
+        self.detection.close()
+        self.calendars.closed.set()
+        if not (self.obs.recording or self.obs.started):
+            self.obs.close()
+
     def close(self) -> None:
         self.jobs.close()
 
@@ -1634,6 +1641,7 @@ def serve(data: Path) -> None:
             os.dup2(devnull, fd)
     finally:
         os.close(devnull)
+    studio.detach()
     while (studio.store.has_active_work() or studio.obs.recording
            or studio.obs.started or studio.uploading):
         time.sleep(1)

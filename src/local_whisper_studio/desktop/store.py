@@ -67,12 +67,25 @@ def pid_alive(pid: int | None) -> bool:
         kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
         kernel32.WaitForSingleObject.restype = wintypes.DWORD
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        kernel32.QueryFullProcessImageNameW.argtypes = (
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, wintypes.LPDWORD,
+        )
+        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION; services allow only the second.
+        handle = kernel32.OpenProcess(0x00101000, False, pid) or kernel32.OpenProcess(
+            0x1000, False, pid
+        )
         if not handle:
             return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED
         try:
             # An exited process can keep its handle and PID until the last reference closes.
-            return kernel32.WaitForSingleObject(handle, 0) == 258  # WAIT_TIMEOUT
+            if kernel32.WaitForSingleObject(handle, 0) == 0:  # WAIT_OBJECT_0
+                return False
+            image = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(image))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size)):
+                return True
+            # Windows reuses PIDs, so an unrelated program can hold a stopped engine's PID.
+            return Path(image.value).name.casefold() == Path(sys.executable).name.casefold()
         finally:
             kernel32.CloseHandle(handle)
     try:
@@ -336,7 +349,7 @@ class Store:
             ).fetchone()
         return self.job_data(row) if row else None
 
-    def recover(self) -> None:
+    def recover(self, *, stopped: int | None = None) -> None:
         with self.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute("""
@@ -344,7 +357,7 @@ class Store:
                 WHERE state = 'running' OR diarization_state = 'running'
             """).fetchall()
             for row in rows:
-                if pid_alive(row["worker_pid"]):
+                if row["worker_pid"] != stopped and pid_alive(row["worker_pid"]):
                     continue
                 patches = {"worker_pid": None}
                 if row["state"] == "running":
@@ -361,6 +374,14 @@ class Store:
                    OR diarization_state IN ('queued', 'running')
                 LIMIT 1
             """).fetchone())
+
+    def summaries_due(self) -> list[str]:
+        with self.connection() as conn:
+            return [row["id"] for row in conn.execute("""
+                SELECT id FROM jobs
+                WHERE summary_requested = 1 AND state IN ('ready', 'review')
+                    AND diarization_state IN ('off', 'ready', 'failed')
+            """)]
 
     def has_foreign_work(self) -> bool:
         own = os.getpid()

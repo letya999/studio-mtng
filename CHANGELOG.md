@@ -2,6 +2,17 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.4.1 - 2026-12-25
+
+### Fixed
+
+- The recording queue continues after a temporary database error. Previously
+  every recording stayed queued until the app restarted.
+- Recordings no longer wait for an unrelated Windows program that received the
+  process ID of a stopped engine.
+- On Windows, the engine finishes queued recordings after the app closes.
+  Summaries requested for them start when the app opens again.
+
 ## v0.4.0 - 2026-12-14
 
 Studio Meeting's first planned public release brings the desktop app, local
