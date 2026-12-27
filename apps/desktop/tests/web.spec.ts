@@ -149,7 +149,7 @@ test('web shares the desktop calendar, directory, filters and speaker editor', a
   await expect(page.locator('audio')).toHaveCount(0)
   await page.getByRole('button', { name: words.archiveResults, exact: true }).click()
   await expect(page.getByRole('button', { name: words.archiveReprocess })).toHaveCount(0)
-  await page.getByRole('button', { name: words.transcript, exact: true }).click()
+  await page.locator('.tabs').getByRole('button', { name: words.transcript, exact: true }).click()
   await page.getByRole('button', { name: words.transcriptBySpeaker }).click()
   await page.getByRole('button', { name: words.speakerGroupsMode }).click()
   await expect(page.getByText('Ada', { exact: true }).first()).toBeVisible()
