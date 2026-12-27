@@ -2,6 +2,20 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.8.1 - 2026-12-27
+
+### Fixed
+
+- Update changed desktop copies in the server archive without duplicating
+  unchanged versions or overwriting manual archive edits.
+- Keep calendar event identifiers stable and reject invalid contact updates.
+- Preserve drafts when signing back in and reuse completed uploads on retry.
+- Prevent a failed queue worker from changing a newer revision.
+
+### Changed
+
+- Test the release image with PostgreSQL, desktop and browser requests in CI.
+
 ## v0.8.0 - 2026-12-27
 
 ### Added

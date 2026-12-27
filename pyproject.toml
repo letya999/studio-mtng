@@ -1,6 +1,6 @@
 [project]
 name = "local-whisper-studio"
-version = "0.8.0"
+version = "0.8.1"
 description = "Local Russian-first transcription engine with GigaAM v3 ONNX, timestamps, exports, and optional diarization."
 readme = "README.md"
 requires-python = ">=3.12"
