@@ -91,9 +91,11 @@ lines, assign a person to one or more turns, review earlier versions, export
 Markdown or edit a summary. Automatic excerpts are verbatim. Server contacts
 and prompts are separate from local ones.
 
-The same settings pages run in both clients. Browser preferences stay in that
-browser. The web client shows the server's calendar and Drive connections.
-Desktop plugins, dictation, local folders and device credentials stay on the computer.
+Both clients use the same settings pages. In the browser, open **Settings → Plugins**
+to install calendar plugins and API harnesses on the server. Use **Google Drive**
+to load a Web application OAuth JSON and sign in, then add a **Destination**
+for each file type. The desktop keeps its own accounts, plugins and local folders.
+Browser audio device preferences and the dictation dictionary stay in that browser.
 
 Under **Settings → Recording mode → Transcription and storage**, choose
 **Process locally and sync text** to recognize speech on the computer and send

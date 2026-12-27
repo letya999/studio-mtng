@@ -8,8 +8,8 @@
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
-  let { api, words, snapshot, refresh, openHarness, server = false }: {
-    api: Pick<Desktop, 'call'>; server?: boolean; words: Words; snapshot: Snapshot; refresh: () => Promise<void>; openHarness?: (id: string) => void
+  let { api, words, snapshot, refresh, openHarness, server = false, readonly = false }: {
+    api: Pick<Desktop, 'call'>; server?: boolean; readonly?: boolean; words: Words; snapshot: Snapshot; refresh: () => Promise<void>; openHarness?: (id: string) => void
   } = $props()
   type Plugin = StudioPluginTarget & { name: string; version: string }
   type Flow = { kind: 'review'; candidate: StudioPluginPreview } | { kind: 'remove'; plugin: Plugin }
@@ -21,8 +21,12 @@
   let checking = $state(false)
   const calendars = $derived((snapshot.calendar_plugins ?? []).map((plugin) => ({ ...plugin, type: 'calendar' as const })))
   const harnesses = $derived((summary?.harnesses ?? []).map((plugin) => ({ ...plugin, type: 'harness' as const })))
-  const packages = $derived((summary?.harnessPackages ?? []).map((plugin) => ({ ...plugin, type: 'harness' as const })))
-  const available = $derived(packages.filter((pkg) => !harnesses.some(({ id }) => id === pkg.id)))
+  const packages = $derived([
+    ...(summary?.harnessPackages ?? []).map(plugin => ({ ...plugin, type: 'harness' as const })),
+    ...(summary?.calendarPackages ?? []).map(plugin => ({ ...plugin, type: 'calendar' as const })),
+  ])
+  const available = $derived(packages.filter(pkg => ![...calendars, ...harnesses]
+    .some(plugin => plugin.id === pkg.id && plugin.type === pkg.type)))
   const updates = $derived(new Set(harnesses.filter((plugin) => packages.some((pkg) => pkg.id === plugin.id &&
     pkg.version.localeCompare(plugin.version, 'en', { numeric: true }) > 0)).map(({ id }) => id)))
 
@@ -108,7 +112,7 @@
           {#if plugin.type === 'calendar'}<CalendarDays />{:else}<Terminal />{/if}{plugin.name}
         </strong>
         <small class="version muted">{plugin.version}</small>
-        {#if !server}
+        {#if !readonly}
         <div class="actions">
           <ActionMenu id={'plugin-' + plugin.type + '-' + plugin.id} log="plugin.actions"
             label={words.pluginActions + ' · ' + plugin.name}>
@@ -137,10 +141,10 @@
 <section class="plugin-settings" data-ui>
   <div class="description">
     <h2>{words.harnessPlugins}</h2>
-    <p class="muted">{server ? words.desktopPlugins : words.pluginsHint}</p>
+    <p class="muted">{readonly ? words.desktopPlugins : words.pluginsHint}</p>
   </div>
   <div class="catalog">
-    {#if !server}
+    {#if !readonly}
     <div class="toolbar row spread">
       <div>
         {#if checking}<small class="muted" role="status">{words.pluginChecking}</small>{/if}
@@ -154,18 +158,20 @@
     {#if issue && !flow}<p class="issue" role="alert">{issue}</p>{/if}
     {@render list(calendars, words.pluginCalendars, words.noCalendarPlugins)}
     {@render list(harnesses, words.aiAgents, !summary && busy ? words.pluginLoading : words.noHarnessPlugins)}
-    {#if !server && packages.length}
+    {#if !readonly && packages.length}
       <section class="plugin-group" aria-label={words.pluginSupplied}>
         <div class="row spread wrap">
           <h3>{words.pluginSupplied}</h3>
+          {#if !server}
           <button type="button" class="text-link row" disabled={busy}
             onclick={() => void run(async () => { await api.call('openHarnessPackages') })}>
             <FolderOpen />{words.pluginFileFolder}
           </button>
+          {/if}
         </div>
         {#each available as plugin (plugin.id)}
           <div class="plugin-row">
-            <strong class="row"><Terminal />{plugin.name}</strong>
+            <strong class="row">{#if plugin.type === 'calendar'}<CalendarDays />{:else}<Terminal />{/if}{plugin.name}</strong>
             <small class="version muted">{plugin.version}</small>
             <button type="button" class="text-link actions" disabled={busy}
               aria-label={words.pluginInstallConfirm + ' · ' + plugin.name}

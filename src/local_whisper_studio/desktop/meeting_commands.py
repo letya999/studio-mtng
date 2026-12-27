@@ -40,16 +40,9 @@ from .plugin_package import read_plugin
 from .store import Record, Store
 
 
-class MeetingCommands:
-    def __init__(
-        self, store: Store, calendars: CalendarSync, obs: OBS, paths: AppPaths, emit: Callable
-    ) -> None:
-        self.store = store
-        self.calendars = calendars
-        self.obs = obs
-        self.paths = paths
-        self.emit = emit
-        self.detection = Detection(self.store.settings, self._detector_event, self._browser_offer)
+class CalendarCommands:
+    def __init__(self, store: Store, calendars: CalendarSync, emit: Callable) -> None:
+        self.store, self.calendars, self.emit = store, calendars, emit
 
     def calendar_events(self) -> list[Record]:
         events = event_occurrences(self.store.records("events"))
@@ -150,6 +143,30 @@ class MeetingCommands:
                 self.store.save_calendar_event(saved, original)
         self.emit("sync", {})
         return saved
+
+    def inspect_plugin(self, path: str, digest: str = "") -> Record:
+        package = read_plugin(path)
+        if digest and package.digest != digest:
+            raise ValueError("The plugin file changed. Choose it again.")
+        metadata = {"type": package.type, "manifest": package.manifest, "digest": package.digest,
+                    "source": package.source}
+        if package.type == "calendar":
+            manifest, module, _ = CalendarPlugins.validate(package)
+            return {**metadata, "manifest": manifest.model_dump(),
+                    "access": calendar_access(manifest),
+                    "update": self.calendars.plugin_update(manifest),
+                    "wasm": b64encode(module).decode("ascii")}
+        return metadata
+
+
+class MeetingCommands(CalendarCommands):
+    def __init__(
+        self, store: Store, calendars: CalendarSync, obs: OBS, paths: AppPaths, emit: Callable
+    ) -> None:
+        super().__init__(store, calendars, emit)
+        self.obs = obs
+        self.paths = paths
+        self.detection = Detection(self.store.settings, self._detector_event, self._browser_offer)
 
     def _browser_offer(self, id: str) -> bool:
         return any(call["id"] == id and call["offer"] and call["state"] == "active"
@@ -545,17 +562,3 @@ class MeetingCommands:
         if not directory.is_dir():
             raise ValueError("Choose an accessible folder with recordings or transcripts.")
         return meeting_files(directory, self.meeting(id))
-
-    def inspect_plugin(self, path: str, digest: str = "") -> Record:
-        package = read_plugin(path)
-        if digest and package.digest != digest:
-            raise ValueError("The plugin file changed. Choose it again.")
-        metadata = {"type": package.type, "manifest": package.manifest, "digest": package.digest,
-                    "source": package.source}
-        if package.type == "calendar":
-            manifest, module, _ = CalendarPlugins.validate(package)
-            return {**metadata, "manifest": manifest.model_dump(),
-                    "access": calendar_access(manifest),
-                    "update": self.calendars.plugin_update(manifest),
-                    "wasm": b64encode(module).decode("ascii")}
-        return metadata

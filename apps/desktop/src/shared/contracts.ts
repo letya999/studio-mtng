@@ -51,6 +51,7 @@ export type SummarySettings = {
   prompts: SummaryPrompt[]; agents: SummaryAgent[]; default_prompt: string; default_agent: string
   harnesses?: HarnessDetails[]
   harnessPackages?: HarnessDetails[]
+  calendarPackages?: CalendarConnector[]
 }
 export type MeetingSummary = {
   id: string; status: 'running' | 'ready' | 'failed' | 'cancelled'; path: string | null; output_path?: string
@@ -281,6 +282,8 @@ export type Snapshot = {
     metadata?: Record<string, unknown>
   }
   syncing: boolean
+  oauthRedirect?: string
+  authFailed?: boolean
   google_authorizing?: boolean
   google_oauth_path?: string | null
   paths: { recordings: string; outputs: string; models: string }

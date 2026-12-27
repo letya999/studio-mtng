@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import type { Desktop, Preferences } from '../../../shared/contracts'
+  import type { Desktop, WorkspaceApi, Preferences } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import { playAudioTest } from '../../shared/audioOutput'
   import PcmProbe from './PcmProbe.svelte'
 
   let { api, words, settings, disabled = false, save }: {
-    api: Desktop; words: Words; settings: Preferences; disabled?: boolean
+    api: Desktop | WorkspaceApi; words: Words; settings: Preferences; disabled?: boolean
     save: (values: Partial<Preferences>) => Promise<void>
   } = $props()
   let devices = $state.raw<MediaDeviceInfo[]>([])
@@ -59,7 +59,7 @@
   </div>
   <div class="row"><Button disabled={busy} onclick={() => void act(() => playAudioTest(settings.audio_output ?? ''))}>{words.audioTestOutput}</Button></div>
   {#if problem}<p role="alert">{problem}</p>{/if}
-  <PcmProbe {api} {words} {disabled} input={settings.audio_input ?? ''} output={settings.audio_output ?? ''}
+  <PcmProbe {api} {words} dictionary={settings.dictation_dictionary} {disabled} input={settings.audio_input ?? ''} output={settings.audio_output ?? ''}
     onDevices={() => void enumerate()} />
 </div>
 

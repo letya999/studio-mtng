@@ -58,6 +58,11 @@ jobs:
           retention-days: 7
       - run: bun run build
         working-directory: apps/desktop
+      - name: Install the verified Extism compiler
+        run: bash scripts/ci-calendar-plugins.sh
+        if: runner.os == 'Linux'
+      - run: uv run --no-sync python scripts/build-plugins.py --type calendar
+        if: runner.os == 'Linux'
       - run: bun run build:web
         working-directory: apps/desktop
       - name: Test the web image with PostgreSQL and both clients

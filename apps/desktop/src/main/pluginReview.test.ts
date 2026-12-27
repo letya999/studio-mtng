@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { reviewWasm } from './pluginReview'
+import { reviewWasm } from '../shared/pluginReview'
 
 function guestImport(namespace: string, name: string) {
   const asName = (value: string) => [value.length, ...Buffer.from(value)]

@@ -6,8 +6,8 @@
   import { openCapture } from '../renderer/shared/capture'
   import { clockText } from '../renderer/shared/duration'
   import Archive from '../renderer/Archive.svelte'
-  import { installed, preferences } from '../renderer/features/archive/client'
-  import type { LiveMeetingText, Meeting } from '../shared/contracts'
+  import { installed, preferences, type Listing } from '../renderer/features/archive/client'
+  import type { DiagnosticEntry, LiveMeetingText, Meeting } from '../shared/contracts'
   import { LiveMeeting } from '../shared/liveMeeting'
   import { liveCapture } from '../renderer/shared/liveCapture'
   import { pcmRate } from '../renderer/shared/streamPcm'
@@ -63,9 +63,16 @@
   // A calendar or editor dialog may already be modal when the session expires.
   $effect(() => { renewal?.showModal() })
 
+  const logs: DiagnosticEntry[] = []
   async function post<T>(action: string, body: BodyInit): Promise<T> {
     if (expired && action !== 'login') throw new Error('401')
     const res = await fetch('/api/' + action, { method: 'POST', body, headers: { 'X-Studio': 'web' } })
+    // Never record request bodies, media IDs, OAuth codes or server responses.
+    if (action !== 'live') {
+      logs.unshift({ time: new Date().toISOString(), event: action.split('/')[0], level: res.ok ? 'info' : 'error',
+        source: 'system', details: { status: res.status } })
+      logs.length = Math.min(logs.length, 100)
+    }
     if (res.status === 401 && action !== 'login') {
       // Keep the recording controls and unsaved drafts mounted across a session renewal.
       expired = signed
@@ -75,6 +82,7 @@
     return res.json()
   }
   function request<T>(action: string, data: Record<string, unknown>): Promise<T> {
+    if (action === 'diagnostics') return Promise.resolve([...logs] as T)
     return post<T>(action, JSON.stringify(data))
   }
   onMount(() => {
@@ -248,7 +256,7 @@
 {/snippet}
 {#if signed}
   <main class="workspace" class:locked={expired && !recording}>
-    <Archive bind:this={archive} {words} bind:locale {request} web bind:prefs {sources}
+    <Archive bind:this={archive} {words} bind:locale {request} web bind:prefs {sources} {processing}
       importFile={!mode ? () => begin(undefined, false) : undefined} locked={busy} start={!mode ? begin : undefined}>
       {#snippet actions()}
         {#if !mode}
@@ -316,21 +324,7 @@
               <label class="field">{words.archiveNotes}<textarea rows="2" bind:value={notes} disabled={busy} maxlength="64000"></textarea></label>
             {/if}
             {#if file}
-              <div class="columns">
-                <label class="field">{words.model}
-                  <select value={prefs.model || list?.defaultModel} disabled={busy} onchange={e => { prefs.model = e.currentTarget.value }}>
-                    {#each installed(list) as model}<option>{model}</option>{/each}
-                  </select>
-                </label>
-                <label class="row"><input type="checkbox" checked={!!prefs.speakers} disabled={busy}
-                  onchange={e => { prefs.speakers = e.currentTarget.checked ? -1 : 0 }} />{words.archiveShare}</label>
-                {#if prefs.speakers}
-                  <label class="field">{words.speakerCount} · {words.archiveSplitHint}
-                    <input type="number" min="0" max="30" disabled={busy} value={Math.max(0, prefs.speakers)}
-                      onchange={e => { prefs.speakers = +e.currentTarget.value || -1 }} />
-                  </label>
-                {/if}
-              </div>
+              {@render processing(list)}
               <Button tone="primary" disabled={busy || !title.trim() || !file.size} onclick={upload}>
                 {busy ? words.archiveWorking + ' ' + progress + '%' : words.archiveProcess}
               </Button>
@@ -344,6 +338,24 @@
     </Archive>
   </main>
 {/if}
+
+{#snippet processing(list?: Listing)}
+  <div class="columns">
+    <label class="field">{words.model}
+      <select value={prefs.model || list?.defaultModel} disabled={busy} onchange={e => { prefs.model = e.currentTarget.value }}>
+        {#each installed(list) as model}<option>{model}</option>{/each}
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" checked={!!prefs.speakers} disabled={busy}
+      onchange={e => { prefs.speakers = e.currentTarget.checked ? -1 : 0 }} />{words.archiveShare}</label>
+    {#if prefs.speakers}
+      <label class="field">{words.speakerCount} · {words.archiveSplitHint}
+        <input type="number" min="0" max="30" disabled={busy} value={Math.max(0, prefs.speakers)}
+          onchange={e => { prefs.speakers = +e.currentTarget.value || -1 }} />
+      </label>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet sources()}
   <div class="columns">

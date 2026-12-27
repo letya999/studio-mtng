@@ -18,5 +18,26 @@ for file in "$STUDIO_DATA"/files/*.flac "$STUDIO_DATA"/files/*.video; do
     test "$(sha256sum "$target.tmp" | cut -d ' ' -f 1)" = "${name%.*}"
     mv "$target.tmp" "$target"
 done
+if test -f "$STUDIO_DATA/profile.sqlite3"; then
+    profile=$STUDIO_BACKUP/$stamp.profile.tar
+    docker compose -f deploy/compose.yaml exec -T web /app/.venv/bin/python - > "$profile.tmp" <<'PY'
+import sqlite3, sys, tarfile, tempfile
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as directory:
+    target = Path(directory) / "profile.sqlite3"
+    with sqlite3.connect("file:data/profile.sqlite3?mode=ro", uri=True) as source:
+        with sqlite3.connect(target) as copy:
+            source.backup(copy)
+            assert copy.execute("PRAGMA quick_check").fetchone() == ("ok",)
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+        tar.add(target, arcname=target.name)
+        for item in Path("data/calendar-plugins").glob("*"):
+            if item.is_file() and not item.is_symlink() and item.suffix in (".stplug", ".json"):
+                tar.add(item, arcname=item.relative_to("data"))
+PY
+    tar -tf "$profile.tmp" | grep -qx 'profile.sqlite3'
+    mv "$profile.tmp" "$profile"
+fi
 mv "$dump.tmp" "$dump"
 echo "$stamp"

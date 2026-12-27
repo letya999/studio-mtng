@@ -21,6 +21,35 @@ from .store import Record
 DRIVE_KINDS = {"video", "transcript", "summary"}
 
 
+def calendar_drive(
+    store, calendar: str, destination: str = "", kinds: list | None = None
+) -> None:
+    calendars = store.records("calendars")
+    if calendar not in {f"{row['account']}/{row['id']}" for row in calendars}:
+        raise ValueError("Choose a connected calendar.")
+    preferences = store.settings().get("calendar_drive", {})
+    if not destination:
+        preferences.pop(calendar, None)
+    else:
+        folder = store.record("destinations", destination)
+        if folder["type"] != "drive" or not isinstance(kinds, list) or not kinds or any(
+            not isinstance(kind, str) or kind not in DRIVE_KINDS for kind in kinds
+        ):
+            raise ValueError("Choose a Google Drive folder and at least one material.")
+        destinations = {}
+        same_folder = {row["kind"]: row for row in store.records("destinations")
+                       if row.get("account") == folder["account"]
+                       and row.get("folder") == folder["folder"]}
+        for kind in dict.fromkeys(kinds):
+            row = same_folder.get(kind) or {**folder, "kind": kind, "id": uuid5(
+                NAMESPACE_URL, f"{folder['account']}/{folder['folder']}/{kind}"
+            ).hex}
+            store.put("destinations", row)
+            destinations[kind] = row["id"]
+        preferences[calendar] = {"folder": destination, "destinations": destinations}
+    store.save_settings({"calendar_drive": preferences})
+
+
 class Exports:
     def __init__(self, library: Materials, google: Google) -> None:
         self.library = library
@@ -46,30 +75,7 @@ class Exports:
     def calendar_drive(
         self, calendar: str, destination: str = "", kinds: list | None = None
     ) -> None:
-        calendars = self.store.records("calendars")
-        if calendar not in {f"{row['account']}/{row['id']}" for row in calendars}:
-            raise ValueError("Choose a connected calendar.")
-        preferences = self.store.settings().get("calendar_drive", {})
-        if not destination:
-            preferences.pop(calendar, None)
-        else:
-            folder = self.store.record("destinations", destination)
-            if folder["type"] != "drive" or not isinstance(kinds, list) or not kinds or any(
-                not isinstance(kind, str) or kind not in DRIVE_KINDS for kind in kinds
-            ):
-                raise ValueError("Choose a Google Drive folder and at least one material.")
-            destinations = {}
-            same_folder = {row["kind"]: row for row in self.store.records("destinations")
-                           if row.get("account") == folder["account"]
-                           and row.get("folder") == folder["folder"]}
-            for kind in dict.fromkeys(kinds):
-                row = same_folder.get(kind) or {**folder, "kind": kind, "id": uuid5(
-                    NAMESPACE_URL, f"{folder['account']}/{folder['folder']}/{kind}"
-                ).hex}
-                self.store.put("destinations", row)
-                destinations[kind] = row["id"]
-            preferences[calendar] = {"folder": destination, "destinations": destinations}
-        self.store.save_settings({"calendar_drive": preferences})
+        calendar_drive(self.store, calendar, destination, kinds)
 
     def export_calendar(self, id: str, destination: str, allow_cross_account: bool = False) -> None:
         job = self.store.job(id)

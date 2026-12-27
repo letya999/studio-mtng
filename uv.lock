@@ -527,7 +527,7 @@ wheels = [
 
 [[package]]
 name = "local-whisper-studio"
-version = "0.8.2"
+version = "0.8.3"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
@@ -548,6 +548,7 @@ desktop = [
     { name = "websocket-client" },
 ]
 dev = [
+    { name = "cryptography" },
     { name = "extism" },
     { name = "pytest" },
     { name = "ruff" },
@@ -557,13 +558,18 @@ diarization = [
     { name = "sherpa-onnx" },
 ]
 web = [
+    { name = "cryptography" },
+    { name = "extism" },
     { name = "psycopg", extra = ["binary"] },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'dev'", specifier = ">=44" },
+    { name = "cryptography", marker = "extra == 'web'", specifier = ">=44" },
     { name = "extism", marker = "extra == 'desktop'", specifier = ">=1.1,<2" },
     { name = "extism", marker = "extra == 'dev'", specifier = ">=1.1,<2" },
+    { name = "extism", marker = "extra == 'web'", specifier = ">=1.1,<2" },
     { name = "huggingface-hub", specifier = ">=0.23" },
     { name = "keyring", marker = "extra == 'desktop'", specifier = ">=25.6" },
     { name = "mcp", marker = "extra == 'desktop'", specifier = ">=1.26,<2" },

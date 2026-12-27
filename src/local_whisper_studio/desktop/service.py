@@ -8,8 +8,7 @@ from uuid import uuid4
 
 from ..settings import DEFAULT_MODEL, AppPaths
 from .archive_sync import ArchiveSync
-from .calendar_plugins import GOOGLE_PLUGIN
-from .calendar_sync import CalendarSync, calendar_connected, calendar_provider
+from .calendar_sync import CalendarSync, calendar_connected
 from .exports import Exports
 from .google import Google, secret
 from .jobs import Jobs
@@ -99,13 +98,10 @@ class Studio:
         settings = self.store.settings()
         jobs = self.store.jobs()
         events = [] if light else self.meetings.calendar_events()
-        accounts = self.store.records("accounts")
-        disconnected = self.store.disconnected_calendars()
         removed = self.store.removed_calendars()
         for event in events:
             if not calendar_connected(removed, event["account"], event["calendar"]):
                 event["calendar_removed"] = True
-        account_plugins = {row["id"]: calendar_provider(row) for row in accounts}
         summaries = self.summaries.snapshot(jobs)
         attach_materials(jobs, events, summaries, self.store.records("uploads"))
         event_tags = self.store.event_tags()
@@ -130,24 +126,7 @@ class Studio:
             },
             "summaries": summaries,
             "tasks": task_rows(jobs, summaries, self.jobs.running_material()),
-            "calendars": [{
-                **row,
-                "connected": calendar_connected(disconnected, row["account"], row["id"]),
-                "writable": bool(row.get("writable"))
-                and calendar_connected(disconnected, row["account"], row["id"])
-                and bool(self.calendars.plugins.get(account_plugins.get(row["account"], ""))),
-            } for row in self.store.records("calendars")],
-            "accounts": [row for row in accounts if calendar_provider(row) == GOOGLE_PLUGIN],
-            "calendar_accounts": [{
-                **row,
-                "calendar_plugin": account_plugins[row["id"]],
-                "calendar_connected": calendar_connected(disconnected, row["id"]),
-                "calendar_plugin_available": bool(self.calendars.plugins.get(
-                    account_plugins[row["id"]]
-                )),
-            } for row in accounts if calendar_connected(removed, row["id"])],
-            "calendar_plugins": self.calendars.plugins.installed(),
-            "destinations": self.store.records("destinations"),
+            **self.calendars.snapshot(),
             "calls": self.meetings.detected_calls(settings, None if light else events),
             "chrome_connected": self.meetings.detection.chrome_connected(),
             "obs": self.obs.status(),

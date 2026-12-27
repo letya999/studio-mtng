@@ -64,6 +64,32 @@ class CalendarSync:
         self.poll_cursor = 0
         self.poll_failures: set[tuple[str, str]] = set()
 
+    def snapshot(self) -> Record:
+        accounts = self.store.records("accounts")
+        disconnected = self.store.disconnected_calendars()
+        removed = self.store.removed_calendars()
+        account_plugins = {row["id"]: calendar_provider(row) for row in accounts}
+        return {
+            "calendars": [{
+                **row,
+                "connected": calendar_connected(disconnected, row["account"], row["id"]),
+                "writable": bool(row.get("writable"))
+                and calendar_connected(disconnected, row["account"], row["id"])
+                and bool(self.plugins.get(account_plugins.get(row["account"], ""))),
+            } for row in self.store.records("calendars")],
+            "accounts": [row for row in accounts if calendar_provider(row) == GOOGLE_PLUGIN],
+            "calendar_accounts": [{
+                **row,
+                "calendar_plugin": account_plugins[row["id"]],
+                "calendar_connected": calendar_connected(disconnected, row["id"]),
+                "calendar_plugin_available": bool(self.plugins.get(
+                    account_plugins[row["id"]]
+                )),
+            } for row in accounts if calendar_connected(removed, row["id"])],
+            "calendar_plugins": self.plugins.installed(),
+            "destinations": self.store.records("destinations"),
+        }
+
     def connection_account(self, account: str, calendar: str) -> Record:
         record = self.store.record("accounts", account)
         if calendar and not any(

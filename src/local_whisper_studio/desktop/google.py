@@ -7,18 +7,18 @@ import re
 import secrets
 import time
 from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, Thread
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
 from .calendar_plugins import GOOGLE_PLUGIN, CalendarPlugins
 from .credentials import remove_secret, save_secret, secret
 from .media_files import md5_file
+from .oauth_callback import OAuthCallback
 from .store import Record, Store
 
 DRIVE = "https://www.googleapis.com/drive/v3"
@@ -112,6 +112,7 @@ class Google:
         self.session: dict[str, tuple[str, float]] = {}
         self.lock = Lock()
         self.on_authorized: Callable[[], None] | None = None
+        self.callback = OAuthCallback()
         self.authorizing = False
         self.sign_in_cancelled = Event()
 
@@ -174,28 +175,9 @@ class Google:
         verifier, state = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
         digest = hashlib.sha256(verifier.encode()).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-        result: Record = {}
 
-        class Callback(BaseHTTPRequestHandler):
-            def log_message(self, *_args: object) -> None:
-                pass
-
-            def do_GET(self) -> None:
-                parts = urlsplit(self.path)
-                fields = {k: v[0] for k, v in parse_qs(parts.query).items()}
-                valid = parts.path == "/oauth" and secrets.compare_digest(
-                    fields.get("state", ""), state
-                )
-                self.send_response(200 if valid else 400)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.end_headers()
-                if valid:
-                    result.update(fields)
-                    self.wfile.write(b"Return to studio-mtng to see the result.")
-
-        server = HTTPServer(("127.0.0.1", 0), Callback)
-        server.timeout = 0.25
-        callback = f"http://127.0.0.1:{server.server_port}/oauth"
+        reply = self.callback.listen("/oauth", state)
+        callback = reply.url
         drive_scope = "drive" if full_drive is True else "drive.file"
         scope = " ".join(("openid", "email", *calendar_scopes,
                           f"https://www.googleapis.com/auth/{drive_scope}"))
@@ -218,12 +200,7 @@ class Google:
 
         def wait() -> None:
             try:
-                with server:
-                    deadline = time.monotonic() + 180
-                    while not result and not self.sign_in_cancelled.is_set():
-                        if time.monotonic() >= deadline:
-                            break
-                        server.handle_request()
+                result = reply.wait(self.sign_in_cancelled)
                 if self.sign_in_cancelled.is_set():
                     return
                 if result.get("error") == "access_denied":

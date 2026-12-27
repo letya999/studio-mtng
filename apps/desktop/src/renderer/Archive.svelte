@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount, type Snippet, untrack } from 'svelte'
+  import { setContext, onMount, type Snippet, untrack } from 'svelte'
   import { ArrowLeft, Captions, Trash2 } from '@lucide/svelte'
   import type { Locale, Meeting, Preferences as Settings, Theme } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
   import { dayKey, zoneOption } from './shared/dates'
+  import { audioOutput } from './shared/audioOutput'
   import { applyTheme } from './shared/theme'
   import CalendarFrame from './features/calendar/CalendarFrame.svelte'
   import RecordingList from './features/recording/RecordingList.svelte'
@@ -23,11 +24,13 @@
   import Workspace from './Workspace.svelte'
 
   type Section = 'calendar' | 'inbox' | 'library' | 'archive' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'
-  let { request, words, locale = $bindable(), web = false, leave, actions, panel, sources, start, importFile, exit, locked = false, prefs = $bindable(preferences()) }: {
+  let { request, words, locale = $bindable(), web = false, leave, actions, panel, sources, processing, start, importFile, exit, locked = false, prefs = $bindable(preferences()) }: {
     prefs?: Preferences; request: Request; words: Words; locale: Locale; web?: boolean; leave?: () => void
     actions?: Snippet; panel?: Snippet<[Listing | undefined, Meeting[]]>; sources?: Snippet; importFile?: () => void; exit?: Snippet
+    processing?: Snippet<[Listing | undefined]>
     start?: (meeting: Meeting, record: boolean) => void; locked?: boolean
   } = $props()
+  if (untrack(() => web)) setContext(audioOutput, () => prefs.output ?? '')
   const layoutKey = 'studio.server.calendar-layout'
   let layout = $state(loadCalendarLayout(layoutKey))
   let settingsSection = $state<SettingsSection>('calendars')
@@ -60,7 +63,7 @@
   let busy = $state(false)
   let editing = $state(false)
   let sequence = 0
-  const events = $derived([...(list?.events ?? []), ...remoteEvents])
+  const events = $derived([...(list?.events ?? []), ...(list?.profile?.events ?? []), ...remoteEvents])
   const detailMode = $derived(layout.detailMode ?? 'dialog')
   const snapshot = $derived(archiveSnapshot(list, prefs, { locale, theme, calendar_zone: zone }, events))
   const api = $derived(workspaceApi(request, words, prefs, saveSettings, list?.services?.provider))
@@ -69,7 +72,9 @@
   const active = $derived(list?.meetings.filter(row => !['ready', 'trash'].includes(row.state)).length ?? 0)
   const recordings = $derived(list?.meetings.filter(row => row.state !== 'trash') ?? [])
   const tags = $derived(distinctTags(recordings.flatMap(row => row.tags ?? [])))
-  const calendar = $derived(snapshot.calendars[0])
+  const external = $derived(!!list?.profile?.calendar_accounts?.some(item => item.calendar_connected !== false && item.calendar_plugin_available))
+  const writable = (event: Meeting) => snapshot.calendars.some(item => item.account === event.account &&
+    item.id === event.calendar && item.connected !== false && item.writable)
   const { calendarEvents: schedule, calendarSources, eventSource } = $derived(calendarData(snapshot, layout, words.archive))
   const initialScroll = $derived.by(() => {
     const monday = new Date(date)
@@ -99,8 +104,15 @@
     if (!google) { lastRange = ''; remoteEvents = []; eventError = ''; return }
     if (range) void loadGoogle(range.start, range.end)
   })
+  $effect(() => {
+    if (external && range) void request('sync', range).catch(() => { eventError = words.calendarSyncError })
+  })
   function saveSettings(values: Settings) {
-    const { model, locale: language, calendar_zone, theme: appearance, ...calendar } = values
+    const { model, locale: language, calendar_zone, theme: appearance, audio_input, audio_output,
+      dictation_dictionary, ...calendar } = values
+    if (audio_input !== undefined) prefs.input = audio_input
+    if (audio_output !== undefined) prefs.output = audio_output
+    if (dictation_dictionary !== undefined) prefs.dictionary = dictation_dictionary
     if (model) prefs.model = model
     if (language && web) locale = language
     if (appearance && web) theme = appearance
@@ -149,6 +161,7 @@
   export async function refresh(manual = false) {
     const serial = ++sequence
     try {
+      if (manual && external && range) await request('sync', range)
       const data = await request<Listing>('list', {})
       if (serial !== sequence) return
       list = data
@@ -176,7 +189,9 @@
       }
     }, 5000)
     const sync = setInterval(() => {
-      if (!document.hidden && google && range && prefs.calendar?.calendar_poll !== false) {
+      if (document.hidden || !range || prefs.calendar?.calendar_poll === false) return
+      if (external) void request('pollCalendar', {}).catch(() => { eventError = words.calendarSyncError })
+      if (google) {
         lastRange = ''
         void loadGoogle(range.start, range.end)
       }
@@ -209,8 +224,13 @@
   }
 </script>
 
+{#snippet captureSettings()}
+  {@render sources?.()}
+  {@render processing?.(list)}
+{/snippet}
+
 <Workspace {words} {locale} {date} {goDate} {go} {active} {toggle} {sidebarClosed} {section} {pageTitle}
-  {api} {snapshot} {notice} {act} {refresh} {sources} openRecording={open}
+  {api} {snapshot} {notice} {act} {refresh} sources={sources ? captureSettings : undefined} openRecording={open}
   bind:layout bind:settingsSection {settingsReturn} localLabel={recordings.length ? words.archive : ''}
   server={{ web, models: installed(list), count: recordings.length, free: list?.free ?? 0, folder: list?.services?.folder }}
   bind:view locked={editLocked} createEvent={() => { selectedEvent = undefined; eventAction = 'create' }}>
@@ -244,8 +264,8 @@
             recordMeeting={start ? async () => { start?.(event, true); selectedEvent = undefined } : undefined}
             upload={start ? () => { start?.(event, false); selectedEvent = undefined } : undefined}
             copyEvent={() => { eventAction = 'copy' }}
-            editEvent={event.account === 'studio' ? () => { eventAction = 'update' } : undefined}
-            deleteEvent={event.account === 'studio' ? () => { eventAction = 'delete' } : undefined}
+            editEvent={writable(event) ? () => { eventAction = 'update' } : undefined}
+            deleteEvent={writable(event) ? () => { eventAction = 'delete' } : undefined}
             recordings={snapshot.jobs.filter(job => job.event_key === event.id)} summaries={snapshot.summaries}
             openRecording={(job, destination) => void open(job.id, destination === 'summary')} />
         {/snippet}
@@ -304,7 +324,7 @@
 </Workspace>
 
 {#if eventAction}
-  <CalendarEventDialog action={eventAction} meeting={selectedEvent} calendars={[calendar]} accounts={[]} {events} {words} {api} {locale}
+  <CalendarEventDialog action={eventAction} meeting={selectedEvent} calendars={snapshot.calendars} accounts={snapshot.calendar_accounts ?? []} plugins={snapshot.calendar_plugins} {events} {words} {api} {locale}
     close={() => { eventAction = undefined }} saved={async event => {
       eventAction = undefined
       selectedEvent = event

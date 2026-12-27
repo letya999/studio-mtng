@@ -190,7 +190,8 @@ def xml_tree(raw: bytes) -> list:
     return node(ElementTree.fromstring(text))
 
 
-def network_request(method: str, url: str, headers: Record, body: bytes | None) -> Record:
+def network_request(method: str, url: str, headers: Record, body: bytes | None, *,
+                    timeout: int = 6) -> Record:
     """Resolve once and connect to the checked address while keeping TLS hostname validation."""
     parts = urlsplit(url)
     hostname = parts.hostname
@@ -198,7 +199,7 @@ def network_request(method: str, url: str, headers: Record, body: bytes | None) 
     ips = tuple(dict.fromkeys(row[4][0] for row in addresses))
     if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips):
         raise ValueError("Calendar plugins can connect only to public HTTPS servers.")
-    connection = http.client.HTTPSConnection(hostname, timeout=6)
+    connection = http.client.HTTPSConnection(hostname, timeout=timeout)
 
     def connect(_address, timeout, source_address=None):
         for ip in ips:

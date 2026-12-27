@@ -52,7 +52,8 @@ def transcript(row):
 
 
 class Integrations:
-    def __init__(self, base: Path, config: dict):
+    def __init__(self, base: Path, config: dict, *, profile=None):
+        self.profile = profile
         google = config.get("google", {})
         self.google = ServerGoogle(base, google) if google else None
         self.folder = google.get("folder", "")
@@ -65,10 +66,11 @@ class Integrations:
                 raise ValueError("HTTPS required")
 
     def services(self):
+        agent = self.profile.current_agent() if self.profile else None
         return {
             "folder": self.folder,
             "calendar": bool(self.calendar),
-            "provider": urlsplit(self.provider.get("url", "")).hostname,
+            "provider": agent["name"] if agent else urlsplit(self.provider.get("url", "")).hostname,
         }
 
     def run(self, archive, action, data):
@@ -77,28 +79,39 @@ class Integrations:
         row = archive.repo.get(identifier(data["id"]))
         if row["state"] != "ready" or row["revision"] != data["revision"]:
             raise Conflict
-        if action == "summarize" and self.provider:
-            provider = self.provider
+        if action == "summarize":
             prompt = text(data["prompt"], 24000)
             if not prompt:
                 raise ValueError("Missing prompt")
-            response = Remote(provider["url"], provider["key"]).request(
-                "/v1/chat/completions", {
-                    "model": provider["model"], "messages": [
-                        {"role": "system", "content": prompt},
-                        {"role": "user", "content": transcript(row)},
-                    ],
-                }, timeout=140,
-            )
+            messages = [{"role": "system", "content": prompt},
+                        {"role": "user", "content": transcript(row)}]
+            agent = self.profile.current_agent() if self.profile else None
+            if agent:
+                response = self.profile.complete(agent, messages)
+            else:
+                provider = self.provider
+                response = Remote(provider["url"], provider["key"]).request(
+                    "/v1/chat/completions", {"model": provider["model"], "messages": messages},
+                    timeout=140,
+                )
             summary = text(response["choices"][0]["message"]["content"], 1_048_576)
             if not summary:
                 raise ValueError("Empty summary")
             return archive.repo.save({**row, "summary": summary, "edited": True, "excerpt": False})
-        if action != "drive" or not self.folder or data.get("folder") != self.folder:
-            raise ValueError("Choose a configured destination")
         kind = data["kind"]
-        if kind not in {"original", "audio", "summary", "transcript"}:
+        if action != "drive" or kind not in {"original", "audio", "summary", "transcript"}:
             raise ValueError("Unknown material")
+        material = "video" if kind in {"original", "audio"} else kind
+        if self.profile and data.get("destination"):
+            google = self.profile.google
+            dest = self.profile.store.record("destinations", identifier(data["destination"]))
+            if dest["kind"] != material or dest["type"] != "drive":
+                raise ValueError("Choose a matching destination")
+        elif self.folder and data.get("folder") == self.folder:
+            google = self.google
+            dest = google.add_folder("web", self.folder, material)
+        else:
+            raise ValueError("Choose a configured destination")
         with self.lock, TemporaryDirectory() as folder:
             if kind in {"original", "audio"}:
                 path = archive.media(row[kind], kind)
@@ -108,8 +121,7 @@ class Integrations:
                 path = Path(folder) / "export.md"
                 body = row["summary"] if kind == "summary" else transcript(row)
                 path.write_text(body, encoding="utf-8")
-            dest = self.google.add_folder("web", self.folder, "video" if ext != "md" else kind)
             filename = re.sub(r"[\\/\x00-\x1f]", "-", row["title"])[:130]
-            self.google.upload(path, dest, row["id"] + "-" + dest["id"] + "-" + kind,
+            google.upload(path, dest, row["id"] + "-" + dest["id"] + "-" + kind,
                                lambda _: None, name=f"{filename}-{kind}.{ext}", cache_session=False)
             return {"ok": True}

@@ -5,7 +5,7 @@
   import Button from '../../shared/ui/Button.svelte'
 
   let { api, words, notice }: {
-    api: Desktop; words: Words; notice: (text: string, error?: boolean) => void
+    api: Pick<Desktop, 'logs'>; words: Words; notice: (text: string, error?: boolean) => void
   } = $props()
   let entries = $state<DiagnosticEntry[]>([])
   let filter = $state<'all' | 'ui' | 'system' | 'error'>('all')

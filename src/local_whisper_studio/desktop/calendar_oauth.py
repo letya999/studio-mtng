@@ -6,11 +6,11 @@ import json
 import secrets
 import time
 from collections.abc import Callable
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Event, Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
 from .calendar_plugins import CalendarHTTPError, network_request, origin_of
+from .oauth_callback import OAuthCallback
 from .store import Record
 
 
@@ -64,6 +64,7 @@ def renew(endpoint_url: str, saved: Record) -> Record:
 
 class CalendarOAuth:
     def __init__(self) -> None:
+        self.callback = OAuthCallback()
         self.current: Record = {}
         self.cancelled = Event()
 
@@ -90,35 +91,12 @@ class CalendarOAuth:
         state = secrets.token_urlsafe(32)
         verifier = secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-        result: Record = {}
         if "scopes_supported" in metadata and not set(scopes) <= set(metadata["scopes_supported"]):
             raise ValueError("The calendar server does not provide the requested sign-in scopes.")
         scope = " ".join(scopes)
 
-        class Callback(BaseHTTPRequestHandler):
-            timeout = 3
-
-            def log_message(self, *_args: object) -> None:
-                pass
-
-            def do_GET(self) -> None:
-                parts = urlsplit(self.path)
-                fields = parse_qs(parts.query)
-                returned = fields.get("state", [""])[0]
-                valid = parts.path == "/calendar/oauth" and secrets.compare_digest(
-                    returned.encode(), state.encode(),
-                )
-                self.send_response(200 if valid else 400)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                if valid:
-                    result.update(code=fields.get("code", [""])[0])
-                    self.wfile.write(b"Return to Studio to see the calendar sign-in result.")
-
-        server = HTTPServer(("127.0.0.1", 0), Callback)
-        server.timeout = 0.25
-        callback = f"http://127.0.0.1:{server.server_port}/calendar/oauth"
+        reply = self.callback.listen("/calendar/oauth", state)
+        callback = reply.url
         try:
             client = request_json(register, json.dumps({
                 "client_name": "Studio Calendar", "redirect_uris": [callback],
@@ -130,7 +108,7 @@ class CalendarOAuth:
                        for key in ("client_id", "client_secret")):
                 raise ValueError("The calendar server could not register Studio.")
         except Exception:
-            server.server_close()
+            reply.close()
             raise
         attempt = {"id": secrets.token_urlsafe(18), "status": "waiting"}
         self.current = attempt
@@ -138,10 +116,7 @@ class CalendarOAuth:
 
         def wait() -> None:
             try:
-                with server:
-                    until = time.monotonic() + 180
-                    while not (result or cancelled.is_set() or time.monotonic() >= until):
-                        server.handle_request()
+                result = reply.wait(cancelled)
                 if cancelled.is_set():
                     return
                 if not result.get("code"):

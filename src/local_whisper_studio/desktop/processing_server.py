@@ -141,9 +141,22 @@ class ProcessingServer(ThreadingHTTPServer):
             temp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False), encoding="utf-8")
             temp.replace(result)
 
-    def live(self, session, method, args):
+    def load_live_model(self):
         from .dictation_models import catalog, model_path
-        from .dictation_stream import CpuModel, meeting_packet
+        from .dictation_stream import CpuModel
+
+        if self.live_model is None:
+            models = catalog(MODELS_DIR)
+            key = next(
+                key for key, model in models.items()
+                if model.role == "dictation" and model.ready(model_path(MODELS_DIR, key))
+            )
+            self.live_model = CpuModel(
+                model_path(MODELS_DIR, key), models[key], from_bytes=True,
+            )
+
+    def live(self, session, method, args):
+        from .dictation_stream import meeting_packet
 
         if not re.fullmatch(r"[a-f0-9]{32}", session):
             raise ValueError("Invalid session")
@@ -152,15 +165,7 @@ class ProcessingServer(ThreadingHTTPServer):
                 self.streams.pop(session, None)
                 return {}
             if method == "meetingStart":
-                if self.live_model is None:
-                    models = catalog(MODELS_DIR)
-                    key = next(
-                        key for key, model in models.items()
-                        if model.role == "dictation" and model.ready(model_path(MODELS_DIR, key))
-                    )
-                    self.live_model = CpuModel(
-                        model_path(MODELS_DIR, key), models[key], from_bytes=True,
-                    )
+                self.load_live_model()
                 # Keep independent desktop and browser sessions, with bounded abandoned state.
                 if session not in self.streams and len(self.streams) >= 4:
                     self.streams.pop(next(iter(self.streams)))

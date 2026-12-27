@@ -54,9 +54,9 @@
     finally { busy = false }
   }
 
-  function connect() {
+  function connect(account?: string) {
     void action(async () => {
-      const url = await api.call<string>('authorize', { full_drive: fullDrive })
+      const url = await api.call<string>('authorize', account ? { account } : { full_drive: fullDrive })
       try { await api.openLink(url) }
       catch (error) { await api.call('cancelAuthorize'); throw error }
     })
@@ -65,7 +65,7 @@
   function chooseClient() {
     void action(async () => {
       const path = await desktop?.choose('oauth')
-      if (path) await api.call('setOAuthClient', { path })
+      if (path || !desktop) await api.call('setOAuthClient', { path })
     })
   }
 
@@ -112,11 +112,10 @@
 </script>
 
 {#if section === 'plugins'}
-  <PluginsSettings server={!!server} {api} {words} {snapshot} {refresh} {openHarness} />
+  <PluginsSettings server={!!server} readonly={!!server && !server.web} {api} {words} {snapshot} {refresh} {openHarness} />
 {:else}
 <div class="settings-rows">
-  {#if server && (section === 'dictationSetup' || section === 'advancedSettings'
-    || !server.web && (section === 'appearance' || section === 'recordingMode'))}
+  {#if server && !server.web && ['dictationSetup', 'advancedSettings', 'appearance', 'recordingMode'].includes(section)}
     <section>
       <div><h2>{words[section]}</h2></div>
       <div class="form">
@@ -150,8 +149,11 @@
     </div>
   </section>
   {/if}
-  {#if section === 'dictationSetup' && desktop}
-    <section><div><h2>{words.dictationSetup}</h2></div><DictationSettings api={desktop} {words} {snapshot} {refresh} /></section>
+  {#if section === 'dictationSetup' && (desktop || server?.web)}
+    <section>
+      <div><h2>{words.dictationSetup}</h2>{#if server}<p>{words.desktopDictation}</p>{/if}</div>
+      <DictationSettings {api} {words} {snapshot} {refresh} />
+    </section>
   {/if}
   {#if section === 'recordingMode' && sources}
     <section>
@@ -260,7 +262,11 @@
   <section>
     <div><h2>{words.googleIntegration}</h2><p>{server ? words.archiveDriveHint : words.googleHint}</p></div>
     <div class="form">
-      {#if !server}
+      {#if !server || server.web}
+      {#if server}
+        <small class="muted overflow">{words.webOAuthHint} {snapshot.oauthRedirect || words.archiveOffline}</small>
+        {#if snapshot.authFailed}<p role="alert">{words.webOAuthError}</p>{/if}
+      {/if}
       {#if snapshot.google_oauth_path}
         <div class="stack tight"><strong>{words.googleClientPath}</strong>
           <small class="muted overflow" data-log="google.oauth-path">{snapshot.google_oauth_path}</small>
@@ -279,7 +285,7 @@
           <div class="row wrap">
             {#if item.needs_sign_in}
               <Button disabled={busy || snapshot.google_authorizing}
-                onclick={() => signInAgain?.(item.id)}>{words.googleSignInAgain}</Button>
+                onclick={() => signInAgain ? signInAgain(item.id) : connect(item.id)}>{words.googleSignInAgain}</Button>
             {/if}
             <Button disabled={busy} onclick={() => void action(() => api.call('disconnect', { account: item.id }))}>
               {words.disconnect}
@@ -290,14 +296,15 @@
       <label class="check"><input type="checkbox" bind:checked={fullDrive} />{words.fullDrive}</label>
       <div class="row wrap">
         <Button tone="primary" disabled={busy || snapshot.google_authorizing}
-          onclick={connect}><CalendarPlus />{words.addGoogleAccount}</Button>
+          onclick={() => connect()}><CalendarPlus />{words.addGoogleAccount}</Button>
       </div>
       {#if snapshot.google_authorizing}
         <div class="row wrap"><small role="status">{words.googleWaiting}</small>
           <Button disabled={busy} onclick={() => void action(() => api.call('cancelAuthorize'))}>{words.googleCancelSignIn}</Button>
         </div>
       {/if}
-      {:else}
+      {/if}
+      {#if server && (!server.web || server.folder)}
         <div class="row spread account-row"><strong>Google Drive</strong>
           <span class="overflow">{server.folder || words.archiveOffline}</span>
         </div>
@@ -317,7 +324,7 @@
           <span class="pill">{item.kind === 'video' ? words.video : item.kind === 'summary' ? words.summaryTask : words.textFile}</span>
         </div>
       {/each}
-      {#if !server}
+      {#if !server || server.web}
       <div class="form-grid">
         <label class="field">{words.fileType}
           <select bind:value={kind}><option value="video">{words.video}</option>
@@ -345,7 +352,11 @@
         </label>{/if}
       {/if}
       <div class="row wrap">
-        <Button disabled={busy} onclick={addLocal}><FolderPlus />{words.localFolder}</Button>
+        {#if desktop}
+          <Button disabled={busy} onclick={addLocal}><FolderPlus />{words.localFolder}</Button>
+        {:else if !snapshot.accounts.length}
+          <p class="muted">{words.webDestinationHint}</p>
+        {/if}
         {#if snapshot.accounts.length}
           <Button disabled={busy} onclick={() => void action(async () => {
             available = await api.call('folders', { account })
@@ -424,22 +435,28 @@
           {/if}
         </div>
       </div>
-      <div><Button disabled={busy} onclick={() => void action(async () => {
-        const directory = await desktop?.choose('directory')
-        if (directory) {
-          const count = await api.call<number>('importHistory', { directory })
-          notice(words.historyImported + ' · ' + count)
-        }
-      })}><FolderPlus />{words.importHistory}</Button></div>
       {:else}
         <strong>{words.archive} · {server.count}</strong>
         <small class="muted">{(server.free / 1024 ** 3).toFixed(1)} {words.archiveFree}</small>
         <small class="muted">{words.archiveTrashHint}</small>
+        {#if server.web}<small class="muted">{words.webHistoryHint}</small>{/if}
+      {/if}
+      {#if desktop || server?.web}
+      <div><Button disabled={busy} onclick={() => void action(async () => {
+        const directory = await desktop?.choose('directory')
+        if (directory || server?.web) {
+          const count = await api.call<number>('importHistory', { directory })
+          if (count) notice(words.historyImported + ' · ' + count)
+        }
+      })}><FolderPlus />{words.importHistory}</Button></div>
       {/if}
     </div>
   </section>
   {/if}
-  {#if section === 'advancedSettings' && desktop}
+  {#if section === 'advancedSettings' && server?.web}
+    <section><Diagnostics api={{ logs: () => api.call('diagnostics') }} {words} {notice} /></section>
+    <section><div><h2>{words.advancedSettings}</h2><p>{words.desktopAdvanced}</p></div></section>
+  {:else if section === 'advancedSettings' && desktop}
   <section>
     <div><h2>{words.mcp}</h2><p>{words.mcpHint}</p></div>
     <div><Button disabled={busy} onclick={() => void action(async () => {

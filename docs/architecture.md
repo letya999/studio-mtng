@@ -89,9 +89,12 @@ See the [setup instructions](../README.md#optional-processing-server).
 The web workspace supports one account per installation. The browser and
 Electron compile the same workspace shell, calendar, prompt editor, directory,
 transcript pane, player, Markdown editor, capture and live transcription code.
-Only the server archive uses the shared HTTP commands. Server-side models,
-provider credentials and Google grants remain administrator-managed. Only the installed app starts the local worker, monitors calls,
-controls OBS, installs local plugins or offers system dictation.
+The server exposes a fixed set of settings commands for the browser. Calendar
+connections, plugin approval, Google sign-in, folder validation and API agent
+storage reuse desktop code. The desktop owns local paths, global hotkeys,
+call detection, OBS and CLI tools. The browser can test and transcribe a
+short microphone sample with an installed streaming model. Only the explicit
+transcribe button sends that sample to the server.
 
 On a Linux host, run the following from the checkout. The setup uses Docker
 Compose and a TLS proxy. Run provisioning once with a private data directory.
@@ -121,8 +124,25 @@ and web container both need to read the database secret. Mount a model cache
 readable by the container, including the speaker models before using speaker
 separation. The container runs with offline inference and a read-only model
 mount. Terminate HTTPS at a dedicated origin and proxy to 127.0.0.1:8079.
-Allow 4 MiB request bodies and time for inference. The browser uses a Secure,
-HttpOnly cookie. The desktop uses bearer sessions on the same origin.
+Allow 4 MiB request bodies and time for inference. Allow 16778240 bytes on
+/api/previewStudioPlugin for base64-encoded packages. The browser uses a
+Secure, HttpOnly cookie. The desktop uses bearer sessions on the same origin.
+
+To supply calendar packages in the installer, place reviewed .stplug files
+in apps/desktop/release/plugins before building the web client. CI compiles
+these from plugins/calendar. Users can also choose files in Settings. The
+server uses the sandboxed calendar runner and accepts API harnesses only.
+The API provider receives meeting text when the user requests a summary.
+
+For Google and browser-based calendar sign-in set STUDIO_OAUTH_ORIGIN in
+deploy/.env to an HTTPS origin with a valid public hostname and no trailing
+slash. Route GET /api/oauth and /api/calendar/oauth to the web service. Keep
+query strings out of proxy logs. Enable the relevant Google APIs and register
+the exact redirect URI shown in Settings → Google Drive for a Web application
+OAuth client. Choose its JSON there. Sign-in uses a one-use state and PKCE.
+The server stores client credentials, tokens and API keys encrypted in the
+profile database with a private .studio-key under STUDIO_DATA. Back up this
+key separately and restrict access to the data directory.
 
 An optional read-only Docker secret named integrations enables server
 connectors. Start Compose with both -f deploy/compose.yaml and
@@ -149,9 +169,12 @@ independent. No previously recorded material is uploaded automatically.
 
 Run sh deploy/backup.sh from the project root with STUDIO_DATA and
 STUDIO_BACKUP set to absolute paths. The script snapshots PostgreSQL and
-copies new finalized media with checksum verification. Keep a copy on a
-separate volume. Restore a dump with pg_restore into an empty database and
-copy the matching files directory before starting the web service. Keep
+copies new finalized media with checksum verification. The matching profile
+archive contains a consistent SQLite snapshot and installed calendar packages.
+Keep a copy on a separate volume. Restore a dump with pg_restore into an empty database and
+copy the matching files directory before starting the web service. Restore
+the profile archive and its separate .studio-key with the web service stopped.
+Keep
 the account verifier, optional connector credentials and model cache separately.
 Monitor disk space and set a retention policy for the dated dumps.
 

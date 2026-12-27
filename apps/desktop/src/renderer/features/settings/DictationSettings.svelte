@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { Desktop, DictationDelivery, Preferences, Snapshot } from '../../../shared/contracts'
+  import type { Desktop, WorkspaceApi, DictationDelivery, Preferences, Snapshot } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import AudioDevices from './AudioDevices.svelte'
 
   let { api, words, snapshot, refresh }: {
-    api: Desktop; words: Words; snapshot: Snapshot; refresh: () => Promise<void>
+    api: Desktop | WorkspaceApi; words: Words; snapshot: Snapshot; refresh: () => Promise<void>
   } = $props()
   const settings = $derived(snapshot.settings)
   const displayLanguages = $derived(new Intl.DisplayNames([settings.locale ?? 'en'], { type: 'language' }))
@@ -45,6 +45,7 @@
 
 <div class="stack controls">
   <AudioDevices {api} {words} {settings} {save} disabled={snapshot.recording?.active} />
+  {#if 'choose' in api}
   <label class="check"><input type="checkbox" checked={settings.dictation_signal ?? true} disabled={busy}
     onchange={(event) => void saveOption({ dictation_signal: event.currentTarget.checked })} />{words.dictationSignal}</label>
   <div class="form form-grid">
@@ -73,6 +74,7 @@
       <Button type="submit" disabled={busy}>{words.save}</Button>
     </form>
   {/if}
+  {/if}
   <form class="form" onsubmit={(event) => { event.preventDefault(); void saveOption({ dictation_dictionary: dictionary }) }}>
     <label class="field">{words.dictationDictionary}
       <textarea rows="4" maxlength="8000" spellcheck="false" aria-describedby="dictation-dictionary-format" bind:value={dictionary}></textarea>
@@ -80,6 +82,7 @@
     <p class="muted small" id="dictation-dictionary-format">{words.dictationDictionaryHint}</p>
     <Button type="submit" disabled={busy || dictionary === storedDictionary}>{words.save}</Button>
   </form>
+  {#if 'choose' in api}
   <form class="form" onsubmit={(event) => {
     event.preventDefault()
     void saveOption({ dictation_hotkey: shortcut.trim(), dictation_hold: hold })
@@ -89,6 +92,7 @@
     {#if hold}<p class="muted small">{words.dictationHoldFunctionKey}</p>{/if}
     <div class="row"><Button type="submit" disabled={busy}>{words.save}</Button></div>
   </form>
+  {/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
 

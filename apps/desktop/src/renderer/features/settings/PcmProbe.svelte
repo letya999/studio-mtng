@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import type { Desktop } from '../../../shared/contracts'
+  import type { Desktop, WorkspaceApi } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import { streamPcm } from '../../shared/streamPcm'
   import { playAudioTest } from '../../shared/audioOutput'
   import { PhraseBuffer } from './phraseBuffer'
 
-  let { api, words, disabled = false, input = '', output = '', onDevices }: {
-    api: Desktop; words: Words; disabled?: boolean; input?: string; output?: string; onDevices?: () => void
+  let { api, words, disabled = false, input = '', output = '', dictionary = '', onDevices }: {
+    api: Desktop | WorkspaceApi; dictionary?: string; words: Words; disabled?: boolean; input?: string; output?: string; onDevices?: () => void
   } = $props()
   let controller = $state<AbortController>()
   let level = $state<number>()
@@ -17,18 +17,35 @@
   let playback = $state(false)
   let microphone = $state('')
   let destroyed = false
+  let draft = $state('')
+  async function transcribe() {
+    if (!sample) return
+    problem = ''
+    playback = true
+    try {
+      const bytes = new Uint8Array(sample.buffer, sample.byteOffset, sample.byteLength)
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+      draft = await api.call<string>('dictate', { pcm: btoa(binary), dictionary })
+      if (!draft) problem = words.noSpeech
+    } catch { problem = words.archiveNoSpeech }
+    finally { playback = false }
+  }
 
   async function start() {
     if (controller) return
     const run = new AbortController()
     controller = run
     level = undefined
+    draft = ''
     sample = undefined
     problem = ''
     let allowed = false
     try {
-      await api.pcmProbe(true)
-      allowed = true
+      if ('pcmProbe' in api) {
+        await api.pcmProbe(true)
+        allowed = true
+      }
       if (run.signal.aborted) return
       const buffer = new PhraseBuffer()
       let phrase: Float32Array | undefined
@@ -46,7 +63,7 @@
     } catch (error) {
       if (!destroyed && !run.signal.aborted) problem = (error as Error).message
     } finally {
-      if (allowed) await api.pcmProbe(false).catch(() => {})
+      if (allowed && 'pcmProbe' in api) await api.pcmProbe(false).catch(() => {})
       controller = undefined
     }
   }
@@ -81,10 +98,14 @@
         <Button disabled={disabled || playback} onclick={() => void start()}>{words.pcmStart}</Button>
         {#if sample}
           <Button disabled={!!playback} onclick={() => void play()}>{words.listen}</Button>
+          {#if !('pcmProbe' in api)}
+            <Button disabled={playback} onclick={() => void transcribe()}>{words.webDictate}</Button>
+          {/if}
           <span role="status">{words.pcmSample}</span>
         {/if}
       {/if}
     </div>
+    {#if draft}<label class="field">{words.dictationDraftMode}<textarea rows="3" bind:value={draft}></textarea></label>{/if}
     {#if microphone}<p class="small">{words.audioCurrentInput} · {microphone}</p>{/if}
     {#if problem}<p role="alert">{problem}</p>{/if}
   </div>

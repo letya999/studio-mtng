@@ -104,9 +104,11 @@
 
 <div class="stack configuration">
   <div class="row wrap">
-    {#if 'choose' in api}
+    {#if 'choose' in api || config?.harnesses}
     <Button tone="primary" disabled={!available.some(({ kind }) => kind === 'api')}
       onclick={() => edit('api')}><Plus />{words.addApiAgent}</Button>
+    {/if}
+    {#if 'choose' in api}
     <Button disabled={!available.some(({ kind }) => kind === 'cli')} onclick={() => edit('cli')}><Terminal />{words.addCliAgent}</Button>
     <Button onclick={() => void action()}><RefreshCw />{words.detectAgents}</Button>
     {:else}
@@ -129,7 +131,7 @@
           item.reasoning && plugin?.reasoning !== false ? reasoningLabel(item.reasoning, words) : ''].filter(Boolean).join(' · ')}</p>
         <p class="small muted overflow">{item.executable ?? item.base_url}</p>
       </div>
-      {#if 'choose' in api}
+      {#if 'choose' in api || item.adapter && config?.harnesses}
       <div class="row wrap">
         {#if !active && !item.harnessMissing}<Button onclick={() => void action(() => api.call('summaryDefault', { kind: 'agent', id: item.id }))}><Star />{words.setDefault}</Button>{/if}
         <Button tone="icon" label={words.editAgent} onclick={() => edit(item.kind, item)}><Pencil /></Button>

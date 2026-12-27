@@ -23,10 +23,10 @@ ID = "a" * 32
 
 
 @contextmanager
-def serving(tmp_path):
+def serving(tmp_path, integrations=None):
     record = create_account(**LOGIN)
     with WebServer(0, tmp_path / "files", Account(record),
-                   Repository(tmp_path / "db"), tmp_path) as server:
+                   Repository(tmp_path / "db"), tmp_path, integrations=integrations) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -421,3 +421,124 @@ def test_queue_failure_only_affects_the_revision_that_failed(tmp_path, monkeypat
         archive.process(ID)
     assert repo.get(ID)["state"] == "running" and repo.get(ID)["title"] == "New worker"
     assert ID not in archive.progress
+
+
+def test_web_settings_plugins_drive_and_private_credentials(tmp_path, monkeypatch):
+    from base64 import b64encode
+    from urllib.parse import parse_qs, urlsplit
+
+    from local_whisper_studio.desktop import calendar_plugins, credentials, google
+    from local_whisper_studio.desktop.plugin_package import pack_plugin
+    from local_whisper_studio.web import profile
+    from local_whisper_studio.web.vault import Vault
+
+    origin = "https://studio.example.test"
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    settings = profile.Profile(tmp_path, origin, packages)
+    vault = Vault(tmp_path, settings.store)
+    monkeypatch.setattr(credentials, "server_store", vault)
+    services = Integrations(tmp_path, {}, profile=settings)
+    manifest = {"id": "test.calendar", "name": "Test", "version": "1.0.0", "api": 1,
+                "origin": "https://calendar.example.test", "auth": "token"}
+    calendar = pack_plugin("calendar", manifest, b"\x00asm")
+    monkeypatch.setattr(calendar_plugins, "run_wasm", lambda *_: {"api": 1})
+    with serving(tmp_path, services) as server:
+        browser = partial(client, server.server_port)
+        browser("/api/previewStudioPlugin", {}, status=401)
+        _, cookie = browser("/api/login", LOGIN)
+
+        def api(name, fields=None, status=200):
+            raw = browser("/api/" + name, fields or {}, cookie.split(";")[0], status)[0]
+            return json.loads(raw)
+
+        def review(payload, status=200):
+            return api("previewStudioPlugin", {
+                "suffix": ".stplug", "content": b64encode(payload).decode(),
+            }, status)
+
+        api("previewStudioPlugin", {"path": "private"}, 400)
+        api("authorize", {"path": "private"}, 400)
+        api("setOAuthClient", {"content": '{"installed": {}}'}, 400)
+        api("setOAuthClient", {"content": '{"web": {"redirect_uris": ["https://evil"]}}'}, 400)
+        review(pack_plugin("harness", {"kind": "cli", "api": 1, "id": "cli"}), 400)
+        candidate = review(calendar)
+        api("installStudioPlugin", {"digest": "wrong"}, 400)
+        api("cancelStudioPlugin", {"digest": candidate["digest"]})
+        api("installStudioPlugin", {"digest": candidate["digest"]}, 400)
+        api("installStudioPlugin", {"digest": review(calendar)["digest"]})
+        assert api("list")["profile"]["calendar_plugins"][0]["name"] == "Test"
+        update = pack_plugin("calendar", {**manifest, "write": True}, b"\x00asm")
+        candidate = review(update)
+        assert candidate["update"]["additions"]
+        api("installStudioPlugin", {"digest": candidate["digest"]}, 400)
+        api("installStudioPlugin", {"digest": candidate["digest"], "approve": True})
+        restarted = profile.Profile(tmp_path, origin, packages)
+        assert restarted.snapshot()["calendar_plugins"][0]["write"]
+        api("removeStudioPlugin", {"type": "calendar", "id": manifest["id"]})
+        assert not api("list")["profile"]["calendar_plugins"]
+        harness = pack_plugin("harness", {
+            "api": 1, "id": "example", "version": "1.0.0", "name": "Example", "kind": "api",
+        })
+        api("installStudioPlugin", {"digest": review(harness)["digest"]})
+        agent = {"id": "", "adapter": "example", "name": "Test", "base_url": "https://ai.test/v1",
+                 "kind": "api", "key": "private-token", "model": "demo"}
+        api("saveSummaryAgent", {**agent, "kind": "cli"}, 400)
+        api("saveSummaryAgent", {**agent, "base_url": "http://localhost"}, 400)
+        api("saveSummaryAgent", agent)
+        options = api("summarySettings")
+        assert options["agents"][0]["has_key"] and "private-token" not in json.dumps(options)
+        key = options["default_agent"]
+        api("saveSummaryAgent", {**agent, "id": key, "base_url": "https://other", "key": ""}, 400)
+        monkeypatch.setattr(profile, "network_request", lambda method, url, headers, body,
+                            **kwargs: {"status": 200, "body": '{"result": "ok"}'})
+        assert settings.complete(settings.current_agent(), [])["result"] == "ok"
+        api("removeSummaryItem", {"kind": "agent", "id": key})
+        assert not api("summarySettings")["agents"]
+
+        callback = origin + "/api/oauth"
+        api("setOAuthClient", {"content": json.dumps({"web": {
+            "client_id": "test.apps.googleusercontent.com", "client_secret": "fixture-secret",
+            "redirect_uris": [callback], "token_uri": "https://untrusted.example",
+        }})})
+        monkeypatch.setattr(google, "request_token", lambda data: {
+            "access_token": "access-fixture", "refresh_token": "refresh-fixture",
+        })
+        monkeypatch.setattr(google, "request", lambda *args, **kwargs: (200, {}, {
+            "sub": "user", "email": "user@example.test",
+        }))
+        fields = parse_qs(urlsplit(api("authorize", {"full_drive": True})).query)
+        assert fields["redirect_uri"] == [callback] and fields["code_challenge_method"] == ["S256"]
+        browser("/api/oauth?state=invalid", status=400)
+        reply = "/api/oauth?code=example&state=" + fields["state"][0]
+        browser(reply)
+        browser(reply, status=400)
+        for _ in range(100):
+            if not settings.google.authorizing:
+                break
+            time.sleep(0.02)
+        saved = api("list")["profile"]
+        assert saved["accounts"][0]["full_drive"]
+        assert not any(term in json.dumps(saved) for term in ("fixture-secret", "refresh-fixture"))
+        assert "refresh-fixture" in Vault(tmp_path, restarted.store).get("google:user")
+        with settings.store.connection() as db:
+            assert all(b"fixture" not in row[0] for row in db.execute("SELECT value FROM secrets"))
+
+        monkeypatch.setattr(google, "request", lambda *args, **kwargs: (200, {}, {
+            "name": "Test Drive", "mimeType": "application/vnd.google-apps.folder",
+            "capabilities": {"canAddChildren": True},
+        }))
+        dest = api("driveFolder", {"account": "user", "folder": "folder", "kind": "transcript"})
+        row = server.archive.repo.save({
+            "id": ID, "revision": 0, "state": "ready", "title": "Fixture", "started": "2026",
+            "segments": [{"start": 0, "end": 1, "speaker": "A", "text": "Hello"}], "summary": "",
+        })
+        args = {"id": ID, "revision": row["revision"], "destination": dest["id"]}
+        api("drive", {**args, "kind": "summary"}, 400)
+        sent = []
+        monkeypatch.setattr(settings.google, "upload", lambda path, dest, *_args, **_kwargs:
+                            sent.append((path.read_text(), dest["folder"])))
+        assert api("drive", {**args, "kind": "transcript"}) == {"ok": True}
+        assert "Hello" in sent[0][0] and sent[0][1] == "folder"
+        api("disconnect", {"account": "user"})
+        assert not api("list")["profile"]["destinations"] and not vault.get("google:user")

@@ -38,17 +38,22 @@ class Summaries:
         values = self.store.settings()
         return {
             "prompts": self.prompts.list(),
+            "default_prompt": values.get("summary_default_prompt", DEFAULT_PROMPT["id"]),
+            **self.agent_settings(),
+        }
+
+    def agent_settings(self) -> Record:
+        return {
             "agents": [
                 {**{k: v for k, v in item.items() if k != "key_cipher"},
                  "has_key": bool(item.get("key_cipher"))}
                 for item in self.store.records("summary_agents")
             ],
-            "default_prompt": values.get("summary_default_prompt", DEFAULT_PROMPT["id"]),
-            "default_agent": values.get("summary_default_agent", ""),
+            "default_agent": self.store.settings().get("summary_default_agent", ""),
         }
 
     def save_agent(self, agent: Record, key_cipher: str | None = None) -> None:
-        # Only the Electron main process may call this command.
+        # Only trusted hosts supply encrypted keys or vault references.
         id = agent["id"]
         old = self._optional("summary_agents", id)
         if agent["kind"] == "api":

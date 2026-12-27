@@ -60,7 +60,7 @@
   })
 
   function accountState(account: Account, plugin?: CalendarConnector) {
-    if (!plugin && !server) return 'missing'
+    if (!plugin && (!server || account.calendar_plugin)) return 'missing'
     if (account.calendar_connected === false) return 'paused'
     if (account.needs_sign_in || account.sync_error === 'permission') return 'signIn'
     if (account.sync_error) return 'error'
@@ -159,9 +159,8 @@
 
   function chooseClient() {
     void perform(async () => {
-      if (!('choose' in api)) return
-      const path = await api.choose('oauth')
-      if (path) { await api.call('setOAuthClient', { path }); await refresh() }
+      const path = 'choose' in api ? await api.choose('oauth') : undefined
+      if (path || !('choose' in api)) { await api.call('setOAuthClient', { path }); await refresh() }
     })
   }
 
@@ -234,7 +233,7 @@
             {/if}
           </div>
         </div>
-        {#if !server}
+        {#if !server || !['studio', 'web'].includes(calendar.account)}
         <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]} destinations={snapshot.destinations}
           accounts={snapshot.accounts} {words} {busy} save={(destination, kinds) => void perform(async () => {
             await api.call('calendarDrive', { calendar: key, destination, kinds })
@@ -251,7 +250,7 @@
           syncConnection(calendar.account, connected, calendar.id)
         }} />
     {/if}
-    {#if !server}
+    {#if !server || !['studio', 'web'].includes(calendar.account)}
     <button type="button" class="button icon calendar-remove"
       disabled={busy || authorizing} aria-label={words.calendarRemoveCalendar + ' · ' + name}
       title={words.calendarRemoveCalendar + ' · ' + name}
@@ -312,7 +311,7 @@
         {/if}
       {/if}
       <div class="row wrap spread account-controls">
-        {#if plugin || server}
+        {#if plugin || server && !account.calendar_plugin}
           <div class="row wrap connection-actions">
             {#if state === 'signIn' && plugin}
               <button type="button" class="text-link" disabled={busy || authorizing}
@@ -332,7 +331,7 @@
             {/if}
           </div>
         {/if}
-        {#if !server}
+        {#if !server || account.calendar_plugin}
         <button type="button" class="text-link row quiet-action remove-account" disabled={busy || authorizing}
           onclick={() => askRemove({ account: account.id, name })}><Trash2 />{words.calendarRemoveAccountAction}</button>
         {/if}
@@ -427,11 +426,6 @@
         {@render accountRow(account)}
       {/each}
     </div>
-  {/if}
-  {#if server && !accounts.some(account => account.id === 'web')}
-    <div class="provider"><div class="provider-title row wrap spread">
-      <h3>Google Calendar</h3><small class="muted">{words.archiveOffline}</small>
-    </div></div>
   {/if}
   {#if issue && flow?.kind !== 'remove'}<p class="issue" role="alert">{issue}</p>{/if}
 </div>

@@ -1,4 +1,5 @@
-import type { Job, Meeting, Model, Preferences as Settings, Snapshot, SummarySettings, WorkspaceApi } from '../../../shared/contracts'
+import { reviewWasm } from '../../../shared/pluginReview'
+import type { StudioPluginPreview, Job, Meeting, Model, Preferences as Settings, Snapshot, SummarySettings, WorkspaceApi } from '../../../shared/contracts'
 import { emptySnapshot } from '../../shared/snapshot'
 import type { Words } from '../../../shared/i18n'
 
@@ -14,6 +15,9 @@ export type Document = Row & {
   notes?: string; summary: string
 }
 export type Listing = {
+  profile?: Pick<Snapshot, 'calendars' | 'accounts' | 'calendar_accounts' | 'calendar_plugins' | 'destinations' |
+    'google_authorizing' | 'google_oauth_path' | 'oauthRedirect' | 'authFailed' | 'events'> &
+    { calendar_drive?: Settings['calendar_drive'] }
   events?: Meeting[]; defaultModel?: string
   models?: Pick<Model, 'id' | 'role' | 'ready' | 'languages' | 'bytes'>[]
   meetings: Row[]; free: number; issues?: Record<string, string>
@@ -55,11 +59,72 @@ export async function openLink(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
+function pickFiles(accept: string, multiple = false) {
+  return new Promise<File[]>(resolve => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = accept
+    input.multiple = multiple
+    input.onchange = () => resolve(Array.from(input.files ?? []))
+    input.oncancel = () => resolve([])
+    input.click()
+  })
+}
+
+async function importHistory(request: Request) {
+  const files = await pickFiles('.json', true)
+  let count = 0
+  for (const file of files) {
+    const raw = JSON.parse(await file.text())
+    if (!raw?.segments?.length || !Array.isArray(raw.segments)) continue
+    // Keep local paths, word metadata and credentials out of the request.
+    const title = String(raw.source_path || file.name).split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '')
+    const segments = raw.segments.map(({ start, end, speaker, text }: Document['segments'][number]) =>
+      ({ start, end, speaker: speaker ?? '', text }))
+    const bytes = new TextEncoder().encode(JSON.stringify({ title, segments }))
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    const id = Array.from(hash.slice(0, 16), n => n.toString(16).padStart(2, '0')).join('')
+    await request('import', { id, started: new Date(file.lastModified).toISOString(), title, segments,
+      summary: '', audio: '', text_only: true })
+    count++
+  }
+  return count
+}
+
+async function pluginPreview(request: Request, fields: Record<string, unknown>) {
+  if (!fields.packaged) {
+    const [file] = await pickFiles('.stplug,.studioplugin,.studioharness')
+    if (!file) return null
+    if (file.size > 12 * 1024 ** 2) throw new Error()
+    const content = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onerror = reject
+      reader.onload = () => resolve(String(reader.result).split(',')[1])
+      reader.readAsDataURL(file)
+    })
+    fields = { ...fields, suffix: file.name.slice(file.name.lastIndexOf('.')).toLowerCase(), content }
+  }
+  const preview = await request<StudioPluginPreview & { wasm: string }>('previewStudioPlugin', fields)
+  if (preview.type === 'calendar') {
+    const { wasm, ...rest } = preview
+    return { ...rest, module: await reviewWasm(wasm) }
+  }
+  return preview
+}
+
 export function workspaceApi(request: Request, words: Words, prefs: Preferences,
   save: (settings: Settings) => void, provider?: string): WorkspaceApi {
   return {
     async call<T>(name: string, fields: Record<string, unknown> = {}) {
       try {
+        if (name === 'importHistory') return await importHistory(request) as T
+        if (name === 'previewStudioPlugin') return await pluginPreview(request, fields) as T
+        if (name === 'setOAuthClient') {
+          const [file] = await pickFiles('.json')
+          if (!file) return undefined as T
+          if (file.size > 65536) throw new Error()
+          return await request<T>(name, { content: await file.text() })
+        }
         if (name === 'preferences') {
           const values = fields.values as Settings
           for (const zone of [values.calendar_zone, ...Object.values(values.calendar_zones ?? {})]) {
@@ -68,13 +133,14 @@ export function workspaceApi(request: Request, words: Words, prefs: Preferences,
           save(values)
           return undefined as T
         }
-        if (name === 'calendarConnection') {
+        if (name === 'calendarConnection' && ['studio', 'web'].includes(String(fields.account))) {
           const key = fields.calendar ? fields.account + '/' + fields.calendar : String(fields.account)
           prefs.paused = { ...prefs.paused, [key]: !fields.connected }
           return undefined as T
         }
         if (name === 'summarySettings' && provider) {
           const config = await request<SummarySettings>(name, fields)
+          if (config.agents.length) return config as T
           return { ...config, default_agent: provider, agents: [
             { id: provider, name: provider, kind: 'api', model: '', reasoning: '' },
           ] } as T
@@ -87,10 +153,15 @@ export function workspaceApi(request: Request, words: Words, prefs: Preferences,
           return undefined as T
         }
         return await request<T>(name, fields)
-      } catch (error) { throw new Error(error instanceof RangeError ? words.invalidTimeZone : failure(error, words)) }
+      } catch (error) {
+        if (name === 'setOAuthClient' || name === 'authorize') throw new Error(words.webOAuthError)
+        if (name === 'importHistory') return await importHistory(request) as T
+        if (name === 'previewStudioPlugin') throw new Error(words.webPluginError)
+        throw new Error(error instanceof RangeError ? words.invalidTimeZone : failure(error, words))
+      }
     },
     openLink,
-    // Calendar authorization is managed outside this client.
+    // Account changes arrive in the next server snapshot.
     onEvent: () => () => {},
   }
 }
@@ -103,6 +174,7 @@ export function installed(list?: Listing) {
 export type Preferences = {
   calendar?: Pick<Settings, 'calendar_poll' | 'calendar_labels' | 'calendar_colors' | 'calendar_zones' | 'account_labels'>
   paused?: Record<string, boolean>
+  output?: string; dictionary?: string
   model: string; speakers: number; input: string; capture: 'mic' | 'video' | 'screen'; live: boolean
 }
 export function preferences(): Preferences {
@@ -136,7 +208,8 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
   state.recording_tags = Object.fromEntries(meetings.map(row => [row.id, row.tags ?? []]))
   const names: Record<string, string> = { studio: 'Studio Meeting' }
   if (list?.services?.calendar) names.web = 'Google Calendar'
-  state.settings = { ...prefs.calendar, ...settings, model: prefs.model || list?.defaultModel }
+  state.settings = { ...prefs.calendar, audio_input: prefs.input, audio_output: prefs.output,
+    dictation_dictionary: prefs.dictionary, ...settings, model: prefs.model || list?.defaultModel }
   state.calendar_accounts = Object.entries(names).map(([id, name]) => ({
     id, name, email: name, full_drive: false, calendar_connected: !prefs.paused?.[id],
   }))
@@ -144,6 +217,15 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
     id, account: id, name, writable: id === 'studio', primary: true, color: '#295fba',
     connected: !prefs.paused?.[id + '/' + id],
   }))
+  if (list?.profile) {
+    const { calendars, calendar_accounts, accounts, calendar_plugins, calendar_drive,
+      google_authorizing, google_oauth_path, destinations, oauthRedirect, authFailed } = list.profile
+    Object.assign(state, { accounts, calendar_plugins, google_authorizing, google_oauth_path, oauthRedirect, authFailed })
+    state.settings.calendar_drive = calendar_drive
+    state.calendar_accounts.push(...(calendar_accounts ?? []))
+    state.calendars.push(...calendars)
+    state.destinations.push(...destinations)
+  }
   state.models = (list?.models ?? []).filter(model => model.ready).map(model => ({
     ...model, path: '', downloading: false, quantization: null,
   }))

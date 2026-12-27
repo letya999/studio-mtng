@@ -2,6 +2,16 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.8.3 - 2026-12-27
+
+### Added
+
+- Reuse desktop plugin review, calendar accounts, Google Drive, API agent,
+  device and diagnostics settings in the browser. Server connections have
+  their own encrypted credentials and never import desktop sign-ins.
+- Connect calendars and export recordings, summaries and transcripts to
+  selected Drive folders. Test a microphone phrase with server dictation.
+
 ## v0.8.2 - 2026-12-27
 
 ### Added

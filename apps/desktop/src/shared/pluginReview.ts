@@ -1,4 +1,4 @@
-import type { PluginModuleReview } from '../shared/contracts'
+import type { PluginModuleReview } from './contracts'
 
 // The Extism PDK links helpers even when a connector does not call them.
 // Its HTTP access and filesystem mounts stay disabled in the calendar runner.
@@ -16,7 +16,7 @@ const wasi = new Set([
 
 export async function reviewWasm(encoded: string): Promise<PluginModuleReview> {
   let module: WebAssembly.Module
-  try { module = await WebAssembly.compile(Uint8Array.from(Buffer.from(encoded, 'base64'))) }
+  try { module = await WebAssembly.compile(Uint8Array.from(atob(encoded), c => c.charCodeAt(0))) }
   catch { return { imports: [], problem: 'malformed' } }
   const entries = WebAssembly.Module.imports(module)
   const imports = [...new Set(entries.slice(0, 128).map(({ module, name }) =>

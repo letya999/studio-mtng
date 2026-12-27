@@ -27,6 +27,13 @@
   let prompt = $state('')
   let template = $state('')
   let kind = $state('transcript')
+  let selectedFolder = $state('')
+  const mediaKind = $derived(kind === 'audio' || kind === 'original' ? 'video' : kind)
+  const folders = $derived(list.profile?.destinations.filter(item => item.kind === mediaKind) ?? [])
+  const meeting = $derived(events.find(item => item.id === current.event))
+  const policy = $derived(meeting && list.profile?.calendar_drive?.[meeting.account + '/' + meeting.calendar])
+  const destination = $derived(selectedFolder || policy?.destinations[mediaKind as 'video' | 'summary' | 'transcript'] ||
+    folders[0]?.id || '')
   let sent = $state(false)
   let tab = $state<'transcript' | 'archiveSummary' | 'archiveNotes' | 'archiveResults'>(untrack(() => summary ? 'archiveSummary' : 'transcript'))
   let error = $state('')
@@ -260,19 +267,31 @@
         </details>
       {/if}
     {/if}
-    {#if list.services?.folder}
+    {#if list.services?.folder || list.profile?.destinations.length}
       <details>
         <summary>{words.archiveDrive}</summary>
         <div class="stack">
-          <small>{words.drive} · {list.services.folder}</small>
-          <select aria-label={words.drive} bind:value={kind} onchange={() => { sent = false }}>
+          {#if list.services?.folder}<small>{words.drive} · {list.services.folder}</small>{/if}
+          <select aria-label={words.drive} bind:value={kind} onchange={() => { sent = false; selectedFolder = '' }}>
             <option value="transcript">{words.transcript}</option>
             <option value="summary">{words.archiveSummary}</option>
             {#if current.audio}<option value="audio">{words.archiveSound}</option>{/if}
             {#if current.original}<option value="original">{words.archiveVideo}</option>{/if}
           </select>
-          <Button disabled={busy} onclick={() => run(async () => {
-            await request('drive', { id: current.id, revision: current.revision, kind, folder: list.services?.folder })
+          {#if list.profile?.destinations.length}
+            <select aria-label={words.chooseFolder} value={destination} onchange={event => { selectedFolder = event.currentTarget.value; sent = false }}>
+              {#if list.services?.folder}<option value="admin">{list.services.folder}</option>{/if}
+              {#each folders as folder}
+                <option value={folder.id}>{folder.label} · {list.profile.accounts.find(item => item.id === folder.account)?.email}</option>
+              {:else}
+                {#if !list.services?.folder}
+                <option value="">{words.webDestinationHint}</option>{/if}
+              {/each}
+            </select>
+          {/if}
+          <Button disabled={busy || !destination && !list.services?.folder} onclick={() => run(async () => {
+            await request('drive', { id: current.id, revision: current.revision, kind,
+              ...(destination && destination !== 'admin' ? { destination } : { folder: list.services?.folder }) })
             sent = true
           })}>{words.archiveDrive}</Button>
           {#if sent}<span role="status">{words.saved}</span>{/if}

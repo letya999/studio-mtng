@@ -231,21 +231,26 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await page.getByLabel(words.calendarZone, { exact: true }).blur()
   await page.getByLabel(words.calendarPoll).uncheck()
   await section(words.plugins)
-  await expect(page.getByText(words.desktopPlugins)).toBeVisible()
-  await expect(page.getByRole('button', { name: words.installStudioPlugin })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: words.installStudioPlugin })).toBeVisible()
   await section(words.googleIntegration)
+  await expect(page.getByRole('button', { name: words.addGoogleAccount })).toBeVisible()
   await expect(page.getByText('Studio exports')).toBeVisible()
   await section(words.recordingMode)
   await page.getByRole('combobox', { name: words.recordingMode, exact: true }).selectOption('video')
   await page.getByLabel(words.processingLive).check()
   await section(words.dictationSetup)
   await expect(page.getByText(words.desktopDictation)).toBeVisible()
+  await expect(page.getByLabel(words.audioOutput)).toBeVisible()
+  await page.getByLabel(words.dictationDictionary).fill('studio = Studio')
+  await page.getByRole('button', { name: words.save, exact: true }).click()
   await section(words.destinations)
   await expect(page.getByText('Studio exports')).toHaveCount(3)
   await section(words.paths)
   await expect(page.getByText('4.0 ' + words.archiveFree)).toBeVisible()
   await section(words.advancedSettings)
   await expect(page.getByText(words.desktopAdvanced)).toBeVisible()
+  await page.getByRole('button', { name: words.showLogs }).click()
+  await expect(page.locator('.log-list')).toContainText('list')
   await section(words.appearance)
   await page.getByLabel(words.language).selectOption('en')
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
@@ -262,8 +267,84 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await expect(page.getByLabel(words.calendarZone, { exact: true })).toHaveValue('Europe/Moscow')
   await expect(page.getByLabel(words.calendarPoll)).not.toBeChecked()
   await expect(page.locator('summary').filter({ hasText: 'Planning' })).toBeVisible()
+  await section(words.dictationSetup)
+  await expect(page.getByLabel(words.dictationDictionary)).toHaveValue('studio = Studio')
   await section(words.recordingMode)
   await expect(page.getByRole('combobox', { name: words.recordingMode, exact: true })).toHaveValue('video')
   await expect(page.getByLabel(words.processingLive)).toBeChecked()
   expect(unexpected).toEqual([])
+})
+
+test('web reviews an uploaded plugin, saves OAuth JSON and adds a Drive destination', async ({ page }) => {
+  const manifest = { id: 'example', version: '1.0.0', api: 1, kind: 'api', name: 'Example API' }
+  let installed = false
+  let configured = false
+  let connected = false
+  let saved = false
+  await page.route('**/api/**', async route => {
+    const name = new URL(route.request().url()).pathname.split('/').at(-1)
+    const args = route.request().postDataJSON()
+    let json: unknown = {}
+    if (name === 'list') json = { meetings: [], free: 1024, profile: {
+      events: [], calendars: [], calendar_plugins: [], calendar_accounts: [],
+      accounts: connected ? [{ id: 'abc', name: 'Fixture', email: 'fixture@example.test' }] : [],
+      google_oauth_path: configured ? 'web.json' : null, oauthRedirect: 'https://example.test/api/oauth',
+      destinations: saved ? [{ id: 'dest', account: 'abc', label: 'Team docs', folder: 'team', kind: 'video', type: 'drive' }] : [],
+    } }
+    else if (name === 'summarySettings') json = { agents: [], prompts: [], harnesses: installed ? [manifest] : [] }
+    else if (name === 'previewStudioPlugin') {
+      expect(args).toEqual({ suffix: '.stplug', content: Buffer.from('fixture').toString('base64') })
+      json = { type: 'harness', manifest, digest: 'verified', environment: [], source: JSON.stringify(manifest),
+        update: { previous: '', additions: [], reconnect: false } }
+    } else if (name === 'installStudioPlugin') {
+      expect(args.digest).toBe('verified')
+      installed = true
+    } else if (name === 'setOAuthClient') {
+      expect(args).toEqual({ content: '{"web":{}}' })
+      configured = true
+    } else if (name === 'authorize') {
+      expect(configured).toBeTruthy()
+      connected = true
+      json = 'about:blank'
+    } else if (name === 'folders') json = [{ id: 'team', name: 'Engineering' }]
+    else if (name === 'driveFolder') {
+      expect(args).toEqual({ account: 'abc', folder: 'team', kind: 'video' })
+      saved = true
+    } else if (name === 'import') {
+      expect(args).toMatchObject({ title: 'Demo', audio: '', text_only: true,
+        segments: [{ start: 0, end: 1, speaker: 'A', text: 'Hello' }] })
+      expect(JSON.stringify(args)).not.toContain('private')
+    } else throw new Error('Unexpected action ' + name)
+    await route.fulfill({ json })
+  })
+  await page.goto('/src/web/index.html')
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  async function upload(label: string, name: string, text: string) {
+    const waiting = page.waitForEvent('filechooser')
+    await click(label)
+    await (await waiting).setFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(text) })
+  }
+  await click(words.settings)
+  await click(words.plugins)
+  await upload(words.installStudioPlugin, 'sample.stplug', 'fixture')
+  await expect(page.getByRole('dialog')).toContainText(manifest.name)
+  await click(words.pluginInstallConfirm)
+  await expect(page.locator('.plugin-row')).toContainText(manifest.name)
+  await click(words.googleIntegration)
+  await expect(page.getByText(/example.test\/api\/oauth/)).toBeVisible()
+  await upload(words.chooseGoogleClient, 'client.json', '{"web":{}}')
+  await expect(page.getByText('web.json')).toBeVisible()
+  await click(words.addGoogleAccount)
+  await expect(page.getByText('fixture@example.test')).toBeVisible()
+  await click(words.destinations)
+  await click(words.listFolders)
+  await page.getByRole('combobox', { name: words.chooseFolder }).selectOption('team')
+  await click(words.driveFolder)
+  await expect(page.getByText('Team docs')).toBeVisible()
+  await click(words.paths)
+  await upload(words.importHistory, 'transcript.json', JSON.stringify({
+    source_path: '/private/Demo.mp4', metadata: { marker: 'private' },
+    segments: [{ start: 0, end: 1, speaker: 'A', text: 'Hello' }],
+  }))
+  await expect(page.getByText(words.historyImported + ' · 1')).toBeVisible()
 })

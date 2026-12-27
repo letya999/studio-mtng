@@ -55,6 +55,21 @@ def test_web_image():
             _, cookie = browser("/api/login", login)
             cookie = cookie.split(";")[0]
 
+            def api(action, data):
+                return json.loads(browser("/api/" + action, data, cookie)[0])
+
+            catalog = api("summarySettings", {})
+            assert catalog["harnessPackages"][0]["kind"] == "api"
+            for kind in ("calendar", "harness"):
+                for package in catalog[kind + "Packages"]:
+                    target = {"type": kind, "id": package["id"]}
+                    review = api("previewStudioPlugin", {**target, "packaged": True})
+                    api("installStudioPlugin", {"digest": review["digest"]})
+                    installed = (api("list", {})["profile"]["calendar_plugins"]
+                                 if kind == "calendar" else api("summarySettings", {})["harnesses"])
+                    assert installed[0]["id"] == target["id"]
+                    api("removeStudioPlugin", target)
+
             desktop = Remote(f"http://{host}:{port}", **login)
             sample = root / "sample.flac"
             sample.write_bytes(run("exec", "-T", "web", "ffmpeg", "-v", "error", "-f", "lavfi",

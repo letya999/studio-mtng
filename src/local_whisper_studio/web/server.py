@@ -5,7 +5,7 @@ import json
 import mimetypes
 import re
 import shutil
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from http.cookies import SimpleCookie
 from pathlib import Path
 
@@ -28,6 +28,7 @@ class WebServer(ProcessingServer):
         super().__init__(port, root, account=account, host=host, handler=WebHandler)
         self.public = public
         self.integrations = integrations
+        self.profile = getattr(integrations, "profile", None)
         self.archive = Archive(self, repo)
         self.archive.worker.start()
 
@@ -37,6 +38,22 @@ class WebServer(ProcessingServer):
             self.archive.wake.set()
             self.archive.worker.join(timeout=5)
         super().server_close()
+
+    def dictate(self, data):
+        import numpy as np
+
+        from ..desktop.dictation_input import DictationGlossary, dictation_terms
+        from ..desktop.dictation_stream import Utterances
+
+        pcm = np.frombuffer(b64decode(data["pcm"], validate=True), dtype="<f4")
+        if not 0 < pcm.size <= 16_000 * 11 or not np.isfinite(pcm).all():
+            raise ValueError
+        glossary = DictationGlossary(dictation_terms(data.get("dictionary", "")))
+        with self.live_lock:
+            self.load_live_model()
+            phrase = Utterances(self.live_model)
+            phrase.feed(pcm)
+            return "".join(glossary.split(phrase.finish(), final=True, stable=0))
 
     def upload(self, match, body):
         key, offset, total = match.groups()
@@ -69,7 +86,8 @@ class WebHandler(Handler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; "
-                         "base-uri 'none'; object-src 'none'; style-src 'self' 'unsafe-inline'; "
+                         "script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; "
+                         "object-src 'none'; style-src 'self' 'unsafe-inline'; "
                          "img-src 'self' data:; media-src 'self' blob:")
         super().end_headers()
 
@@ -100,7 +118,10 @@ class WebHandler(Handler):
             if not login and not (account.valid(self.cookie()) if browser else self.authorized()):
                 return self.result(401, {})
             size = int(self.headers.get("Content-Length", "-1"))
-            if not 0 <= size <= (4096 if login else CHUNK) or self.headers.get("Transfer-Encoding"):
+            limit = 4096 if login else CHUNK
+            if browser and self.path == "/api/previewStudioPlugin":
+                limit = 16 * 1024**2 + 1024
+            if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
                 return self.result(413, {})
             body = self.rfile.read(size)
             if len(body) != size:
@@ -115,6 +136,8 @@ class WebHandler(Handler):
                 return self.result(200, self.server.upload(match, body))
             data = json.loads(body)
             action = self.path.removeprefix("/api/")
+            if action == "dictate" and browser:
+                return self.result(200, self.server.dictate(data))
             if action == "live" and browser:
                 if not isinstance(data, dict) or not isinstance(data.get("args"), dict):
                     raise ValueError
@@ -136,7 +159,10 @@ class WebHandler(Handler):
             if integrations and action in ("drive", "events", "summarize"):
                 result = integrations.run(self.server.archive, action, data)
             else:
-                result = self.server.archive.command(action, data)
+                if browser and self.server.profile:
+                    result = self.server.profile.dispatch(self.server.archive, action, data)
+                else:
+                    result = self.server.archive.command(action, data)
                 if action == "list" and integrations:
                     result["services"] = integrations.services()
         except LoginBusy:
@@ -154,6 +180,12 @@ class WebHandler(Handler):
 
     def do_GET(self):
         try:
+            if self.server.profile and self.path.partition("?")[0] in {
+                "/api/oauth", "/api/calendar/oauth",
+            }:
+                if self.server.profile.callback.accept(self.path):
+                    return self.result(200, {"message": "Return to Studio Meeting."})
+                return self.result(400, {})
             if self.path == "/ready":
                 self.server.archive.repo.pending()
                 return self.result(200 if self.server.archive.worker.is_alive() else 503, {})

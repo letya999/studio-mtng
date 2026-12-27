@@ -5,7 +5,7 @@ import type { StudioPluginPreview, StudioPluginTarget } from '../shared/contract
 import type { DesktopHost } from './desktopHost'
 import { data } from './engine'
 import { HarnessPlugins } from './harnessPlugins'
-import { reviewWasm } from './pluginReview'
+import { reviewWasm } from '../shared/pluginReview'
 
 export function createPluginCommands(host: DesktopHost) {
   const { engine } = host
