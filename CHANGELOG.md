@@ -2,6 +2,20 @@
 
 This project uses [Semantic Versioning](https://semver.org/) for public releases.
 
+## v0.8.2 - 2026-12-27
+
+### Added
+
+- Optionally sync the title, date, transcript and summary of new local jobs
+  while keeping audio, video and speech recognition on the computer.
+
+### Fixed
+
+- Use the desktop settings navigation and pages, calendar details, library
+  filters, task list and model catalog in the web client and server archive.
+- Keep browser preferences separate from local recordings, credentials
+  and the desktop option to publish new server jobs.
+
 ## v0.8.1 - 2026-12-27
 
 ### Fixed

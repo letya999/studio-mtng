@@ -8,7 +8,7 @@ from threading import Thread
 
 import pytest
 
-from local_whisper_studio.desktop import processing_server, remote
+from local_whisper_studio.desktop import job_inference, processing_server, remote
 from local_whisper_studio.desktop.processing_auth import Account, create_account
 from local_whisper_studio.desktop.service import Studio
 from local_whisper_studio.models import Segment, Transcript
@@ -268,6 +268,66 @@ def test_meeting_versions_people_tags_and_trash(tmp_path):
         old = api("revert", {**restored, "version": 1})
         assert old["segments"] == item["segments"]
         assert old["revision"] > restored["revision"]
+
+
+def test_local_transcription_can_sync_text_without_sending_media(tmp_path, monkeypatch):
+    studio = Studio(tmp_path / "desktop", lambda *args: None)
+    monkeypatch.setattr(remote, "secret", lambda _: LOGIN["password"])
+    media = tmp_path / "private.wav"
+    media.write_bytes(b"local audio")
+    studio.store.add_job(id=ID, title="Local", started="2026-12-27", origin="native",
+                         source=str(media), ended=None, state="inbox")
+    studio.store.add_job(id="e" * 32, title="Old", started="2026-12-26", origin="native",
+                         source=str(media), ended=None, state="ready", result=str(media))
+
+    def extract(source, audio, **kwargs):
+        audio.parent.mkdir(parents=True, exist_ok=True)
+        audio.write_bytes(source.read_bytes())
+
+    monkeypatch.setattr(job_inference, "extract_audio_16k_mono", extract)
+    monkeypatch.setattr(job_inference, "wav_duration", lambda _: 0)
+    monkeypatch.setattr(job_inference, "has_audible_audio", lambda _: True)
+    monkeypatch.setattr(job_inference, "transcribe_audio", lambda audio, **kw: Transcript(
+        str(audio), "ru", 4, DEFAULT_MODEL, [Segment(0, 4, "Локальная расшифровка")],
+    ))
+    with serving(tmp_path) as server:
+        target = {"url": f"http://127.0.0.1:{server.server_port}", "username": "studio",
+                  "archive": True, "text_only": True}
+        for invalid in ({"video": True}, {"live": True}, {"archive": False}):
+            with pytest.raises(ValueError):
+                studio.dispatch("configureProcessing", {**target, **invalid})
+        studio.dispatch("configureProcessing", target)
+        settings = studio.store.settings()["processing"]
+        studio.jobs.queue(ID, {"diarize": False})
+        assert studio.store.patch(ID, expected="queued", state="running")
+        with monkeypatch.context() as offline:
+            offline.setattr(remote.Remote, "for_target", lambda _: pytest.fail("network in ASR"))
+            studio.jobs.inference.process(studio.store.job(ID))
+        assert studio.store.job(ID)["state"] == "ready"
+        assert not server.archive.repo.list()
+        studio.archive.scan(settings)
+        assert [row["id"] for row in server.archive.repo.list()] == [ID]
+        first = server.archive.repo.get(ID)
+        assert first["segments"][0]["text"] == "Локальная расшифровка"
+        assert first["audio"] == first["original"] == ""
+        assert not list(server.root.glob("*.flac"))
+        with pytest.raises(ValueError):
+            server.archive.command("reprocess", first)
+        studio.archive.scan(settings)
+        assert first == server.archive.repo.get(ID)
+        studio.dispatch("configureProcessing", {})
+        studio.store.patch(ID, title="Offline change")
+        studio.archive.scan(settings)
+        assert first == server.archive.repo.get(ID)
+        studio.dispatch("configureProcessing", target)
+        studio.archive.scan(settings)
+        changed = server.archive.repo.get(ID)
+        assert changed["title"] == "Offline change"
+        edited = server.archive.command("save", {**changed, "summary": "Reviewed"})
+        studio.store.patch(ID, title="Do not overwrite")
+        studio.archive.scan(settings)
+        assert studio.archive.issues[ID] == "conflict"
+        assert server.archive.repo.get(ID) == edited
 
 
 def test_selected_copy_without_auto_sync_preserves_archive_edits(tmp_path, monkeypatch):

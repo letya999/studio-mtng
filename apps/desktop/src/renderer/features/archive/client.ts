@@ -1,4 +1,5 @@
-import type { Desktop, Meeting, Model, SummarySettings } from '../../../shared/contracts'
+import type { Job, Meeting, Model, Preferences as Settings, Snapshot, SummarySettings, WorkspaceApi } from '../../../shared/contracts'
+import { emptySnapshot } from '../../shared/snapshot'
 import type { Words } from '../../../shared/i18n'
 
 export type Row = {
@@ -48,10 +49,36 @@ export function failure(reason: unknown, words: Words) {
   return /409|edited in the server/.test(String(reason)) ? words.archiveConflict : words.archiveFailed
 }
 
-export function workspaceApi(request: Request, words: Words): Pick<Desktop, 'call' | 'openLink' | 'onEvent'> {
+export async function openLink(url: string) {
+  if (!/^https?:\/\//i.test(url)) return
+  if (window.studio) return window.studio.openLink(url)
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+export function workspaceApi(request: Request, words: Words, prefs: Preferences,
+  save: (settings: Settings) => void, provider?: string): WorkspaceApi {
   return {
     async call<T>(name: string, fields: Record<string, unknown> = {}) {
       try {
+        if (name === 'preferences') {
+          const values = fields.values as Settings
+          for (const zone of [values.calendar_zone, ...Object.values(values.calendar_zones ?? {})]) {
+            if (zone && zone !== 'local') new Intl.DateTimeFormat('en', { timeZone: zone })
+          }
+          save(values)
+          return undefined as T
+        }
+        if (name === 'calendarConnection') {
+          const key = fields.calendar ? fields.account + '/' + fields.calendar : String(fields.account)
+          prefs.paused = { ...prefs.paused, [key]: !fields.connected }
+          return undefined as T
+        }
+        if (name === 'summarySettings' && provider) {
+          const config = await request<SummarySettings>(name, fields)
+          return { ...config, default_agent: provider, agents: [
+            { id: provider, name: provider, kind: 'api', model: '', reasoning: '' },
+          ] } as T
+        }
         if (name === 'downloadPrompt') {
           const { prompts } = await request<SummarySettings>('summarySettings', {})
           const prompt = prompts.find(row => row.id === fields.id)
@@ -60,13 +87,9 @@ export function workspaceApi(request: Request, words: Words): Pick<Desktop, 'cal
           return undefined as T
         }
         return await request<T>(name, fields)
-      } catch (error) { throw new Error(failure(error, words)) }
+      } catch (error) { throw new Error(error instanceof RangeError ? words.invalidTimeZone : failure(error, words)) }
     },
-    async openLink(url) {
-      if (!/^https?:\/\//i.test(url)) return
-      if (window.studio) return window.studio.openLink(url)
-      window.open(url, '_blank', 'noopener,noreferrer')
-    },
+    openLink,
     // Calendar authorization is managed outside this client.
     onEvent: () => () => {},
   }
@@ -78,10 +101,56 @@ export function installed(list?: Listing) {
 }
 
 export type Preferences = {
+  calendar?: Pick<Settings, 'calendar_poll' | 'calendar_labels' | 'calendar_colors' | 'calendar_zones' | 'account_labels'>
+  paused?: Record<string, boolean>
   model: string; speakers: number; input: string; capture: 'mic' | 'video' | 'screen'; live: boolean
 }
 export function preferences(): Preferences {
   const defaults: Preferences = { model: '', speakers: 0, input: '', capture: 'mic', live: false }
   try { return { ...defaults, ...JSON.parse(localStorage.getItem('studio.server.preferences') || '{}') } }
   catch { return defaults }
+}
+
+export function archiveJob(row: Row): Job {
+  return {
+    id: row.id, title: row.title, description: '', attendees: row.attendees?.split(',').filter(Boolean) ?? [],
+    source: row.original || row.audio || '', started: row.started, ended: null, origin: 'archive',
+    state: row.state === 'trash' ? 'ready' : row.state, stage: null, progress: row.progress,
+    audio_duration: row.duration, audio_processed: 0, error: null, event_key: row.event || null,
+    meeting_url: null, model: row.model, diarize: 0, speaker_count: row.speakers ?? null,
+    track: null, result: row.state === 'ready' ? row.id : null, names: {}, overrides: {},
+  }
+}
+
+export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, settings: Settings, events: Meeting[]): Snapshot {
+  const state = emptySnapshot()
+  const folder = list?.services?.folder
+  const meetings = list?.meetings ?? []
+  state.events = events
+  const keys = new Set(events.map(event => event.id))
+  state.jobs = meetings.filter(row => row.state !== 'trash').map(row =>
+    archiveJob(row.event && !keys.has(row.event) ? { ...row, event: '' } : row))
+  state.summaries = Object.fromEntries(meetings.filter(row => row.hasSummary).map(row => [row.id,
+    { id: row.id, status: 'ready' as const, available: true, path: null, updated_at: '' },
+  ]))
+  state.recording_tags = Object.fromEntries(meetings.map(row => [row.id, row.tags ?? []]))
+  const names: Record<string, string> = { studio: 'Studio Meeting' }
+  if (list?.services?.calendar) names.web = 'Google Calendar'
+  state.settings = { ...prefs.calendar, ...settings, model: prefs.model || list?.defaultModel }
+  state.calendar_accounts = Object.entries(names).map(([id, name]) => ({
+    id, name, email: name, full_drive: false, calendar_connected: !prefs.paused?.[id],
+  }))
+  state.calendars = state.calendar_accounts.map(({ id, name }) => ({
+    id, account: id, name, writable: id === 'studio', primary: true, color: '#295fba',
+    connected: !prefs.paused?.[id + '/' + id],
+  }))
+  state.models = (list?.models ?? []).filter(model => model.ready).map(model => ({
+    ...model, path: '', downloading: false, quantization: null,
+  }))
+  if (folder) {
+    for (const kind of ['video', 'transcript', 'summary'] as const) {
+      state.destinations.push({ id: kind, type: 'drive', kind, label: 'Google Drive', folder })
+    }
+  }
+  return state
 }

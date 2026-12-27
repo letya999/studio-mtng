@@ -91,7 +91,16 @@ lines, assign a person to one or more turns, review earlier versions, export
 Markdown or edit a summary. Automatic excerpts are verbatim. Server contacts
 and prompts are separate from local ones.
 
-In **Settings → Recording mode → Transcription and storage**, choose **Desktop
+The same settings pages run in both clients. Browser preferences stay in that
+browser. The web client shows the server's calendar and Drive connections.
+Desktop plugins, dictation, local folders and device credentials stay on the computer.
+
+Under **Settings → Recording mode → Transcription and storage**, choose
+**Process locally and sync text** to recognize speech on the computer and send
+only the title, date, transcript and summary of new jobs. Recordings stay local.
+If the server is offline, the desktop retries after it reconnects.
+
+For server-side processing, choose **Desktop
 and server** and sign in to open **Server archive**. Enable archive sync
 only if you want new server jobs published automatically. To copy an existing
 meeting with local audio, open its **Export files** dialog and choose

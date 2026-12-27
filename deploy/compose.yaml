@@ -16,7 +16,7 @@ services:
       retries: 12
     networks: [backend]
   web:
-    image: studio-meeting-web:0.8.1
+    image: studio-meeting-web:0.8.2
     build:
       context: ..
       dockerfile: deploy/web.Dockerfile

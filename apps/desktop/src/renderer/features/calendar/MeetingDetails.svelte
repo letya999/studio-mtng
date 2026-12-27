@@ -15,7 +15,7 @@
   import { meetingSchedule } from '../../entities/meeting/meetingSchedule'
 
   let { meeting, calendar, provider = '', account = '', sourceColor,
-    zone, locale, words, api, folder, alternate, switchView, close,
+    zone, locale, words, api, openLink, upload, folder, alternate, switchView, close,
     importRecording, recordMeeting, tags, saveTags, tagColors = {}, allTags = [], renameTag, setTagColor,
     recordings = [], summaries = {},
     openRecording, transcribe, summarize, copyEvent, editEvent, deleteEvent, linkEvent }: {
@@ -23,8 +23,9 @@
     zone: string; locale: Locale; words: Words
     api?: Pick<Desktop, 'call' | 'choose' | 'openLink' | 'openMeetingFile'>
     folder?: string; alternate: 'dialog' | 'side'; switchView: () => void; close: () => void
-    importRecording: (path: string) => Promise<void>; recordMeeting?: (meeting: Meeting) => Promise<void>
-    tags: string[]; saveTags: (tags: string[]) => Promise<void>; tagColors?: Record<string, TagColor>; recordings?: Job[]
+    openLink?: (url: string) => Promise<void>; upload?: () => void
+    importRecording?: (path: string) => Promise<void>; recordMeeting?: (meeting: Meeting) => Promise<void>
+    tags: string[]; saveTags?: (tags: string[]) => Promise<void>; tagColors?: Record<string, TagColor>; recordings?: Job[]
     allTags?: string[]; renameTag?: (old: string, next: string) => Promise<void>
     setTagColor?: (tag: string, color: TagColor) => Promise<void>
     summaries?: Record<string, MeetingSummary>
@@ -77,9 +78,10 @@
   }
 
   function open(url: URL) {
-    if (!api) return
+    const visit = openLink ?? api?.openLink
+    if (!visit) return
     error = ''
-    void api.openLink(url.href).catch((reason: Error) => { error = reason.message })
+    void visit(url.href).catch((reason: Error) => { error = reason.message })
   }
 </script>
 
@@ -131,7 +133,7 @@
     <div class="event-source"><MeetingSource source={{ calendar, provider, account }} color={sourceColor} {words} /></div>
   {/if}
 
-  {#if api && (conference || recordMeeting && !meeting.local_job_id && !recordings.some((job) => job.source))}
+  {#if (api || openLink) && (conference || recordMeeting && !meeting.local_job_id && !recordings.some((job) => job.source))}
     <div class="row wrap call-actions">
       {#if conference}
         <Button tone="primary" onclick={() => open(conference)}><Video />{words[joinLabel(conference)]}</Button>
@@ -143,6 +145,7 @@
       {/if}
     </div>
   {/if}
+  {#if meeting.event_location}<p class="meta">{meeting.event_location}</p>{/if}
   {#if tags.length}
     <div class="tags">
       <RecordingTags {tags} {allTags} colors={tagColors} {words} setColor={setTagColor} />
@@ -156,7 +159,7 @@
         openAttachment={api ? () => void perform(async () => {
           if (attached?.url) await api.openLink(attached.url)
           else await api.openMeetingFile(meeting.id)
-        }) : undefined} addActions={api && !meeting.local_job_id ? materialActions : undefined} />
+        }) : undefined} addActions={(api || upload) && !meeting.local_job_id ? materialActions : undefined} />
       {#if editing === 'link'}
         <form class="edit-form" onsubmit={(event) => {
           event.preventDefault()
@@ -172,7 +175,7 @@
           <h3>{words.matchingMeetingFiles}</h3>
           {#each suggestions as item (item.path)}
             <Button disabled={busy || (item.kind === 'media' && !!meeting.local_job_id)}
-              onclick={() => void perform(() => item.kind === 'media' ? importRecording(item.path) : attach({ path: item.path }))}>
+              onclick={() => void perform(() => item.kind === 'media' && importRecording ? importRecording(item.path) : attach({ path: item.path }))}>
               {#if item.kind === 'media'}<Captions />{:else}<FileText />{/if}{item.name}
             </Button>
           {/each}
@@ -184,7 +187,7 @@
   {#if notice}<p role="status">{notice}</p>{/if}
 </div>
 
-{#if editingTags}
+{#if editingTags && saveTags}
   <Modal title={words.editMeetingTags} label={words.close} close={() => { editingTags = false }}>
     <TagPicker options={allTags} value={tags} colors={tagColors} {words} label={words.editMeetingTags}
       save={saveTags} rename={renameTag} dismiss={() => { editingTags = false }} />
@@ -192,10 +195,12 @@
 {/if}
 
 {#snippet materialActions()}
-  {#if api}
+  {#if upload}
+    <button type="button" role="menuitem" tabindex="-1" onclick={upload}><Captions />{words.chooseMeetingRecording}</button>
+  {:else if api}
     <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => void perform(async () => {
       const path = await api.choose('media')
-      if (path) await importRecording(path)
+      if (path) await importRecording?.(path)
     })}><Captions />{words.chooseMeetingRecording}</button>
     <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => void perform(async () => {
       const path = await api.choose('transcript')

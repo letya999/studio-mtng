@@ -282,6 +282,12 @@ component('AudioPreview', async (page) => {
   expect(await call(page, 'preview')).toEqual({ name: 'preview', fields: { id: pendingJob.id, track: 2 } })
 })
 
+component('CalendarFrame', async (page) => {
+  await expect(page.getByRole('dialog', { name: meeting.title })).toContainText('Meeting details')
+  await page.keyboard.press('Escape')
+  expect(await call(page, 'close')).toBeTruthy()
+})
+
 component('CalendarGrid', async (page) => {
   await expect(page.locator('.week-heading b')).toHaveCount(7)
   await page.getByText(meeting.title, { exact: true }).click()
@@ -386,6 +392,15 @@ component('RecordingMeta', async (page) => {
   expect(await call(page, 'reveal')).toMatchObject({ fields: { value: 'summary' } })
   await button(page, meeting.title).click()
   expect(await call(page, 'meeting')).toMatchObject({ fields: { value: { id: meeting.id } } })
+})
+
+component('RecordingList', async (page) => {
+  const search = page.getByLabel(words.searchTitle)
+  await expect(page.getByText('Listed meeting')).toBeVisible()
+  await search.fill('unmatched-title')
+  await expect(page.getByText(words.noArchive, { exact: true })).toBeVisible()
+  await search.fill(job.title)
+  await expect(page.getByText('Listed meeting')).toBeVisible()
 })
 
 component('RecordingRow', async (page) => {
@@ -606,6 +621,16 @@ component('ProcessingSettings', async (page) => {
   expect((await call(page, 'configureProcessing'))?.fields)
     .toMatchObject({ url: 'https://studio.example.org', username: 'studio', password: 'controlled password',
       video: true, days: 0, live: false, archive: true })
+  await mode.selectOption({ label: words.processLocalSync })
+  await expect(page.getByText(words.textSyncHint)).toBeVisible()
+  await expect(page.getByLabel(words.processingFiles)).toBeHidden()
+  await expect(page.getByLabel(words.processingLive)).toBeHidden()
+  await password.fill('controlled password')
+  await button(page, words.processingSignIn).click()
+  expect(await page.evaluate(() => window.testHarness.calls.filter(c => c.name === 'configureProcessing').at(-1)?.fields)).toEqual({
+    url: 'https://studio.example.org', username: 'studio', password: 'controlled password',
+    archive: true, text_only: true,
+  })
   await password.fill('a different password')
   await page.getByLabel(words.processingAddress).fill('https://other.example.org')
   await expect(password).toHaveValue('')

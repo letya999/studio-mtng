@@ -12,10 +12,10 @@
   import AudioPreview from './AudioPreview.svelte'
   import { stages, states } from './jobLabels'
 
-  let { selected, task, api, snapshot, words, locale, act, transcribe, showMeeting, remove, rename, summarize, discard }: {
+  let { selected, task, api, snapshot, words, locale, act, openLink, transcribe, showMeeting, remove, rename, summarize, discard }: {
     selected: Job; task?: Task; api?: Desktop; snapshot: Snapshot; words: Words; locale: Locale
-    act: (fn: () => Promise<unknown>) => Promise<void>; transcribe: () => Promise<void>
-    showMeeting: (event: Meeting) => void; remove: () => void; rename?: () => void; summarize?: () => void
+    act: (fn: () => Promise<unknown>) => Promise<void>; openLink?: (url: string) => Promise<void>; transcribe?: () => Promise<void>
+    showMeeting: (event: Meeting) => void; remove?: () => void; rename?: () => void; summarize?: () => void
     discard?: () => void
   } = $props()
   const linked = $derived(snapshot.events.find((event) => event.id === selected.event_key))
@@ -45,7 +45,7 @@
       load={(id) => api.call('summaryMarkdown', { id })} openLink={(url) => void act(() => api.openLink(url))} create={summarize} />
   {/if}
   <RecordingMeta job={selected} {snapshot} {locale} {words} {showMeeting}
-    openLink={(url) => { if (api) void act(() => api.openLink(url)) }}
+    openLink={(url) => { if (openLink) void act(() => openLink(url)); else if (api) void act(() => api.openLink(url)) }}
     reveal={(kind) => { if (api) void act(() => api.reveal(selected.id, kind)) }} />
   {#if selected.attendees.length}
     <MeetingAbout description={selected.description} attendees={selected.attendees}
@@ -54,11 +54,11 @@
   {#if task?.kind !== 'summary'}
   {#if selected.state === 'running'}
     <div class="row spread">
-      <p class="muted">{words[stages[selected.stage ?? 'extract']]}</p>
+      <p class="muted">{selected.stage || api ? words[stages[selected.stage ?? 'extract']] : words.running}</p>
       <span class="mono">{Math.round(selected.progress * 100)}%</span>
     </div>
     <progress value={selected.progress} max="1" aria-label={words.running}></progress>
-    {#if selected.audio_duration}
+    {#if api && selected.audio_duration}
       <p class="muted">{words.audioProcessed}
         <span class="mono">{clockText(selected.audio_processed)} / {clockText(selected.audio_duration)}</span>
       </p>

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { CalendarDays, Circle, CloudUpload, LogOut, Mic, Pause, Play, Square, X } from '@lucide/svelte'
+  import { CalendarDays, Circle, LogOut, Mic, Pause, Play, Square, X } from '@lucide/svelte'
   import { wordsFor } from '../shared/i18n'
   import { applyTheme } from '../renderer/shared/theme'
   import { openCapture } from '../renderer/shared/capture'
@@ -248,12 +248,11 @@
 {/snippet}
 {#if signed}
   <main class="workspace" class:locked={expired && !recording}>
-    <Archive bind:this={archive} {words} {locale} {request} web bind:prefs
-      locked={busy} start={!mode ? begin : undefined}>
+    <Archive bind:this={archive} {words} bind:locale {request} web bind:prefs {sources}
+      importFile={!mode ? () => begin(undefined, false) : undefined} locked={busy} start={!mode ? begin : undefined}>
       {#snippet actions()}
         {#if !mode}
-          <Button tone="primary" onclick={() => begin()}><Circle fill="currentColor" />{words.archiveNew}</Button>
-          <Button onclick={() => begin(undefined, false)}><CloudUpload />{words.archiveLoad}</Button>
+          <Button tone="primary" onclick={() => begin()}><Circle fill="currentColor" />{words.startRecording}</Button>
         {:else if recording}
           <Button tone="record" disabled={stopPending} onclick={() => {
             if (capture && capture.recorder.state !== 'inactive') { stopPending = true; capture.recorder.stop() }
@@ -265,13 +264,8 @@
         {/if}
       {/snippet}
       {#snippet exit()}
-        <Button tone="icon" label={words.archiveExit} disabled={busy || recording || !!copy} onclick={() => sign(false)}><LogOut /></Button>
-      {/snippet}
-      {#snippet settings()}
-        <label class="field">{words.language}
-          <select bind:value={locale}><option value="ru">Русский</option><option value="en">English</option></select>
-        </label>
-        {@render sources()}
+        <button type="button" role="menuitem" tabindex="-1" disabled={busy || recording || !!copy}
+          onclick={() => sign(false)}><LogOut />{words.archiveExit}</button>
       {/snippet}
       {#snippet panel(list, events)}
         {#if mode}

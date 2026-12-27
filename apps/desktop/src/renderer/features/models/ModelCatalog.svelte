@@ -1,11 +1,11 @@
 <script lang="ts">
   import { FolderOpen, Link2, RefreshCw } from '@lucide/svelte'
-  import type { Desktop, Locale, Snapshot } from '../../../shared/contracts'
+  import type { Desktop, Locale, Snapshot, WorkspaceApi } from '../../../shared/contracts'
   import type { Message, Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
 
-  let { api, snapshot, words, locale, act, refresh }: {
-    api?: Desktop; snapshot: Snapshot; words: Words; locale: Locale
+  let { api, snapshot, words, locale, act, refresh, selectable }: {
+    api?: Desktop | WorkspaceApi; selectable?: string[]; snapshot: Snapshot; words: Words; locale: Locale
     act: (task: () => Promise<unknown>) => Promise<void>; refresh: () => Promise<void>
   } = $props()
   const groups = $derived([
@@ -26,7 +26,7 @@
   const busy = $derived(working || snapshot.model_importing)
 
   async function importModel(from: 'link' | 'folder') {
-    if (!api || busy) return
+    if (!api || !('choose' in api) || busy) return
     working = true
     error = ''
     try {
@@ -42,6 +42,7 @@
 </script>
 
 <div class="model-list">
+  {#if !selectable}
   <div class="row wrap toolbar">
     <Button disabled={!api || busy || snapshot.model_catalog_refreshing} onclick={() => {
       if (api) void act(() => api.call('refreshModelCatalog'))
@@ -59,6 +60,9 @@
   {#if snapshot.model_importing}<p role="status">{words.modelImporting}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
   <p class="muted overflow">{words.paths} · {snapshot.paths.models}</p>
+  {:else}
+    <p class="muted">{words.archiveInstalled}</p>
+  {/if}
   {#each groups as [label, models] (label)}
     {#if models.length}<h2 class="model-heading">{label}</h2>{/if}
     {#each models as model (model.id)}
@@ -91,20 +95,22 @@
           {/if}
         </div>
         <span class:ok={model.ready} class="pill">{model.downloading ? words.downloading : model.ready ? words.installed : words.absent}</span>
-        {#if model.role === 'dictation'}
+        {#if !selectable && model.role === 'dictation'}
           <label class="check"><input type="radio" name="dictation-model" disabled={!model.ready || model.downloading}
             checked={dictationModel === model.id} onchange={() => {
               if (api) void act(() => api.call('preferences', { values: { dictation_model: model.id } }))
             }} />{words.used}</label>
-        {:else if model.quantization && model.role !== 'language-id'}
-          <label class="check"><input type="radio" name="asr-model"
+        {:else if selectable ? selectable.includes(model.id) : model.quantization && model.role !== 'language-id'}
+          <label class="check"><input type="radio" name="asr-model" aria-label={words.chooseModel + ' · ' + (model.label ?? model.id)}
             checked={(snapshot.settings.model ?? snapshot.default_model) === model.id} onchange={() => {
               if (api) void act(() => api.call('preferences', { values: { model: model.id } }))
             }} />{words.used}</label>
         {/if}
+        {#if !selectable}
         <Button disabled={!api || model.downloading || (model.ready && !canRepair)} onclick={() => {
           if (api) void act(() => api.call('preload', { id: model.id }))
         }}>{canRepair && model.ready ? words.dictationRepair : words.download}</Button>
+        {/if}
       </div>
     {/each}
   {/each}

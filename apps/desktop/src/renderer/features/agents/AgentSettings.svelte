@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { Bot, FolderOpen, Pencil, Plus, RefreshCw, Star, Terminal, Trash2 } from '@lucide/svelte'
-  import type { Desktop, HarnessDetails, SummaryAgent, SummarySettings } from '../../../shared/contracts'
+  import type { Desktop, WorkspaceApi, HarnessDetails, SummaryAgent, SummarySettings } from '../../../shared/contracts'
   import { modelLabel, modelValue, reasoningLabel, reasoningOptions } from '../../../shared/agentLabels'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
-  let { api, words, initialHarness = '', openPlugins }: {
-    api: Desktop; words: Words; initialHarness?: string; openPlugins?: () => void
+  let { api, words, initialHarness = '', openPlugins, openPrompts }: {
+    api: Desktop | WorkspaceApi; openPrompts?: () => void; words: Words; initialHarness?: string; openPlugins?: () => void
   } = $props()
   let config = $state<SummarySettings>()
   let agent = $state<SummaryAgent>()
@@ -76,6 +76,7 @@
 
   async function chooseCli() {
     try {
+      if (!('choose' in api)) return
       const path = await api.choose('agent')
       if (agent && path) agent.executable = path
     } catch (error) { editError = (error as Error).message }
@@ -103,10 +104,14 @@
 
 <div class="stack configuration">
   <div class="row wrap">
+    {#if 'choose' in api}
     <Button tone="primary" disabled={!available.some(({ kind }) => kind === 'api')}
       onclick={() => edit('api')}><Plus />{words.addApiAgent}</Button>
     <Button disabled={!available.some(({ kind }) => kind === 'cli')} onclick={() => edit('cli')}><Terminal />{words.addCliAgent}</Button>
     <Button onclick={() => void action()}><RefreshCw />{words.detectAgents}</Button>
+    {:else}
+      <Button onclick={openPrompts}>{words.prompts}</Button>
+    {/if}
     {#if openPlugins}<button type="button" class="text-link" onclick={openPlugins}>{words.plugins}</button>{/if}
   </div>
   {#if message}<p class="small overflow" role="alert">{message}</p>{/if}
@@ -124,14 +129,17 @@
           item.reasoning && plugin?.reasoning !== false ? reasoningLabel(item.reasoning, words) : ''].filter(Boolean).join(' · ')}</p>
         <p class="small muted overflow">{item.executable ?? item.base_url}</p>
       </div>
+      {#if 'choose' in api}
       <div class="row wrap">
         {#if !active && !item.harnessMissing}<Button onclick={() => void action(() => api.call('summaryDefault', { kind: 'agent', id: item.id }))}><Star />{words.setDefault}</Button>{/if}
         <Button tone="icon" label={words.editAgent} onclick={() => edit(item.kind, item)}><Pencil /></Button>
         {#if !item.detected}<Button tone="icon" label={words.deleteItem} onclick={() => { remove = item }}><Trash2 /></Button>{/if}
       </div>
+      {/if}
     </div>
   {:else}
     {#if config}<p class="muted">{words.noAgents}</p>{/if}
+    {#if openPrompts}<p class="muted">{words.archiveAiHint}</p>{/if}
   {/each}
 </div>
 

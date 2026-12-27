@@ -8,8 +8,8 @@
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
 
-  let { api, words, snapshot, refresh, openHarness }: {
-    api: Desktop; words: Words; snapshot: Snapshot; refresh: () => Promise<void>; openHarness?: (id: string) => void
+  let { api, words, snapshot, refresh, openHarness, server = false }: {
+    api: Pick<Desktop, 'call'>; server?: boolean; words: Words; snapshot: Snapshot; refresh: () => Promise<void>; openHarness?: (id: string) => void
   } = $props()
   type Plugin = StudioPluginTarget & { name: string; version: string }
   type Flow = { kind: 'review'; candidate: StudioPluginPreview } | { kind: 'remove'; plugin: Plugin }
@@ -108,6 +108,7 @@
           {#if plugin.type === 'calendar'}<CalendarDays />{:else}<Terminal />{/if}{plugin.name}
         </strong>
         <small class="version muted">{plugin.version}</small>
+        {#if !server}
         <div class="actions">
           <ActionMenu id={'plugin-' + plugin.type + '-' + plugin.id} log="plugin.actions"
             label={words.pluginActions + ' · ' + plugin.name}>
@@ -125,6 +126,7 @@
               <Trash2 />{words.removeCalendarPlugin}</button>
           </ActionMenu>
         </div>
+        {/if}
       </div>
     {:else}
       <p class="muted empty">{empty}</p>
@@ -135,9 +137,10 @@
 <section class="plugin-settings" data-ui>
   <div class="description">
     <h2>{words.harnessPlugins}</h2>
-    <p class="muted">{words.pluginsHint}</p>
+    <p class="muted">{server ? words.desktopPlugins : words.pluginsHint}</p>
   </div>
   <div class="catalog">
+    {#if !server}
     <div class="toolbar row spread">
       <div>
         {#if checking}<small class="muted" role="status">{words.pluginChecking}</small>{/if}
@@ -147,10 +150,11 @@
         <PackagePlus />{words.installStudioPlugin}
       </button>
     </div>
+    {/if}
     {#if issue && !flow}<p class="issue" role="alert">{issue}</p>{/if}
     {@render list(calendars, words.pluginCalendars, words.noCalendarPlugins)}
     {@render list(harnesses, words.aiAgents, !summary && busy ? words.pluginLoading : words.noHarnessPlugins)}
-    {#if packages.length}
+    {#if !server && packages.length}
       <section class="plugin-group" aria-label={words.pluginSupplied}>
         <div class="row spread wrap">
           <h3>{words.pluginSupplied}</h3>

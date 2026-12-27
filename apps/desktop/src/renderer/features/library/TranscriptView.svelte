@@ -533,7 +533,7 @@
         <label class="check"><input type="radio" name={paneId + '-export'} value="local" bind:group={targetType} />{words.exportLocalFolder}</label>
         <label class="check"><input type="radio" name={paneId + '-export'} value="drive" bind:group={targetType} />{words.drive}</label>
       </div>
-      {#if snapshot.settings.processing?.username && content.audio}
+      {#if snapshot.settings.processing?.username && !snapshot.settings.processing.text_only && content.audio}
         {@const server = snapshot.settings.processing}
         <div class="stack">
           <p class="small muted">{words.archiveExportHint} · {server.username} · {server.url}</p>

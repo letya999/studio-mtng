@@ -1,6 +1,7 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import { CalendarPlus, Copy, FolderPlus, HardDrive, Link2, MonitorPlay } from '@lucide/svelte'
-  import type { Desktop, MediaKind, Snapshot, Theme } from '../../../shared/contracts'
+  import type { Desktop, MediaKind, Snapshot, Theme, WorkspaceApi } from '../../../shared/contracts'
   import { callClients } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
@@ -11,13 +12,16 @@
   import CalendarPluginsSettings from './CalendarPluginsSettings.svelte'
   import PluginsSettings from './PluginsSettings.svelte'
   import type { SettingsSection } from './sections'
-  let { snapshot, words, api, notice, refresh, signInAgain, section, openHarness }: {
-    snapshot: Snapshot; words: Words; api: Desktop; notice: (text: string, error?: boolean) => void
+  let { snapshot, words, api, notice, refresh, signInAgain, section, openHarness, server, sources }: {
+    snapshot: Snapshot; words: Words; api: Desktop | WorkspaceApi; notice: (text: string, error?: boolean) => void
     refresh: () => Promise<void>
-    signInAgain: (account: string) => void
+    signInAgain?: (account: string) => void
+    server?: { folder?: string; free: number; count: number; web: boolean }
+    sources?: Snippet
     section: SettingsSection
     openHarness?: (id: string) => void
   } = $props()
+  const desktop = $derived('choose' in api ? api : undefined)
   let obsPath = $state('')
   let obsHost = $state('127.0.0.1')
   let obsFiles = $state('')
@@ -60,7 +64,7 @@
 
   function chooseClient() {
     void action(async () => {
-      const path = await api.choose('oauth')
+      const path = await desktop?.choose('oauth')
       if (path) await api.call('setOAuthClient', { path })
     })
   }
@@ -94,7 +98,7 @@
 
   function addLocal() {
     void action(async () => {
-      const path = await api.choose('directory')
+      const path = await desktop?.choose('directory')
       if (path) await api.call('localFolder', { path, kind })
     })
   }
@@ -108,10 +112,19 @@
 </script>
 
 {#if section === 'plugins'}
-  <PluginsSettings {api} {words} {snapshot} {refresh} {openHarness} />
+  <PluginsSettings server={!!server} {api} {words} {snapshot} {refresh} {openHarness} />
 {:else}
 <div class="settings-rows">
-  {#if section === 'appearance'}
+  {#if server && (section === 'dictationSetup' || section === 'advancedSettings'
+    || !server.web && (section === 'appearance' || section === 'recordingMode'))}
+    <section>
+      <div><h2>{words[section]}</h2></div>
+      <div class="form">
+        <p>{section === 'dictationSetup' ? words.desktopDictation : section === 'advancedSettings'
+          ? words.desktopAdvanced : words.archiveLocalSettings}</p>
+      </div>
+    </section>
+  {:else if section === 'appearance'}
   <section>
     <div><h2>{words.appearance}</h2></div>
     <div class="form form-grid">
@@ -128,17 +141,24 @@
           <option value="dark">{words.dark}</option>
         </select>
       </label>
+      {#if desktop}
       <label class="check"><input type="checkbox" checked={snapshot.settings.dictation_widget ?? false}
         onchange={(event) => preferences({ dictation_widget: event.currentTarget.checked })} />
         {words.dictationButton}
       </label>
+      {/if}
     </div>
   </section>
   {/if}
-  {#if section === 'dictationSetup'}
-    <section><div><h2>{words.dictationSetup}</h2></div><DictationSettings {api} {words} {snapshot} {refresh} /></section>
+  {#if section === 'dictationSetup' && desktop}
+    <section><div><h2>{words.dictationSetup}</h2></div><DictationSettings api={desktop} {words} {snapshot} {refresh} /></section>
   {/if}
-  {#if section === 'recordingMode'}
+  {#if section === 'recordingMode' && sources}
+    <section>
+      <div><h2>{words.recordingMode}</h2><p>{words.browserCaptureHint}</p></div>
+      <div class="form">{@render sources()}</div>
+    </section>
+  {:else if section === 'recordingMode' && desktop}
   <section>
     <div><h2>{words.recordingMode}</h2><p>{words.captureHint}</p></div>
     <div class="form form-grid">
@@ -175,8 +195,8 @@
       {words.hideMeetingPanelFromShare}
     </label>
   </section>
-  <ProcessingSettings {snapshot} {words} {api} {notice} {refresh} />
-  <PcmProbe {api} {words} disabled={snapshot.recording?.active} input={snapshot.settings.audio_input ?? ''}
+  <ProcessingSettings {snapshot} {words} api={desktop} {notice} {refresh} />
+  <PcmProbe api={desktop} {words} disabled={snapshot.recording?.active} input={snapshot.settings.audio_input ?? ''}
     output={snapshot.settings.audio_output ?? ''} />
   <section>
     <div><h2>{words.obsSetup}</h2><p>{words.obsHint}</p></div>
@@ -184,7 +204,7 @@
       <div class="row path-select">
         <label class="field">{words.obsPath}<input bind:value={obsPath} placeholder="OBS Studio" /></label>
         <Button disabled={busy} onclick={() => void action(async () => {
-          obsPath = await api.choose('obs') ?? obsPath
+          obsPath = await desktop?.choose('obs') ?? obsPath
         })}>{words.browse}</Button>
       </div>
       <div class="form-grid">
@@ -197,7 +217,7 @@
       <div class="row path-select">
         <label class="field">{words.obsFiles}<input bind:value={obsFiles} placeholder={words.obsFilesHint} /></label>
         <Button disabled={busy} onclick={() => void action(async () => {
-          obsFiles = await api.choose('directory') ?? obsFiles
+          obsFiles = await desktop?.choose('directory') ?? obsFiles
         })}>{words.browse}</Button>
       </div>
       <div class="row wrap">
@@ -217,7 +237,7 @@
   {#if section === 'calendars'}
   <section>
     <div><h2>{words.calendarConnections}</h2><p>{words.calendarDisconnectHint}</p></div>
-    <CalendarPluginsSettings {api} {words} {refresh} {snapshot} />
+    <CalendarPluginsSettings server={!!server} {api} {words} {refresh} {snapshot} />
   </section>
   <section>
     <div><h2>{words.timeZones}</h2><p>{words.calendarZoneHint}</p></div>
@@ -238,8 +258,9 @@
   {/if}
   {#if section === 'googleIntegration'}
   <section>
-    <div><h2>{words.googleIntegration}</h2><p>{words.googleHint}</p></div>
+    <div><h2>{words.googleIntegration}</h2><p>{server ? words.archiveDriveHint : words.googleHint}</p></div>
     <div class="form">
+      {#if !server}
       {#if snapshot.google_oauth_path}
         <div class="stack tight"><strong>{words.googleClientPath}</strong>
           <small class="muted overflow" data-log="google.oauth-path">{snapshot.google_oauth_path}</small>
@@ -258,7 +279,7 @@
           <div class="row wrap">
             {#if item.needs_sign_in}
               <Button disabled={busy || snapshot.google_authorizing}
-                onclick={() => signInAgain(item.id)}>{words.googleSignInAgain}</Button>
+                onclick={() => signInAgain?.(item.id)}>{words.googleSignInAgain}</Button>
             {/if}
             <Button disabled={busy} onclick={() => void action(() => api.call('disconnect', { account: item.id }))}>
               {words.disconnect}
@@ -276,6 +297,11 @@
           <Button disabled={busy} onclick={() => void action(() => api.call('cancelAuthorize'))}>{words.googleCancelSignIn}</Button>
         </div>
       {/if}
+      {:else}
+        <div class="row spread account-row"><strong>Google Drive</strong>
+          <span class="overflow">{server.folder || words.archiveOffline}</span>
+        </div>
+      {/if}
     </div>
   </section>
   {/if}
@@ -291,6 +317,7 @@
           <span class="pill">{item.kind === 'video' ? words.video : item.kind === 'summary' ? words.summaryTask : words.textFile}</span>
         </div>
       {/each}
+      {#if !server}
       <div class="form-grid">
         <label class="field">{words.fileType}
           <select bind:value={kind}><option value="video">{words.video}</option>
@@ -326,10 +353,13 @@
           <Button disabled={busy || !folder.trim()} onclick={addDrive}><Link2 />{words.driveFolder}</Button>
         {/if}
       </div>
+      {:else}
+        <div class="row spread account-row"><strong>{words.archive}</strong><span>{words.library}</span></div>
+      {/if}
     </div>
   </section>
   {/if}
-  {#if section === 'advancedSettings'}
+  {#if section === 'advancedSettings' && desktop}
   <section>
     <div><h2>{words.detector}</h2><p>{words.detectorHint}</p></div>
     <div class="form">
@@ -360,13 +390,13 @@
         <div class="extension-path"><code>{snapshot.extension_path}</code></div>
       {/if}
       <div class="row wrap">
-        <Button disabled={busy} onclick={() => void action(() => api.extension('open'))}>
+        <Button disabled={busy} onclick={() => void action(() => desktop!.extension('open'))}>
           <FolderPlus />{words.extension}
         </Button>
-        <Button disabled={busy} onclick={() => void action(() => api.extension('folder'), words.copied)}>
+        <Button disabled={busy} onclick={() => void action(() => desktop!.extension('folder'), words.copied)}>
           {words.copyExtensionPath}
         </Button>
-        <Button tone="primary" disabled={busy} onclick={() => void action(() => api.extension('setup'), words.copied)}>
+        <Button tone="primary" disabled={busy} onclick={() => void action(() => desktop!.extension('setup'), words.copied)}>
           <Copy />{words.copyKey}
         </Button>
       </div>
@@ -377,6 +407,7 @@
   <section>
     <div><h2>{words.paths}</h2></div>
     <div class="form overflow">
+      {#if !server}
       <small class="muted">{words.recordingsPath} · {snapshot.paths.recordings}</small>
       <small class="muted">{words.outputsPath} · {snapshot.paths.outputs}</small>
       <small class="muted">{words.models} · {snapshot.paths.models}</small>
@@ -385,7 +416,7 @@
         <small class="muted">{snapshot.settings.meeting_files_dir || words.meetingFilesHint}</small>
         <div class="row wrap">
           <Button disabled={busy} onclick={() => void action(async () => {
-            const directory = await api.choose('directory')
+            const directory = await desktop?.choose('directory')
             if (directory) await api.call('preferences', { values: { meeting_files_dir: directory } })
           })}><FolderPlus />{words.chooseMeetingFilesFolder}</Button>
           {#if snapshot.settings.meeting_files_dir}
@@ -394,23 +425,28 @@
         </div>
       </div>
       <div><Button disabled={busy} onclick={() => void action(async () => {
-        const directory = await api.choose('directory')
+        const directory = await desktop?.choose('directory')
         if (directory) {
           const count = await api.call<number>('importHistory', { directory })
           notice(words.historyImported + ' · ' + count)
         }
       })}><FolderPlus />{words.importHistory}</Button></div>
+      {:else}
+        <strong>{words.archive} · {server.count}</strong>
+        <small class="muted">{(server.free / 1024 ** 3).toFixed(1)} {words.archiveFree}</small>
+        <small class="muted">{words.archiveTrashHint}</small>
+      {/if}
     </div>
   </section>
   {/if}
-  {#if section === 'advancedSettings'}
+  {#if section === 'advancedSettings' && desktop}
   <section>
     <div><h2>{words.mcp}</h2><p>{words.mcpHint}</p></div>
     <div><Button disabled={busy} onclick={() => void action(async () => {
-      await navigator.clipboard.writeText(await api.mcp())
+      await navigator.clipboard.writeText(await desktop!.mcp())
     }, words.copied)}><Copy />{words.copyConfig}</Button></div>
   </section>
-  <section><Diagnostics {api} {words} {notice} /></section>
+  <section><Diagnostics api={desktop} {words} {notice} /></section>
   <section>
     <label class="check"><input type="checkbox" checked={snapshot.dictation_trace ?? false} disabled={busy}
       onchange={(event) => void action(() => api.call('dictationTrace', { enabled: event.currentTarget.checked }))} />

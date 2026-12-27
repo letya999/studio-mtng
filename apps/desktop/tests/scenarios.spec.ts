@@ -2,6 +2,7 @@ import { expect, test as base } from '@playwright/test'
 import { messages as words } from '../src/shared/i18n'
 import { calendarPlugin, detectedCall, driveFolder, finished, harnessPluginPath, job, meeting, pendingJob, pluginUpdatePath } from './desktopFixture'
 import type {} from './harness'
+import { settingsSections } from '../src/renderer/features/settings/sections'
 
 // Keep the cold Windows Vite import outside the interaction timeout, as in components.spec.
 const test = base.extend<{ workspace: void }>({
@@ -10,6 +11,21 @@ const test = base.extend<{ workspace: void }>({
     await page.evaluate(() => window.testHarness.render('App'))
     await use()
   }, { auto: true, timeout: 120_000 }],
+})
+
+test('desktop settings work locally without any archive requests', async ({ page }) => {
+  await page.getByRole('navigation', { name: words.workspace }).getByRole('button', { name: words.settings }).click()
+  const settings = page.getByRole('navigation', { name: words.settings })
+  await expect(settings.getByRole('button')).toHaveText(settingsSections.map(key => words[key]))
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(words.calendars)
+  await settings.getByRole('button', { name: words.recordingMode }).click()
+  await expect(page.getByLabel(words.processingAddress)).toBeHidden()
+  await expect(page.getByRole('heading', { name: words.obsSetup })).toBeVisible()
+  await settings.getByRole('button', { name: words.paths }).click()
+  await expect(page.getByRole('button', { name: words.importHistory })).toBeVisible()
+  await settings.getByRole('button', { name: words.appearance }).click()
+  await page.getByLabel(words.theme).selectOption('dark')
+  expect(await page.evaluate(() => window.testHarness.calls.some(c => c.name === 'archive'))).toBe(false)
 })
 
 test('server archive is opt-in and links to the connection settings', async ({ page }) => {

@@ -8,12 +8,12 @@
   import { states } from './jobLabels'
 
   let { item, section, active, linked, task, tags = [], tagColors = {}, api, words, locale, act,
-    select, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags, discard, merge }: {
+    select, disabled = false, issue, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags, discard, merge }: {
     item: Job; section: 'inbox' | 'library'; active: boolean; linked?: Meeting
     task?: Task; tags?: string[]; tagColors?: Record<string, TagColor>
     api?: Desktop; words: Words; locale: Locale; act: (fn: () => Promise<unknown>) => Promise<void>
-    select: () => void; showMeeting: (event: Meeting) => void; summarize: () => void
-    remove: () => void; transcribe: () => Promise<void>; rename?: () => void
+    select: () => void; disabled?: boolean; issue?: string; showMeeting?: (event: Meeting) => void; summarize?: () => void
+    remove?: () => void; transcribe?: () => Promise<void>; rename?: () => void
     exportFiles?: () => void; editAssociation?: () => void; editTags?: () => void
     discard?: () => void; merge?: () => void
   } = $props()
@@ -36,18 +36,22 @@
 
 <div class="record-entry" class:active={active}>
   <div class="record-line">
-    <button type="button" class="record-row" data-log="recording.select" onclick={() => select()}>
+    <button type="button" class="record-row" {disabled} data-log="recording.select" onclick={() => select()}>
       {#if section === 'inbox' && task?.kind !== 'summary'}<FileAudio />{:else}<FileText />{/if}
       <span>
         <strong>{item.title}</strong>
         <small>{task ? taskKind + ' · ' : ''}{shortDate(item.started, locale)} · {taskState}{task?.error ? ' · ' + task.error : ''}</small>
+        {#if issue}<small>{issue}</small>{/if}
+        {#if !api && item.state === 'running'}<progress value={item.progress} max="1"></progress>{/if}
         {#if section === 'library' && tags.length}
           <span class="tag-row">{#each tags as tag}<TagChip {tag} color={tagColors[tag]} />{/each}</span>
         {/if}
       </span>
     </button>
+    {#if showMeeting}
     <RecordingActions job={item} {task} {linked} {api} {words} {act} {showMeeting}
     {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} {editTags} {discard} {merge} />
+    {/if}
   </div>
 </div>
 

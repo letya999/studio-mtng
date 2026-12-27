@@ -18,7 +18,7 @@ const content = (html: string) => createRawSnippet(() => ({ render: () => html }
 const profile = { id: 'maria', name: 'Мария Волкова', emails: ['maria@example.test', 'maria@work.test'],
   recordings: [{ id: job.id, title: job.title, started: job.started, examples: [{ start: 12, end: 26 }] }] }
 const props: Record<string, Record<string, unknown>> = {
-  Workspace: { section: 'calendar', active: 1, pageTitle: 'Demo week', date: new Date(),
+  Workspace: { snapshot, act, refresh: async () => {}, openRecording: emit('openRecording'), section: 'calendar', active: 1, pageTitle: 'Demo week', date: new Date(),
     sidebarClosed: false, view: 'timeGridWeek', toggle: emit('toggle'), go: emit('go'),
     goDate: emit('goDate'), children: content('<div>Workspace fixture</div>') },
   ArchiveDocument: { initial: { id: 'fixture', title: 'Studio test', started: '2026-01-10T09:00:00Z',
@@ -51,6 +51,9 @@ const props: Record<string, Record<string, unknown>> = {
   LiveTranscript: { live: fixtureLive, elapsed: 65, collapse: emit('liveCollapse') },
   AudioPlayer: { src: '/missing.wav', onError: emit('audio-error') },
   AudioPreview: { id: pendingJob.id, track: 2 },
+  CalendarFrame: { events: [meeting], jobs: [], view: 'timeGridWeek', date: new Date(meeting.start),
+    changed: noOp, select: emit('select'), mode: 'dialog', meeting, close: emit('close'),
+    meetingBody: content('<span>Meeting details</span>') },
   CalendarGrid: {
     events: [meeting], jobs: [], view: 'timeGridWeek', date: new Date(meeting.start), timeZone: 'UTC',
     changed: noOp, select: emit('select'),
@@ -96,6 +99,8 @@ const props: Record<string, Record<string, unknown>> = {
     exportFiles: emit('exportFiles'), editTags: emit('editTags'), remove: emit('remove'), transcribe: emit('transcribe'),
     rename: emit('rename'), editAssociation: emit('editAssociation') },
   RecordingMeta: { job: { ...job, remote: { url: 'https://example.org', audio: 'sample' } }, snapshot, showMeeting: emit('meeting'), reveal: emit('reveal'), saveTags: async () => {}, renameTag: async () => {} },
+  RecordingList: { section: 'library', entries: [{ job }], options: ['Release'], snapshot,
+    localCalendarKey: 'local/recordings', row: content('<span>Listed meeting</span>'), children: content('<span>Selected meeting</span>') },
   RecordingRow: { item: job, section: 'library', linked: meeting, active: true, act, select: emit('selected'),
     tags: ['Release'], showMeeting: noOp, exportFiles: emit('exportFiles'), remove: noOp, transcribe: noOp, rename: emit('rename') },
   InboxDetails: { selected: { ...pendingJob, diarization_state: 'running', diarization_progress: 0.42 }, snapshot, act, showMeeting: noOp, transcribe: emit('transcribe'), remove: noOp, rename: emit('rename') },

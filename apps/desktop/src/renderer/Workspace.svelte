@@ -1,9 +1,17 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
-  import { Bot, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Cloud, FileText,
+  import { ArrowUpRight, Bot, CircleCheck, Plus, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Cloud, FileText,
     HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Settings2, Users } from '@lucide/svelte'
-  import type { Locale } from '../shared/contracts'
+  import { settingsSections, type SettingsSection } from './features/settings/sections'
+  import { localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
+  import { calendarVisible, type CalendarLayout } from './features/calendar/layout'
+  import type { Desktop, Locale, Snapshot, WorkCalendar, WorkspaceApi } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
+  import Settings from './features/settings/Settings.svelte'
+  import PeopleView from './features/library/PeopleView.svelte'
+  import AgentSettings from './features/agents/AgentSettings.svelte'
+  import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
+  import ModelCatalog from './features/models/ModelCatalog.svelte'
   import Button from './shared/ui/Button.svelte'
   import MiniCalendar from './features/calendar/MiniCalendar.svelte'
 
@@ -21,14 +29,30 @@
 
   type Section = typeof sidebar[number]['id']
   let { section, words, locale, date, view = $bindable(), active, sidebarClosed, go, toggle,
-    goDate, createEvent, pageTitle, heading, tools, children, settingsNav, calendars, footer,
-    server = false, locked = false }: {
+    goDate, createEvent, pageTitle, tools, children, footer, snapshot, layout = $bindable({}), localLabel,
+    settingsSection = $bindable('calendars'), settingsReturn = 'calendar',
+    api, act, notice, refresh, signInAgain, openRecording, sources, server, locked = false }: {
     section: Section; words: Words; locale: Locale; date: Date; view: string
-    active: number; sidebarClosed: boolean; toggle: () => void; go: (next: Section) => void
-    goDate: (value: Date) => void; createEvent?: () => void; pageTitle: string; heading?: string
-    tools?: Snippet; children: Snippet; settingsNav?: Snippet; calendars?: Snippet; footer?: Snippet
-    server?: boolean; locked?: boolean
+    active: number; sidebarClosed: boolean; toggle: () => void; go: (next: Section, subsection?: SettingsSection) => void
+    goDate: (value: Date) => void; createEvent?: () => void; pageTitle: string
+    snapshot: Snapshot; layout?: CalendarLayout; localLabel?: string
+    settingsSection?: SettingsSection; settingsReturn?: Exclude<Section, 'settings'>
+    tools?: Snippet; children: Snippet; footer?: Snippet
+    api?: Desktop | WorkspaceApi; act: (fn: () => Promise<unknown>) => Promise<void>
+    notice: (message: string, error?: boolean) => void; refresh: () => Promise<void>
+    signInAgain?: (account: string) => void; openRecording: (id: string) => void
+    sources?: Snippet; server?: { folder?: string; free: number; count: number; web: boolean; models: string[] }
+    locked?: boolean
   } = $props()
+  let harnessToConfigure = $state('')
+  $effect(() => { if (section !== 'aiAgents') harnessToConfigure = '' })
+  const connectedAccounts = $derived((snapshot.calendar_accounts ?? snapshot.accounts)
+    .filter(item => item.calendar_connected !== false))
+  const connectedCalendars = $derived(snapshot.calendars.filter(item => item.connected !== false))
+  function selectCalendar(key: string, calendar?: WorkCalendar) {
+    layout.visibleCalendars = { ...layout.visibleCalendars, [key]: !calendarVisible(layout, key, calendar) }
+  }
+
   function move(by: number) {
     if (view === 'dayGridMonth') goDate(new Date(date.getFullYear(), date.getMonth() + by, 1))
     else goDate(new Date(date.getFullYear(), date.getMonth(),
@@ -40,8 +64,20 @@
     {#if !sidebarClosed}
     {#if server}<button class="shade" aria-label={words.close} onclick={toggle}></button>{/if}
     <aside class="sidebar" id="workspace-sidebar">
-      {#if section === 'settings' && settingsNav}
-        {@render settingsNav()}
+      {#if section === 'settings'}
+        <div class="settings-sidebar-head">
+          <Button tone="icon" label={words.backFromSettings} disabled={locked} onclick={() => go(settingsReturn)}><ChevronLeft /></Button>
+          <strong>{words.settings}</strong>
+        </div>
+        <nav aria-label={words.settings}>
+          {#each settingsSections as item}
+            <button type="button" class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
+              disabled={locked} onclick={() => {
+                settingsSection = item
+                if (server && matchMedia('(max-width: 760px)').matches) toggle()
+              }}><span>{words[item]}</span></button>
+          {/each}
+        </nav>
       {:else}
       <div class="identity">
         <div class="mark"><CalendarDays /></div>
@@ -60,7 +96,51 @@
       {#if section === 'calendar'}
       <hr class="separator" />
       <MiniCalendar {date} {locale} {words} select={goDate} />
-      {@render calendars?.()}
+      <div class="work-calendars">
+        <div class="row spread">
+          <h3>{words.calendars}</h3>
+          <Button tone="icon" label={words.connect} disabled={locked} onclick={() => go('settings', 'calendars')}><Plus /></Button>
+        </div>
+        {#each connectedAccounts as account (account.id)}
+          <div class="account-group">
+            <div class="account-switch row">
+              <label title={account.email}>
+                <input type="checkbox" checked={!layout.hiddenAccounts?.[account.id]}
+                  onchange={() => { layout.hiddenAccounts = { ...layout.hiddenAccounts, [account.id]: !layout.hiddenAccounts?.[account.id] } }} />
+                <span>{snapshot.settings.account_labels?.[account.id] || account.name}</span>
+              </label>
+              <button type="button" class="account-expand" aria-expanded={!layout.closedAccounts?.[account.id]}
+                aria-label={words.accountCalendars + ' · ' + account.email}
+                onclick={() => { layout.closedAccounts = { ...layout.closedAccounts, [account.id]: !layout.closedAccounts?.[account.id] } }}>
+                <ChevronRight />
+              </button>
+            </div>
+            {#if !layout.closedAccounts?.[account.id]}
+            {#each connectedCalendars.filter((item) => item.account === account.id) as item (item.id)}
+              {@const key = item.account + '/' + item.id}
+              <button class="calendar-filter" type="button" aria-pressed={calendarVisible(layout, key, item)} data-log="calendar.filter"
+                disabled={layout.hiddenAccounts?.[account.id]} onclick={() => selectCalendar(key, item)}>
+                <span class="calendar-dot" style:background={snapshot.settings.calendar_colors?.[key] ?? item.color}></span>
+                <span class="calendar-name" title={snapshot.settings.calendar_labels?.[key] || item.name}>
+                  {snapshot.settings.calendar_labels?.[key] || item.name}</span>
+                {#if calendarVisible(layout, key, item)}<CircleCheck />{/if}
+              </button>
+            {/each}
+            {/if}
+          </div>
+        {/each}
+        {#if localLabel}
+          <button class="calendar-filter" type="button" aria-pressed={calendarVisible(layout, localCalendarKey)}
+            data-log="calendar.filter.local" onclick={() => selectCalendar(localCalendarKey)}>
+            <span class="calendar-dot" style:background={localCalendarColor}></span>
+            <span class="calendar-name">{localLabel}</span>
+            {#if calendarVisible(layout, localCalendarKey)}<CircleCheck />{/if}
+          </button>
+        {/if}
+        {#if !connectedAccounts.length}
+          <button class="text-link" type="button" onclick={() => go('settings', 'calendars')}>{words.connect}<ArrowUpRight /></button>
+        {/if}
+      </div>
       {/if}
       {@render footer?.()}
       {/if}
@@ -81,7 +161,7 @@
             </div>
             <Button onclick={() => goDate(new Date())}>{words.today}</Button>
           {/if}
-          <h1>{section === 'calendar' ? pageTitle || words.calendar : heading || words[section]}</h1>
+          <h1>{section === 'calendar' ? pageTitle || words.calendar : section === 'settings' ? words[settingsSection] : words[section]}</h1>
           {#if section === 'calendar'}
             <select class="calendar-view" aria-label={words.calendarView} bind:value={view}>
               {#each views as mode}<option value={mode.id}>{words[mode.label]}</option>{/each}
@@ -96,6 +176,24 @@
         </div>
       </header>
       {@render children()}
+      {#if section === 'people' && api}
+        <div class="scroll-pane">
+          <PeopleView {api} {words} {locale} accounts={snapshot.accounts} {openRecording} />
+        </div>
+      {:else if (section === 'prompts' || section === 'aiAgents') && api}
+        <div class="scroll-pane">
+          {#if section === 'prompts'}<PromptWorkspace {api} {words} server={!!server} />
+          {:else}<AgentSettings {api} {words} initialHarness={harnessToConfigure}
+            openPrompts={server ? () => go('prompts') : undefined} openPlugins={() => go('settings', 'plugins')} />{/if}
+        </div>
+      {:else if section === 'settings' && api}
+        <div class="scroll-pane">
+          {#key settingsSection}<Settings {server} {sources} section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain}
+            openHarness={(id) => { go('aiAgents'); harnessToConfigure = id }} />{/key}
+        </div>
+      {:else if section === 'models'}
+        <div class="scroll-pane"><ModelCatalog selectable={server?.models} {api} {snapshot} {words} {locale} {act} refresh={() => refresh()} /></div>
+      {/if}
     </div>
   </div>
 
@@ -122,6 +220,30 @@
   .top-actions :global(svg) { width: 15px; height: 15px; }
   .calendar-view { padding: 6px 8px; min-height: 33px; }
 
+  .calendar-filter { border: 0; display: flex; background: transparent; align-items: center; text-align: left; }
+  .calendar-filter:hover { background: var(--hover); }
+  .text-link { display: flex; align-items: center; gap: 4px; background: none; color: var(--accent); border: 0; padding: 3px; font-size: 12px; font-weight: 580; }
+  .text-link :global(svg) { width: 12px; height: 12px; }
+  .text-link:hover { text-decoration: underline; }
+  .work-calendars h3 { font-size: 12px; }
+  .calendar-filter { gap: 7px; width: 100%; min-height: 28px; padding: 2px 5px; border-radius: 6px; font-size: 12px; }
+  .calendar-filter[aria-pressed=false] { color: var(--subtle); }
+  .calendar-filter :global(svg) { width: 13px; height: 13px; color: var(--subtle); }
+  .calendar-name, .account-switch label span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .calendar-dot { border-radius: 50%; height: 7px; width: 7px; flex: 0 0 auto; background: var(--subtle); }
+  .account-group { margin-bottom: 8px; }
+  .account-switch { gap: 4px; min-height: 31px; }
+  .account-switch label { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; font-size: 12px; font-weight: 650; cursor: pointer; }
+  .account-switch input { margin: 0 0 0 4px; }
+  .account-expand { color: var(--muted); display: grid; place-items: center; padding: 4px;
+    border: 0; border-radius: 5px; background: none; }
+  .account-expand:hover { background: var(--hover); }
+  .account-expand[aria-expanded=true] :global(svg) { transform: rotate(90deg); }
+  .account-expand :global(svg) { width: 14px; height: 14px; }
+  .account-group .calendar-filter { padding-inline-start: 19px; }
+  .calendar-filter:disabled { opacity: .55; cursor: default; }
+  .settings-sidebar-head { display: flex; align-items: center; gap: 8px; }
+  .scroll-pane { flex: 1; min-height: 0; margin: 0 17px 15px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: auto; }
   .shade { display: none; }
   .top-actions { max-width: 100%; }
   @media(max-width: 960px) {
@@ -132,6 +254,7 @@
     .workspace.server { grid-template-columns: minmax(0,1fr); }
     .server .shade { display: block; position: fixed; inset: 0; border: 0; z-index: 12; background: #08182870; }
     .server .sidebar { position: fixed; inset: 0 auto 0 0; width: min(82vw, 255px); z-index: 13; }
+    .server .scroll-pane { margin: 0 9px 10px; }
     .server .topbar { padding: 10px; }
     .server .topbar h1 { font-size: 18px; }
     .server .top-actions { flex-shrink: 1; gap: 4px; }

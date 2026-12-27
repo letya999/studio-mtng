@@ -11,12 +11,12 @@
   import TagPicker from './entities/recording/TagPicker.svelte'
   import TranscriptPane from './features/library/TranscriptPane.svelte'
   import type { SpeakerChoice } from './features/library/speakerChoices'
-  import { desktopAudio, download, failure, installed, workspaceApi,
+  import { desktopAudio, download, failure, installed, openLink,
     type Document, type Listing, type Request } from './features/archive/client'
   import { clockText } from './shared/duration'
 
-  let { initial, list, events, tags, request, words, locale, web, back, refresh, lock, queued }: {
-    initial: Document; list: Listing; events: Meeting[]; tags: string[]; request: Request
+  let { initial, list, events, tags, request, words, locale, web, summary = false, back, refresh, lock, queued }: {
+    initial: Document; summary?: boolean; list: Listing; events: Meeting[]; tags: string[]; request: Request
     words: Words; locale: Locale; web: boolean; back: () => void; refresh: () => Promise<void>
     lock: (value: boolean) => void; queued: () => void
   } = $props()
@@ -28,11 +28,11 @@
   let template = $state('')
   let kind = $state('transcript')
   let sent = $state(false)
-  let tab = $state<'transcript' | 'archiveSummary' | 'archiveNotes' | 'archiveResults'>('transcript')
+  let tab = $state<'transcript' | 'archiveSummary' | 'archiveNotes' | 'archiveResults'>(untrack(() => summary ? 'archiveSummary' : 'transcript'))
   let error = $state('')
   let busy = $state(false)
   let copied = $state(false)
-  let audio = $state(untrack(() => web ? '/media/' + initial.id + '/audio' : ''))
+  let audio = $state(untrack(() => web && initial.audio ? '/media/' + initial.id + '/audio' : ''))
   let player = $state<HTMLAudioElement>()
   let selected = $state(-1)
   let playing = $state(false)
@@ -43,7 +43,6 @@
   let removing = $state(false)
   let model = $state(untrack(() => initial.model))
   let speakers = $state(untrack(() => initial.speakers ?? 0))
-  const api = $derived(workspaceApi(request, words))
   const segments = $derived<Segment[]>(current.segments.map(line => ({
     ...line, timecode: clockText(line.start),
     speaker: people.find(person => person.id === line.person_id)?.name ?? line.speaker,
@@ -168,7 +167,7 @@
     <label class="field">{words.archiveSummary}<textarea rows="6" bind:value={edit.summary} maxlength="1048576"></textarea></label>
     <h3>{words.archiveNotes}</h3>
     <RichMarkdownEditor text={edit.notes ?? ''} label={words.archiveNotes} {words}
-      changed={value => { if (edit) edit.notes = value }} openLink={api.openLink} />
+      changed={value => { if (edit) edit.notes = value }} {openLink} />
   {:else}
     <h2>{current.title}</h2>
     <div class="muted row wrap small">
@@ -177,7 +176,9 @@
         save={value => save({ tags: value }, true)} />
     </div>
     {#if current.attendees}<p class="muted small">{words.attendees} · {current.attendees}</p>{/if}
-    {#if audio}
+    {#if !current.audio}
+      <small class="muted">{words.textSyncMedia}</small>
+    {:else if audio}
       <AudioPlayer {words} src={audio} bind:player onTime={syncPosition} onSeek={() => { until = Infinity }}
         onError={() => { error = words.archiveFailed }} />
     {:else}
@@ -191,7 +192,7 @@
     {#if copied}<span class="small muted" role="status">{words.archiveCopied}</span>{/if}
     {#if tab === 'transcript'}
       <div>
-        <TranscriptPane {words} {segments} {people} speakers={voices} canPlay editable={!busy}
+        <TranscriptPane {words} {segments} {people} speakers={voices} canPlay={!!current.audio} editable={!busy}
           speakerName={s => s.speaker} activeIndex={selected} {playing} play={line => play(line.start, line.end)}
           saveText={(_, index, text) => save({ segments: current.segments.map((s,i) => i === index ? { ...s, text } : s) }, true)}
           assign={(_, i, choice) => assign([i], choice)}
@@ -200,7 +201,7 @@
           download={() => download(current.title + '-transcript', printable)} />
       </div>
     {:else if tab === 'archiveResults'}
-      {#if web}
+      {#if web && current.audio}
         <div class="row wrap">
           <a href={'/media/' + current.id + '/audio'} download={current.title + '.flac'}>{words.archiveSound} · FLAC</a>
           {#if current.original}
@@ -217,6 +218,7 @@
           <Button disabled={!file[1]} onclick={() => download(current.title + '-' + file[0], file[1])}><Download />{file[0]}</Button>
         {/each}
       </div>
+      {#if current.audio}
       <hr class="separator" />
       <h3>{words.archiveReprocess}</h3>
       <label class="field">{words.model}
@@ -233,13 +235,14 @@
         await refresh()
         queued()
       })}>{words.archiveReprocess}</Button>
+      {/if}
     {:else}
       <div class="row wrap">
         <Button tone="icon" label={words.copyTranscript} onclick={() => copy(content)}><Copy /></Button>
         <Button onclick={() => download(current.title + '-' + tab, content)}><Download />{words.download}</Button>
         {#if tab === 'archiveSummary' && current.excerpt}<small class="muted">{words.archiveExtract}</small>{/if}
       </div>
-      <Markdown text={content} openLink={api.openLink} />
+      <Markdown text={content} {openLink} />
       {#if tab === 'archiveSummary'}
         <details>
           <summary>{words.sendSummary}</summary>
@@ -265,7 +268,7 @@
           <select aria-label={words.drive} bind:value={kind} onchange={() => { sent = false }}>
             <option value="transcript">{words.transcript}</option>
             <option value="summary">{words.archiveSummary}</option>
-            <option value="audio">{words.archiveSound}</option>
+            {#if current.audio}<option value="audio">{words.archiveSound}</option>{/if}
             {#if current.original}<option value="original">{words.archiveVideo}</option>{/if}
           </select>
           <Button disabled={busy} onclick={() => run(async () => {

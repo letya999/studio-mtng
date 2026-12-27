@@ -1,13 +1,13 @@
 <script lang="ts">
   import { ChevronRight, Plus, Trash2 } from '@lucide/svelte'
-  import type { Account, CalendarConnectionMethod, CalendarConnector, Desktop, Snapshot, WorkCalendar } from '../../../shared/contracts'
+  import type { Account, CalendarConnectionMethod, CalendarConnector, Desktop, WorkspaceApi, Snapshot, WorkCalendar } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
   import Modal from '../../shared/ui/Modal.svelte'
   import CalendarDriveSettings from './CalendarDriveSettings.svelte'
 
-  let { api, words, snapshot, refresh }: {
-    api: Desktop; words: Words; snapshot: Snapshot; refresh: () => Promise<void>
+  let { api, words, snapshot, refresh, server = false }: {
+    api: Desktop | WorkspaceApi; server?: boolean; words: Words; snapshot: Snapshot; refresh: () => Promise<void>
   } = $props()
 
   type Removal = { name: string; account: string; calendar?: string }
@@ -60,7 +60,7 @@
   })
 
   function accountState(account: Account, plugin?: CalendarConnector) {
-    if (!plugin) return 'missing'
+    if (!plugin && !server) return 'missing'
     if (account.calendar_connected === false) return 'paused'
     if (account.needs_sign_in || account.sync_error === 'permission') return 'signIn'
     if (account.sync_error) return 'error'
@@ -159,6 +159,7 @@
 
   function chooseClient() {
     void perform(async () => {
+      if (!('choose' in api)) return
       const path = await api.choose('oauth')
       if (path) { await api.call('setOAuthClient', { path }); await refresh() }
     })
@@ -214,6 +215,7 @@
               value={snapshot.settings.calendar_zones?.[key] ?? ''}
               onchange={(event) => editCalendar('calendar_zones', key, event.currentTarget.value)} />
           </label>
+          {#if !server}
           <label class="field">{words.calendarDetector}
             <select disabled={busy} value={snapshot.settings.calendar_detectors?.[key] ?? ''}
               onchange={(event) => editCalendar('calendar_detectors', key, event.currentTarget.value)}>
@@ -221,6 +223,7 @@
               <option value="off">{words.off}</option><option value="observe">{words.observe}</option><option value="auto">{words.auto}</option>
             </select>
           </label>
+          {/if}
           <div class="row wrap calendar-color">
             <label class="row small muted">{words.calendarColor}
               <input type="color" disabled={busy} value={snapshot.settings.calendar_colors?.[key] ?? calendar.color}
@@ -231,11 +234,13 @@
             {/if}
           </div>
         </div>
+        {#if !server}
         <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]} destinations={snapshot.destinations}
           accounts={snapshot.accounts} {words} {busy} save={(destination, kinds) => void perform(async () => {
             await api.call('calendarDrive', { calendar: key, destination, kinds })
             await refresh()
           })} />
+        {/if}
       </div>
     </details>
     {#if canSync}
@@ -246,6 +251,7 @@
           syncConnection(calendar.account, connected, calendar.id)
         }} />
     {/if}
+    {#if !server}
     <button type="button" class="button icon calendar-remove"
       disabled={busy || authorizing} aria-label={words.calendarRemoveCalendar + ' · ' + name}
       title={words.calendarRemoveCalendar + ' · ' + name}
@@ -253,6 +259,7 @@
       <Trash2 />
       {#if !canSync}<span>{words.calendarRemoveAction}</span>{/if}
     </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -305,9 +312,9 @@
         {/if}
       {/if}
       <div class="row wrap spread account-controls">
-        {#if plugin}
+        {#if plugin || server}
           <div class="row wrap connection-actions">
-            {#if state === 'signIn'}
+            {#if state === 'signIn' && plugin}
               <button type="button" class="text-link" disabled={busy || authorizing}
                 onclick={() => signIn(plugin, account)}>{words.googleSignInAgain}</button>
             {/if}
@@ -315,18 +322,20 @@
               disabled={busy} onclick={() => syncConnection(account.id, state === 'paused')}>
               {state === 'paused' ? words.calendarResume : words.calendarPause}
             </button>
-            {#if state !== 'signIn' && plugin.auth !== 'none'}
+            {#if state !== 'signIn' && plugin && plugin.auth !== 'none'}
               <button type="button" class="text-link quiet-action" disabled={busy || authorizing}
                 onclick={() => signIn(plugin, account)}>{words.googleSignInAgain}</button>
             {/if}
-            {#if state !== 'paused' && plugin.auth === 'google' && plugin.write && !account.calendar_write}
+            {#if state !== 'paused' && plugin && plugin.auth === 'google' && plugin.write && !account.calendar_write}
               <button type="button" class="text-link quiet-action" disabled={busy || authorizing}
                 onclick={() => signIn(plugin, account, true)}>{words.enableCalendarEditing}</button>
             {/if}
           </div>
         {/if}
+        {#if !server}
         <button type="button" class="text-link row quiet-action remove-account" disabled={busy || authorizing}
           onclick={() => askRemove({ account: account.id, name })}><Trash2 />{words.calendarRemoveAccountAction}</button>
+        {/if}
       </div>
     </div>
   </details>
@@ -413,11 +422,16 @@
   {/each}
   {#if orphaned.length}
     <div class="provider">
-      <h3 class="provider-title">{words.calendarPluginUnavailable}</h3>
+      <h3 class="provider-title">{server ? words.archive : words.calendarPluginUnavailable}</h3>
       {#each orphaned as account (account.id)}
         {@render accountRow(account)}
       {/each}
     </div>
+  {/if}
+  {#if server && !accounts.some(account => account.id === 'web')}
+    <div class="provider"><div class="provider-title row wrap spread">
+      <h3>Google Calendar</h3><small class="muted">{words.archiveOffline}</small>
+    </div></div>
   {/if}
   {#if issue && flow?.kind !== 'remove'}<p class="issue" role="alert">{issue}</p>{/if}
 </div>

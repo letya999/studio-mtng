@@ -33,6 +33,11 @@ if TYPE_CHECKING:
 SILENT_AUDIO = "This audio track is silent. Check the microphone or choose another audio track."
 
 
+def use_remote(job: Record) -> bool:
+    target = job.get("remote")
+    return bool(target and not target.get("text_only"))
+
+
 class JobInference:
     def __init__(self, jobs: Jobs) -> None:
         self.jobs = jobs
@@ -59,7 +64,7 @@ class JobInference:
                 stage_now = stage
                 self.emit("jobStage", {"id": job_id, "stage": stage, "model": job["model"]})
 
-        if job.get("remote") and job["stage"] == "offline":
+        if use_remote(job) and job["stage"] == "offline":
             Remote.for_target(job["remote"]).request("/health")
         progress(0.01, "extract")
         source = Path(job["source"])
@@ -77,7 +82,7 @@ class JobInference:
             self.jobs.recordings.remember_duration(job, duration)
         if not has_audible_audio(audio):
             raise ValueError(SILENT_AUDIO)
-        if job.get("remote"):
+        if use_remote(job):
             remote = Remote.for_target(job["remote"])
             transcript = remote.transcribe(audio, source, job, progress, self.store)
         else:
@@ -166,7 +171,7 @@ class JobInference:
                 raise FileNotFoundError("The transcript audio or text is missing.")
             prior = json.loads(speech.read_text(encoding="utf-8"))
             self.emit("jobStage", {"id": job_id, "stage": "diarize", "model": job["model"]})
-            if job.get("remote"):
+            if use_remote(job):
                 raw = Remote.for_target(job["remote"]).diarize(job, prior, progress)
             else:
                 raw = self._local_diarization(job, audio, speech, progress)

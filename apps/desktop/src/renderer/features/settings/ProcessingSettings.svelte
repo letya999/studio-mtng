@@ -8,7 +8,8 @@
     refresh: () => Promise<void>
   } = $props()
 
-  let enabled = $state(false)
+  let mode = $state<'local' | 'text' | 'server'>('local')
+  const enabled = $derived(mode !== 'local')
   let url = $state('')
   let username = $state('')
   let password = $state('')
@@ -26,7 +27,7 @@
     if (initialized || !snapshot.version) return
     initialized = true
     const target = snapshot.settings.processing
-    enabled = Boolean(target?.url)
+    mode = target?.text_only ? 'text' : target?.url ? 'server' : 'local'
     url = target?.url ?? ''
     username = target?.username ?? ''
     video = target?.video ?? false
@@ -38,8 +39,10 @@
   async function save() {
     busy = true
     try {
-      await api.call('configureProcessing', enabled
-        ? { url: url.trim(), username: username.trim(), password, video, days: video ? days : 0, live, archive } : {})
+      const account = { url: url.trim(), username: username.trim(), password }
+      await api.call('configureProcessing', mode === 'text'
+        ? { ...account, text_only: true, archive: true }
+        : enabled ? { ...account, video, days: video ? days : 0, live, archive } : {})
       password = ''
       await refresh()
       notice(words.processingSaved)
@@ -56,9 +59,10 @@
   <div><h2>{words.processingPlace}</h2><p>{words.processingHint}</p></div>
   <fieldset class="form" disabled={busy || snapshot.recording?.active}>
     <label class="field">{words.processingMode}
-      <select bind:value={enabled}>
-        <option value={false}>{words.processHere}</option>
-        <option value={true}>{words.processOnServer}</option>
+      <select bind:value={mode}>
+        <option value="local">{words.processHere}</option>
+        <option value="text">{words.processLocalSync}</option>
+        <option value="server">{words.processOnServer}</option>
       </select>
     </label>
     {#if enabled}
@@ -74,6 +78,7 @@
             placeholder={saved ? words.processingSavedPassword : words.processingNewPassword} />
         </label>
       </div>
+      {#if mode === 'server'}
       <label class="check"><input type="checkbox" bind:checked={archive} />{words.archiveEnable}</label>
       <label class="field">{words.processingFiles}
         <select bind:value={video}>
@@ -90,9 +95,12 @@
       {#if snapshot.settings.capture_backend !== 'obs' && snapshot.settings.meeting_live !== false}
         <label class="check"><input type="checkbox" bind:checked={live} />{words.processingLive}</label>
       {/if}
+      {:else}
+        <p class="muted">{words.textSyncHint}</p>
+      {/if}
     {/if}
     <div class="row">
-      <Button disabled={busy || (enabled && (missingLogin || (video && (!Number.isInteger(days) || days < 0 || days > 365))))}
+      <Button disabled={busy || (enabled && (missingLogin || (mode === 'server' && video && (!Number.isInteger(days) || days < 0 || days > 365))))}
         onclick={save}>{enabled ? (saved ? words.processingVerify : words.processingSignIn) : words.save}</Button>
     </div>
   </fieldset>

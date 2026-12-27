@@ -6,9 +6,10 @@ export const localCalendarKey = localAccount + '/' + localCalendar
 export const localCalendarColor = '#286a70'
 
 export function localMeetings(jobs: Job[], name: string): Meeting[] {
-  return jobs.filter((job) => ['file', 'native', 'obs'].includes(job.origin) && (!job.event_key || job.event_key === 'local:' + job.id)).map((job) => {
+  return jobs.filter((job) => ['file', 'native', 'obs', 'archive'].includes(job.origin) && (!job.event_key || job.event_key === 'local:' + job.id)).map((job) => {
     const start = Date.parse(job.started)
-    const end = Date.parse(job.ended ?? job.started)
+    const end = job.origin === 'archive' ? start + Math.max(60, job.audio_duration || 0) * 1000
+      : Date.parse(job.ended ?? job.started)
     return {
       id: 'local:' + job.id, local_job_id: job.id, account: localAccount, calendar: localCalendar,
       calendar_name: name, color: localCalendarColor, title: job.title, description: job.description,

@@ -101,13 +101,16 @@ class Archive:
         audio = data.get("audio", "")
         original = data.get("original", "")
         ext = data.get("ext", "")
-        if imported and not audio:
+        text_only = imported and data.get("text_only") is True
+        if text_only and (audio != "" or original != ""):
+            raise ValueError("Text-only imports cannot include media.")
+        if imported and not text_only and not audio:
             raise ValueError("Missing audio")
         if audio:
             self.media(audio, "audio")
         if original:
             self.media(original, "video")
-        if (not audio and not original) or (original and ext not in FORMATS):
+        if (not text_only and not audio and not original) or (original and ext not in FORMATS):
             raise ValueError("Invalid source")
         try:
             existing = self.repo.get(key)
@@ -175,7 +178,7 @@ class Archive:
             return self.repo.save({**row, "previous": state, "state": "trash"})
         if action == "restore" and state == "trash":
             return self.repo.save({**row, "state": row["previous"]})
-        if action == "reprocess" and state == "ready":
+        if action == "reprocess" and state == "ready" and (row["audio"] or row["original"]):
             return self.register({
                 **row, "id": uuid4().hex, "model": data["model"], "speakers": data["speakers"],
             })

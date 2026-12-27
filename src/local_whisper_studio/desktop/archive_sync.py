@@ -76,7 +76,8 @@ class ArchiveSync:
         if not re.fullmatch("[0-9a-f]{32}", id):
             raise ValueError("Invalid meeting.")
         target = self.store.settings().get("processing", {})
-        if not target.get("username") or target["url"] != url or target["username"] != username:
+        if (target.get("text_only") or not target.get("username") or target["url"] != url
+                or target["username"] != username):
             raise ValueError("Check the server archive settings.")
         job = self.store.job(id)
         if job["state"] not in {"review", "ready"}:
@@ -115,7 +116,9 @@ class ArchiveSync:
             remote = job.get("remote") or {}
             if self.closed.is_set():
                 return
-            if (not remote.get("audio") or not remote.get("archive")
+            if (not remote.get("archive") or not target.get("archive")
+                    or remote.get("text_only") != target.get("text_only")
+                    or not (remote.get("text_only") or remote.get("audio"))
                     or job["state"] not in {"ready", "review"}
                     or job["diarization_state"] in {"queued", "running"}
                     or any(remote.get(k) != target.get(k) for k in ("username", "url"))):
@@ -137,17 +140,21 @@ class ArchiveSync:
         if summary and summary.get("status") == "running":
             return
         result = Path(job["result"])
-        stamp = [result.stat().st_mtime_ns, job["title"], remote["audio"]]
+        audio = remote.get("audio", "")
+        stamp = [result.stat().st_mtime_ns, job["title"], audio]
         if summary and summary.get("available"):
             stamp.append(Path(summary["path"]).stat().st_mtime_ns)
         mark = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
         if remote.get("published") == mark:
             return
-        payload = {**self.document(job, summary), "audio": remote["audio"]}
+        payload = {**self.document(job, summary), "audio": audio}
+        if remote.get("text_only"):
+            payload.update(started=job["started"], text_only=True)
         with self.lock:
             if self.store.settings().get("processing") != target:
                 return
-            self.connection(target).request("/api/sync", payload)
+            endpoint = "/api/import" if remote.get("text_only") else "/api/sync"
+            self.connection(target).request(endpoint, payload)
         with self.store.connection() as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = conn.execute("SELECT remote FROM jobs WHERE id=?", (key,)).fetchone()

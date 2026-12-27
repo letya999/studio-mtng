@@ -43,7 +43,7 @@ def digest(path: Path) -> str:
 
 def configure(store, *, url: str = "", username: str = "", password: str = "",
               token: str = "", video: bool = False, days: int = 0, live: bool = False,
-              archive: bool = False) -> None:
+              archive: bool = False, text_only: bool = False) -> None:
     if url == "":
         store.save_settings({"processing": {}})
         return
@@ -51,6 +51,8 @@ def configure(store, *, url: str = "", username: str = "", password: str = "",
         days == 0 or video and 1 <= days <= 365
     ):
         raise ValueError("Choose valid server options and a retention period in days.")
+    if type(text_only) is not bool or (text_only and (video or live or not archive)):
+        raise ValueError("Text sync requires the archive and local processing.")
     server = Remote(url, token, username=username, password=password)
     if type(archive) is not bool or (archive and not username):
         raise ValueError("Sign in to use the meeting archive.")
@@ -68,6 +70,8 @@ def configure(store, *, url: str = "", username: str = "", password: str = "",
         settings["username"] = username
     if archive:
         settings["archive"] = True
+    if text_only:
+        settings["text_only"] = True
     store.save_settings({"processing": settings})
 
 

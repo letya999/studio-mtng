@@ -1,54 +1,45 @@
 <script lang="ts">
   import { calendarCopies, preferredCalendarCopy } from './entities/meeting/calendarCopies'
-  import { calendarSource, calendarSourceLabel } from './entities/meeting/calendarSource'
   import { onMount, setContext } from 'svelte'
   import {
-    ArrowUpRight, CalendarDays, Captions, ChevronLeft, ChevronRight, Circle, CircleCheck,
-    Inbox, Plus, Search,
+    ArrowUpRight, Captions, Circle,
+    Inbox,
     Square, X,
   } from '@lucide/svelte'
-  import type { BatchResult, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript, WorkCalendar } from '../shared/contracts'
+  import type { BatchResult, Job, Locale, MediaInspection, Meeting, Snapshot, StudioEvent, Task, Transcript } from '../shared/contracts'
   import { wordsFor } from '../shared/i18n'
   import Button from './shared/ui/Button.svelte'
   import Modal from './shared/ui/Modal.svelte'
   import { dateLabel, dayKey, shortDate, time, zoneOption } from './shared/dates'
   import { applyTheme } from './shared/theme'
   import { audioOutput } from './shared/audioOutput'
-  import CalendarGrid from './entities/calendar/CalendarGrid.svelte'
+  import CalendarFrame from './features/calendar/CalendarFrame.svelte'
   import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
   import CalendarSyncStatus from './features/calendar/CalendarSyncStatus.svelte'
   import Workspace from './Workspace.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
-  import MeetingPresentation from './features/calendar/MeetingPresentation.svelte'
   import WorkspaceActions from './WorkspaceActions.svelte'
-  import { localMeetings, localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
+  import { localCalendarKey } from './features/calendar/localMeetings'
   import RecordingCard from './features/recording/RecordingCard.svelte'
   import CallStatus from './features/recording/CallStatus.svelte'
   import InboxDetails from './features/recording/InboxDetails.svelte'
+  import RecordingList from './features/recording/RecordingList.svelte'
   import RecordingRow from './features/recording/RecordingRow.svelte'
   import TagPicker from './entities/recording/TagPicker.svelte'
   import { distinctTags, tagKey } from './entities/recording/tagSelection'
   import { states } from './features/recording/jobLabels'
-  import Settings from './features/settings/Settings.svelte'
-  import { settingsSections, type SettingsSection } from './features/settings/sections'
+  import { emptySnapshot } from './shared/snapshot'
+  import { calendarData, loadCalendarLayout, gridZones, type CalendarLayout } from './features/calendar/layout'
+  import type { SettingsSection } from './features/settings/sections'
   import TranscriptView from './features/library/TranscriptView.svelte'
-  import PeopleView from './features/library/PeopleView.svelte'
   import SummaryDialog from './features/library/SummaryDialog.svelte'
-  import AgentSettings from './features/agents/AgentSettings.svelte'
-  import PromptWorkspace from './features/prompts/PromptWorkspace.svelte'
-  import ModelCatalog from './features/models/ModelCatalog.svelte'
   import Archive from './Archive.svelte'
 
   const params = new URLSearchParams(location.search)
   const tray = params.get('view') === 'tray'
   const api = window.studio
   let connectivity = $state('')
-  let snapshot = $state<Snapshot>({
-    version: 0, default_model: 'gigaam-v3-e2e-rnnt', jobs: [], events: [], calendars: [],
-    accounts: [], destinations: [], models: [],
-    obs: { connected: false, recording: false, started: '', origin: 'obs', problem: '', binary: '' },
-    settings: {}, syncing: false, paths: { recordings: '', outputs: '', models: '' }, export_progress: {},
-  })
+  let snapshot = $state<Snapshot>(emptySnapshot())
   const locale: Locale = $derived(snapshot.settings.locale ?? 'en')
   const words = $derived(wordsFor(locale))
   setContext(audioOutput, () => snapshot.settings.audio_output ?? '')
@@ -63,19 +54,9 @@
   ))
   let section = $state<'calendar' | 'inbox' | 'library' | 'archive' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
   let settingsSection = $state<SettingsSection>('calendars')
-  let settingsReturn: Exclude<typeof section, 'settings'> = 'calendar'
-  let harnessToConfigure = $state('')
+  let settingsReturn = $state<Exclude<typeof section, 'settings'>>('calendar')
   const calendarUIKey = 'studio.calendar-layout'
-  type CalendarLayout = {
-    sidebarClosed?: boolean; detailMode?: 'dialog' | 'side'
-    hiddenAccounts?: Record<string, boolean>; closedAccounts?: Record<string, boolean>
-    visibleCalendars?: Record<string, boolean>
-  }
-  function loadCalendarLayout(): CalendarLayout {
-    try { return JSON.parse(localStorage.getItem(calendarUIKey) ?? '{}') ?? {} }
-    catch { return {} }
-  }
-  let layout = $state<CalendarLayout>(loadCalendarLayout())
+  let layout = $state<CalendarLayout>(loadCalendarLayout(calendarUIKey))
   let sidebarClosed = $derived(Boolean(layout.sidebarClosed))
   let detailMode = $derived(layout.detailMode ?? 'dialog')
   let view = $state('timeGridWeek')
@@ -84,17 +65,12 @@
   let lastSync = ''
   let activeMeeting = $state<Meeting>()
   let calendarAction = $state<'create' | 'copy' | 'update' | 'delete' | 'link'>()
-  const calendarAccounts = $derived(snapshot.calendar_accounts ?? snapshot.accounts)
-  const disconnectedAccounts = $derived(new Set(calendarAccounts
-    .filter((item) => item.calendar_connected === false).map((item) => item.id)))
-  const connectedAccounts = $derived(calendarAccounts.filter((item) => !disconnectedAccounts.has(item.id)))
-  const connectedCalendars = $derived(snapshot.calendars.filter((item) => item.connected !== false))
+  const { calendarAccounts, connectedAccounts, connectedCalendars, disconnectedAccounts,
+    availableCalendars, localEvents, eventCopies, calendarEvents, calendarSources, eventSource
+  } = $derived(calendarData(snapshot, layout, words.localRecordings))
   const presentedMeeting = $derived(activeMeeting
     ? snapshot.events.find((item) => item.id === activeMeeting?.id) ?? activeMeeting : undefined)
-  const calendarZones = $derived(Object.fromEntries(snapshot.calendars.map((item) => {
-    const key = item.account + '/' + item.id
-    return [key, snapshot.settings.calendar_zones?.[key] ?? item.timeZone ?? timeZone]
-  })))
+  const calendarZones = $derived(gridZones(snapshot))
   const eventZone = $derived(activeMeeting
     ? calendarZones[activeMeeting.account + '/' + activeMeeting.calendar] ?? timeZone : timeZone)
   let draft = $state<Job>()
@@ -148,31 +124,6 @@
   let clock = $state(Date.now())
   let inFlight = false
   let fullPending = false
-  const localEvents = $derived(localMeetings(snapshot.jobs, words.localRecordings))
-  const availableCalendars = $derived(new Map(snapshot.calendars.map((item) => [item.account + '/' + item.id, item])))
-  const eventCopies = $derived(calendarCopies([...snapshot.events, ...localEvents]))
-  const calendarEvents = $derived([...eventCopies.values()].flatMap((copies) => {
-    const visible = copies.filter((item) => {
-      const key = item.account + '/' + item.calendar
-      const calendar = availableCalendars.get(key)
-      return !item.calendar_removed && !disconnectedAccounts.has(item.account) && calendar?.connected !== false
-        && !layout.hiddenAccounts?.[item.account] && calendarVisible(key, calendar)
-    })
-    const primary = visible.filter((item) => availableCalendars.get(item.account + '/' + item.calendar)?.primary)
-    const item = preferredCalendarCopy(primary.length ? primary : visible)
-    return item ? [{ ...item, copy_ids: copies.map((copy) => copy.id),
-      color: snapshot.settings.calendar_colors?.[item.account + '/' + item.calendar] ?? item.color }] : []
-  }))
-  const calendarSources = $derived(Object.fromEntries(calendarEvents.map((event) =>
-    [event.id, calendarSourceLabel(eventSource(event), false)])))
-
-  function eventSource(event: Meeting) {
-    const key = event.account + '/' + event.calendar
-    return calendarSource(availableCalendars.get(key), calendarAccounts.find((row) => row.id === event.account),
-      snapshot.calendar_plugins ?? [], event, snapshot.settings.calendar_labels?.[key],
-      snapshot.settings.account_labels?.[event.account])
-  }
-
   function syncedCopies(event: Meeting) {
     return (eventCopies.get(event.occurrence ?? event.id) ?? []).filter((copy) => !copy.calendar_removed
       && !copy.local_job_id && !disconnectedAccounts.has(copy.account)
@@ -450,7 +401,6 @@
   })
 
   function go(next: typeof section, subsection?: SettingsSection) {
-    harnessToConfigure = ''
     if (next === 'settings') {
       if (section !== 'settings') settingsReturn = section
       if (subsection) settingsSection = subsection
@@ -577,13 +527,6 @@
       void act(() => api.call('sync', { start, end }))
     }
   }
-  function calendarVisible(key: string, calendar?: WorkCalendar) {
-    return layout.visibleCalendars?.[key] ?? calendar?.selected ?? true
-  }
-  function selectCalendar(key: string, calendar?: WorkCalendar) {
-    layout.visibleCalendars = { ...layout.visibleCalendars, [key]: !calendarVisible(key, calendar) }
-  }
-
   function showCalendarEvent(event: Meeting) {
     const day = event.start_date ?? dayKey(new Date(event.start), timeZone)
     go('calendar')
@@ -792,68 +735,10 @@
     </Archive>
   {:else}
   <Workspace {section} {locale} {words} {date} {goDate} {pageTitle} {sidebarClosed} bind:view {go}
-    heading={section === 'settings' ? words[settingsSection] : undefined} active={taskEntries.length}
+    {api} {act} {notice} {refresh} {signInAgain} openRecording={id => void act(() => showTranscript(id))}
+    bind:settingsSection {settingsReturn} {snapshot} bind:layout localLabel={localEvents.length ? words.localRecordings : ''} active={taskEntries.length}
     createEvent={api && snapshot.calendars.some((item) => item.writable) ? () => { calendarAction = 'create' } : undefined}
     toggle={() => { layout.sidebarClosed = !sidebarClosed }}>
-    {#snippet settingsNav()}
-        <div class="settings-sidebar-head">
-          <Button tone="icon" label={words.backFromSettings} onclick={() => go(settingsReturn)}><ChevronLeft /></Button>
-          <strong>{words.settings}</strong>
-        </div>
-        <nav aria-label={words.settings}>
-          {#each settingsSections as item}
-            <button type="button" class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
-              onclick={() => { settingsSection = item }}><span>{words[item]}</span></button>
-          {/each}
-        </nav>
-    {/snippet}
-    {#snippet calendars()}
-      <div class="work-calendars">
-        <div class="row spread">
-          <h3>{words.calendars}</h3>
-          <Button tone="icon" label={words.connect} onclick={() => go('settings', 'calendars')}><Plus /></Button>
-        </div>
-        {#each connectedAccounts as account (account.id)}
-          <div class="account-group">
-            <div class="account-switch row">
-              <label title={account.email}>
-                <input type="checkbox" checked={!layout.hiddenAccounts?.[account.id]}
-                  onchange={() => { layout.hiddenAccounts = { ...layout.hiddenAccounts, [account.id]: !layout.hiddenAccounts?.[account.id] } }} />
-                <span>{snapshot.settings.account_labels?.[account.id] || account.name}</span>
-              </label>
-              <button type="button" class="account-expand" aria-expanded={!layout.closedAccounts?.[account.id]}
-                aria-label={words.accountCalendars + ' · ' + account.email}
-                onclick={() => { layout.closedAccounts = { ...layout.closedAccounts, [account.id]: !layout.closedAccounts?.[account.id] } }}>
-                <ChevronRight />
-              </button>
-            </div>
-            {#if !layout.closedAccounts?.[account.id]}
-            {#each connectedCalendars.filter((item) => item.account === account.id) as item (item.id)}
-              {@const key = item.account + '/' + item.id}
-              <button class="calendar-filter" type="button" aria-pressed={calendarVisible(key, item)} data-log="calendar.filter"
-                disabled={layout.hiddenAccounts?.[account.id]} onclick={() => selectCalendar(key, item)}>
-                <span class="calendar-dot" style:background={snapshot.settings.calendar_colors?.[key] ?? item.color}></span>
-                <span class="calendar-name" title={snapshot.settings.calendar_labels?.[key] || item.name}>
-                  {snapshot.settings.calendar_labels?.[key] || item.name}</span>
-                {#if calendarVisible(key, item)}<CircleCheck />{/if}
-              </button>
-            {/each}
-            {/if}
-          </div>
-        {/each}
-        {#if localEvents.length}
-          <button class="calendar-filter" type="button" aria-pressed={calendarVisible(localCalendarKey)}
-            data-log="calendar.filter.local" onclick={() => selectCalendar(localCalendarKey)}>
-            <span class="calendar-dot" style:background={localCalendarColor}></span>
-            <span class="calendar-name">{words.localRecordings}</span>
-            {#if calendarVisible(localCalendarKey)}<CircleCheck />{/if}
-          </button>
-        {/if}
-        {#if !connectedAccounts.length}
-          <button class="text-link" type="button" onclick={() => go('settings', 'calendars')}>{words.connect}<ArrowUpRight /></button>
-        {/if}
-      </div>
-    {/snippet}
     {#snippet footer()}
       <button type="button" class="obs-state" onclick={() => go('settings', 'recordingMode')}>
         <span class:linked={native || snapshot.obs.connected} class:live={recording}></span>
@@ -878,24 +763,11 @@
             authorizing={snapshot.google_authorizing} syncing={snapshot.syncing} signIn={() => go('settings', 'calendars')}
             retry={() => void act(() => api.call('sync'))} cancelSignIn={() => void act(() => api.call('cancelAuthorize'))} />
         {/if}
-        <div class="calendar-frame" class:expanded={presentedMeeting && detailMode === 'side'}>
-          <div class="grid-shell">
-            <CalendarGrid events={calendarEvents} jobs={snapshot.jobs} sourceLabels={calendarSources}
-              {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
-              select={(event) => { activeMeeting = event }} />
-            {#if !connectedAccounts.length && !localEvents.length}
-              <div class="calendar-empty"><CalendarDays /><span>{words.emptyCalendars}</span></div>
-            {/if}
-          </div>
-          {#if presentedMeeting}
-            {#key presentedMeeting.id}
-              <MeetingPresentation mode={detailMode} title={presentedMeeting.title} {words}
-                close={() => { activeMeeting = undefined }}>
-                {@render meetingBody(presentedMeeting)}
-              </MeetingPresentation>
-            {/key}
-          {/if}
-        </div>
+        <CalendarFrame events={calendarEvents} jobs={snapshot.jobs} sourceLabels={calendarSources}
+          {locale} {words} {view} {date} {timeZone} zones={calendarZones} changed={rangeChanged}
+          empty={!connectedAccounts.length && !localEvents.length ? words.emptyCalendars : undefined}
+          meeting={presentedMeeting} mode={detailMode} {meetingBody} close={() => { activeMeeting = undefined }}
+          select={(event) => { activeMeeting = event }} />
       {:else if section === 'archive' && api}
         <div class="scroll-pane">
             <div class="detail-empty stack">
@@ -903,76 +775,30 @@
               <Button onclick={() => go('settings', 'recordingMode')}>{words.archiveLink}</Button>
             </div>
         </div>
-      {:else if section === 'people' && api}
-        <div class="scroll-pane">
-          <PeopleView {api} {words} {locale} accounts={snapshot.accounts} openRecording={(id) => void act(() => showTranscript(id))} />
-        </div>
-      {:else if (section === 'prompts' || section === 'aiAgents') && api}
-        <div class="scroll-pane">
-          {#if section === 'prompts'}<PromptWorkspace {api} {words} />
-          {:else}<AgentSettings {api} {words} initialHarness={harnessToConfigure} openPlugins={() => go('settings', 'plugins')} />{/if}
-        </div>
-      {:else if section === 'settings' && api}
-        <div class="scroll-pane">
-          {#key settingsSection}<Settings section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain}
-            openHarness={(id) => { go('aiAgents'); harnessToConfigure = id }} />{/key}
-        </div>
-      {:else if section === 'models'}
-        <div class="scroll-pane"><ModelCatalog {api} {snapshot} {words} {locale} {act} refresh={() => refresh()} /></div>
       {:else if section === 'inbox' || section === 'library'}
-        <div class="split">
-          <div class="items">
-            {#if section === 'library'}
-              <div class="filters form">
-                <label class="field search"><Search /><input bind:value={query} aria-label={words.searchTitle} placeholder={words.searchTitle} /></label>
-                <TagPicker options={recordingTagOptions} value={selectedTags} {words} label={words.filterByTags}
-                  colors={snapshot.tag_colors} change={(tags) => { selectedTags = tags }} />
-                <label class="field">{words.calendar}<select bind:value={filterCalendar}>
-                  <option value="">{words.allCalendars}</option>
-                  {#if localEvents.length}<option value={localCalendarKey}>{words.localRecordings}</option>{/if}
-                  {#each snapshot.calendars as item}
-                    {@const key = item.account + '/' + item.id}
-                    <option value={key}>{snapshot.settings.calendar_labels?.[key] || item.name}</option>
-                  {/each}
-                </select></label>
-                <div class="form-grid">
-                  <label class="field">{words.dateFrom}<input type="date" bind:value={from} /></label>
-                  <label class="field">{words.dateTo}<input type="date" bind:value={to} /></label>
-                </div>
-              </div>
-            {/if}
-            {#each section === 'inbox' ? [...taskEntries, ...pendingRecordings.map((job) => ({ job, task: undefined }))]
-              : archive.map((job) => ({ job, task: undefined as Task | undefined })) as entry (entry.task?.id ?? entry.job.id)}
-              {@const item = entry.job}
+        <RecordingList {section} {snapshot} {locale} {words} options={recordingTagOptions}
+          {localCalendarKey} localLabel={localEvents.length ? words.localRecordings : ''}
+          bind:query bind:from bind:to bind:filterCalendar bind:selectedTags
+          entries={section === 'inbox' ? [...taskEntries, ...pendingRecordings.map(job => ({ job }))]
+            : libraryRecordings.map(job => ({ job }))}>
+          {#snippet row(item, task, section)}
               {@const linked = snapshot.events.find((event) => event.id === item.event_key)}
-              {#if section === 'inbox' && pendingRecordings[0]?.id === item.id && !entry.task}
+              {#if section === 'inbox' && pendingRecordings[0]?.id === item.id && !task}
                 <h3 class="muted small" style="margin: 12px">{words.untranscribedRecordings}</h3>
               {/if}
-              <RecordingRow {item} task={entry.task} {section} {linked} {api} {words} {locale} {act}
+              <RecordingRow {item} {task} {section} {linked} {api} {words} {locale} {act}
                 tags={snapshot.recording_tags?.[item.id] ?? []} tagColors={snapshot.tag_colors}
                 active={section === 'library' ? content?.job.id === item.id
-                  : entry.task ? selectedTask?.id === entry.task.id : selectedJob === item.id && !selectedTask}
-                select={() => selectJob(item, entry.task)} showMeeting={showCalendarEvent}
-                summarize={() => { summaryTarget = item }} remove={() => askDelete(item, entry.task)}
+                  : task ? selectedTask?.id === task.id : selectedJob === item.id && !selectedTask}
+                select={() => selectJob(item, task)} showMeeting={showCalendarEvent}
+                summarize={() => { summaryTarget = item }} remove={() => askDelete(item, task)}
                 transcribe={() => showDraft(item.id)} rename={() => askRename(item)}
                 discard={canDiscard(item) ? () => askDelete(item, undefined, true) : undefined}
                 merge={section === 'library' && snapshot.jobs.length > 1 ? () => askMerge(item) : undefined}
                 editAssociation={section === 'library' ? () => void act(() => showDraft(item.id, '', true)) : undefined}
                 exportFiles={section === 'library' ? () => openRecordingExport(item) : undefined}
                 editTags={section === 'library' ? () => { tagTarget = item } : undefined} />
-            {:else}
-              <div class="empty">
-                {#if section === 'inbox'}<Inbox />{:else}<Captions />{/if}
-                <h2>{section === 'inbox' ? words.noInbox : words.noArchive}</h2>
-                <p>{section === 'inbox' ? words.noInboxDetail
-                  : selectedTags.length ? words.noRecordingTagMatches : words.noArchiveDetail}</p>
-                {#if section === 'library' && selectedTags.length}
-                  <Button onclick={() => { selectedTags = [] }}>{words.eraseSelection}</Button>
-                {/if}
-              </div>
-            {/each}
-          </div>
-          <div class="item-detail">
+          {/snippet}
             {#if section === 'library' && content && api}
               {#key content.job.id}
                 <TranscriptView {content} {snapshot} {locale} {words} {api} {notice} {review}
@@ -1006,8 +832,7 @@
                 <p>{words.chooseRecordingDetail}</p>
               </div>
             {/if}
-          </div>
-        </div>
+        </RecordingList>
       {/if}
   </Workspace>
   {/if}
@@ -1209,54 +1034,17 @@
 {/if}
 
 <style>
-  nav { display: grid; gap: 3px; }
-  nav button, .calendar-filter, .obs-state { border: 0; display: flex; background: transparent; align-items: center; text-align: left; }
-  nav button { min-height: 37px; border-radius: 7px; padding: 0 9px; color: var(--muted); width: 100%; }
-  nav button:hover, .calendar-filter:hover, .obs-state:hover { background: var(--hover); }
-  nav button.chosen { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
-  .work-calendars h3 { font-size: 12px; }
-  .calendar-filter { gap: 7px; width: 100%; min-height: 28px; padding: 2px 5px; border-radius: 6px; font-size: 12px; }
-  .calendar-filter[aria-pressed=false] { color: var(--subtle); }
-  .calendar-filter :global(svg) { width: 13px; height: 13px; color: var(--subtle); }
-  .calendar-name, .account-switch label span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .calendar-dot, .obs-state span { border-radius: 50%; height: 7px; width: 7px; flex: 0 0 auto; background: var(--subtle); }
-  .account-group { margin-bottom: 8px; }
-  .account-switch { gap: 4px; min-height: 31px; }
-  .account-switch label { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; font-size: 12px; font-weight: 650; cursor: pointer; }
-  .account-switch input { margin: 0 0 0 4px; }
-  .account-expand { color: var(--muted); display: grid; place-items: center; padding: 4px;
-    border: 0; border-radius: 5px; background: none; }
-  .account-expand:hover { background: var(--hover); }
-  .account-expand[aria-expanded=true] :global(svg) { transform: rotate(90deg); }
-  .account-expand :global(svg) { width: 14px; height: 14px; }
-  .account-group .calendar-filter { padding-inline-start: 19px; }
-  .calendar-filter:disabled { opacity: .55; cursor: default; }
-  .settings-sidebar-head { display: flex; align-items: center; gap: 8px; }
+  .obs-state { border: 0; display: flex; background: transparent; align-items: center; text-align: left; }
+  .obs-state:hover { background: var(--hover); }
+  .obs-state span { border-radius: 50%; height: 7px; width: 7px; flex: 0 0 auto; background: var(--subtle); }
   .obs-state { margin-top: auto; gap: 8px; color: var(--muted); font-size: 12px; padding: 8px 5px; border-radius: 6px; }
   .obs-state .linked { background: var(--positive); }
   .obs-state .live { background: var(--danger); }
   .tray-panel :global(svg) { width: 15px; height: 15px; }
-  .text-link { display: flex; align-items: center; gap: 4px; background: none; color: var(--accent); border: 0; padding: 3px 3px; font-size: 12px; font-weight: 580; }
-  .text-link :global(svg) { width: 12px; height: 12px; }
-  .text-link:hover { text-decoration: underline; }
-  .calendar-frame { margin: 0 17px 15px; flex: 1; min-height: 0; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: hidden; display: grid; grid-template-columns: minmax(0,1fr); }
-  .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); }
-  .grid-shell { position: relative; height: 100%; min-width: 0; min-height: 0; }
-  .calendar-empty { pointer-events: none; position: absolute; top: 96px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 7px; max-width: 90%; padding: 8px 11px; background: var(--surface); color: var(--muted); border: 1px solid var(--line); font-size: 12px; border-radius: 7px; }
-  .scroll-pane, .split { flex: 1; min-height: 0; margin: 0 17px 15px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: auto; }
-  .split { display: grid; grid-template-columns: minmax(235px, 300px) minmax(0, 1fr); overflow: hidden; }
-  .items { border-right: 1px solid var(--line); overflow: auto; padding: 8px 0; }
-  .item-detail { overflow: auto; }
+  .scroll-pane { flex: 1; min-height: 0; margin: 0 17px 15px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: auto; }
   .detail-empty { min-height: 100%; align-content: center; padding: 40px 24px; }
-  .filters { padding: 7px 11px 13px; border-bottom: 1px solid var(--line); }
-  .search { position: relative; }
-  .search :global(svg) { position: absolute; left: 8px; top: 8px; }
-  .search input { padding-left: 29px; }
   .engine-message { margin: 0 17px 8px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
   .notice { position: fixed; z-index: 3; bottom: 19px; right: 19px; max-width: min(420px, 75%); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 9px; padding: 8px 8px 8px 13px; display: flex; align-items: center; gap: 12px; }
   .notice.problem { color: var(--danger); }
   .tray-panel { padding: 13px 15px; background: var(--surface); min-height: 100%; }
-  @media(max-width: 960px) {
-    .calendar-frame.expanded { grid-template-columns: minmax(0, 1fr) 255px; }
-  }
 </style>
