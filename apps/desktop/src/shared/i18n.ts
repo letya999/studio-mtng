@@ -336,6 +336,8 @@ export const messages = {
   dictationShortcutConflict: "This shortcut is already in use. The previous shortcut still works.",
   dictationSpeechLanguage: "Dictation language",
   dictationPreferredLanguages: "Preferred languages",
+  webDictationAutoHint: "Automatic detection requires Whisper Tiny on the server. Until then, the first supported preferred language is used.",
+  dictationLanguageError: "Enter up to 12 two- or three-letter language codes, e.g. ru, en.",
   dictationAutoHint: "Install Whisper Tiny in Models to detect the language in Auto mode.",
   dictationModelDefault: "Model default",
   modelCatalogRefresh: "Refresh catalog",

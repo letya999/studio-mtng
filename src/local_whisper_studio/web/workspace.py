@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from ..desktop.calendar import calendar_event
+from ..desktop.meeting_data import clean_tags
 from .repository import Conflict
 
 CALENDAR = {"id": "studio", "name": "Studio Meeting", "color": "#295fba", "plugin": "studio"}
 COMMANDS = {
     "calendarWrite": "calendar",
+    "setEventTags": "tags", "setTagColor": "tags", "renameRecordingTag": "tags",
     "people": "people", "addPerson": "people", "updatePerson": "people",
     "excludeVoiceExample": "people",
     "summarySettings": "prompts", "summaryDefault": "prompts", "promptHistory": "prompts",
@@ -32,15 +34,18 @@ def required(value, limit):
     return value
 
 
-def metadata(data, previous):
-    tags = data.get("tags", previous.get("tags", []))
+def validated_tags(tags):
     if not isinstance(tags, list) or len(tags) > 20:
         raise ValueError("Invalid tags")
+    return clean_tags([required(value, 50) for value in tags])
+
+
+def metadata(data, previous):
     event = data.get("event", previous.get("event", ""))
     if event and not re.fullmatch("[0-9a-f]{32}", event):
         raise ValueError("Invalid event")
     return {
-        "tags": list(dict.fromkeys(required(value, 50) for value in tags)),
+        "tags": validated_tags(data.get("tags", previous.get("tags", []))),
         "notes": text(data.get("notes", previous.get("notes", "")), 64_000),
         "attendees": text(data.get("attendees", previous.get("attendees", "")), 8000),
         "event": text(event, 32),
@@ -78,6 +83,63 @@ def remove(run, kind, key, version):
     if not result.rowcount:
         raise Conflict
     return {}
+
+
+def tag_state(run):
+    return next(iter(records(run, "tags")), {"events": {}, "colors": {}, "version": 0})
+
+
+def edit_tags(repo, run, action, data):
+    state = tag_state(run)
+    if type(data["version"]) is not int or data["version"] != state["version"]:
+        raise Conflict
+    events, colors = state["events"], state["colors"]
+    if action == "setEventTags":
+        key = data["id"]
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError
+        tags = validated_tags(data["tags"])
+        if tags:
+            events[key] = tags
+        else:
+            events.pop(key, None)
+    else:
+        rows = [json.loads(raw) for raw, in run(
+            "SELECT info FROM meetings WHERE state <> 'trash' ORDER BY id"
+        ).fetchall()]
+        names = {tag.casefold() for tags in events.values() for tag in tags}
+        names.update(tag.casefold() for row in rows for tag in row.get("tags", []))
+        old = required(data["tag"] if action == "setTagColor" else data["old"], 50).casefold()
+        if old not in names:
+            raise Conflict
+        if action == "setTagColor":
+            if data["color"] not in ("gray", "pink", "lilac", "blue", "sage", "sand"):
+                raise ValueError
+            colors[old] = data["color"]
+        else:
+            new = " ".join(required(data["new"], 50).split())
+            if old != new.casefold() and new.casefold() in names:
+                raise Conflict
+
+            def renamed(tags):
+                return [new if t.casefold() == old else t for t in tags]
+
+            for key in events:
+                events[key] = renamed(events[key])
+            if old in colors:
+                colors[new.casefold()] = colors.pop(old)
+            for row in rows:
+                tags = renamed(row.get("tags", []))
+                if tags == row.get("tags", []):
+                    continue
+                if row["state"] in {"queued", "running"}:
+                    raise Conflict
+                saved = run("SELECT content FROM meetings WHERE id=? AND revision=?",
+                            (row["id"], row["revision"])).fetchone()
+                if not saved:
+                    raise Conflict
+                repo.write(run, {**row, **json.loads(saved[0]), "tags": tags, "edited": True})
+    return store(run, "tags", "catalog", state, state["version"])
 
 
 def calendar(run, data):
@@ -229,6 +291,8 @@ def prompts(run, action, data):
 def command(repo, action, data):
     kind = COMMANDS[action]
     with repo.transaction() as run:
+        if kind == "tags":
+            return edit_tags(repo, run, action, data)
         if kind == "calendar":
             return calendar(run, data)
         if kind == "people":

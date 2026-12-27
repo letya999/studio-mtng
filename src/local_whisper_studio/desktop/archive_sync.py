@@ -41,6 +41,7 @@ class ArchiveSync:
             "versions", "revert", "calendarWrite", "people", "addPerson", "updatePerson",
             "summarySettings", "summaryDefault", "saveSummaryPrompt", "removeSummaryItem",
             "promptHistory", "events", "summarize", "drive",
+            "setEventTags", "setTagColor", "renameRecordingTag", "mergeRecordings",
         } or not isinstance(data, dict):
             raise ValueError("Invalid archive command")
         with self.lock:
@@ -49,8 +50,8 @@ class ArchiveSync:
                 raise ValueError("Sign in to the server in Settings.")
             client = self.connection(target)
             try:
-                result = client.request("/api/" + action, data,
-                                        timeout=160 if action in {"summarize", "drive"} else 20)
+                timeout = {"mergeRecordings": 560, "summarize": 160, "drive": 160}.get(action, 20)
+                result = client.request("/api/" + action, data, timeout=timeout)
             except Exception:
                 self.account = None
                 raise

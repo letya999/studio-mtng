@@ -314,6 +314,43 @@ class Recognition:
         return self.decoder.finish()
 
 
+def start_recognition(
+    models_dir: Path, available: dict[str, DictationModel], name: str, args: dict,
+    detector: LanguageDetector | None, load_model: Callable[[str], CpuModel],
+) -> tuple[Recognition, CpuModel, LanguageDetector | None]:
+    supported = {
+        lang: key for key in [name, *available]
+        if available[key].role == "dictation"
+        and available[key].ready(model_path(models_dir, key))
+        for lang in available[key].languages
+    }
+    supported.update({lang: name for lang in available[name].languages})
+    preferences = args.get("languages") or ["ru", "en"]
+    choices = [lang for lang in preferences if lang in supported]
+    requested = args.get("language")
+    default = choices[0] if choices else available[name].languages[0]
+    language = default if requested == "auto" else (
+        requested if requested in supported else available[name].languages[0]
+    )
+
+    def select(lang: str) -> CpuModel:
+        return load_model(supported[lang])
+
+    model = select(language)
+    if requested == "auto" and detector is None:
+        for key, spec in available.items():
+            path = model_path(models_dir, key)
+            if spec.role == "language-id" and spec.ready(path):
+                with suppress(ImportError, OSError, RuntimeError, ValueError):
+                    detector = LanguageDetector(path, spec)
+                break
+    identify = (
+        detector.detect if detector is not None and requested == "auto" else None
+    )
+    stream = Recognition(model, language, choices, identify, select)
+    return stream, model, detector
+
+
 def dictation_requests() -> Iterator[tuple[dict, Event, Event]]:
     queued: Queue[tuple[dict, Event, Event] | None] = Queue()
 
@@ -446,36 +483,10 @@ def serve(models_dir: Path) -> None:
                     delivery = delivery or pin(cancelled, paused=paused)
                     terms = dictation_terms(args.get("dictionary", ""))
                     delivery.glossary = DictationGlossary(terms)
-                    supported = {
-                        lang: key for key in [name, *available]
-                        if available[key].role == "dictation"
-                        and available[key].ready(model_path(models_dir, key))
-                        for lang in available[key].languages
-                    }
-                    supported.update({lang: name for lang in available[name].languages})
-                    preferences = args.get("languages") or ["ru", "en"]
-                    choices = [lang for lang in preferences if lang in supported]
-                    requested = args.get("language")
-                    default = choices[0] if choices else available[name].languages[0]
-                    language = default if requested == "auto" else (
-                        requested if requested in supported else available[name].languages[0]
+                    stream, model, detector = start_recognition(
+                        models_dir, available, name, args, detector,
+                        lambda key, pool=available: load(key, pool).result(),
                     )
-
-                    def select(lang: str, pool=available, keys=supported) -> CpuModel:
-                        return load(keys[lang], pool).result()
-
-                    model = select(language)
-                    if requested == "auto" and detector is None:
-                        for key, spec in available.items():
-                            path = model_path(models_dir, key)
-                            if spec.role == "language-id" and spec.ready(path):
-                                with suppress(ImportError, OSError, RuntimeError, ValueError):
-                                    detector = LanguageDetector(path, spec)
-                                break
-                    identify = (
-                        detector.detect if detector is not None and requested == "auto" else None
-                    )
-                    stream = Recognition(model, language, choices, identify, select)
                     result = {"confirmed": "", "draft": "", "target": delivery.status,
                               "model": model.label, "language": stream.language}
             elif method == "meetingAudio" and meeting_model is not None:

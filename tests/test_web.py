@@ -276,6 +276,86 @@ def test_voice_examples_require_linked_audio_and_exclude_only_the_selected_clip(
     assert not api("people", {})[0]["recordings"][0]["examples"]
 
 
+def test_merge_audio_offsets_preserve_sources_and_people(tmp_path):
+    import shutil
+    import subprocess
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("Needs FFmpeg for the synthetic audio files")
+    with serving(tmp_path) as server:
+        api = server.archive.command
+        parts = []
+        for tag, seconds in (("a", 2), ("b", 1)):
+            path = server.root / (tag * 64 + ".flac")
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono",
+                "-t", str(seconds), str(path),
+            ], check=True)
+            parts.append(api("import", {
+                "id": tag * 32, "title": tag, "audio": tag * 64, "summary": "",
+                "segments": [
+                    {"start": 0, "end": 0.2, "speaker": "A", "text": tag},
+                    {"start": 0.2, "end": 0.4, "speaker": "B", "text": tag, "person_id": ID},
+                ],
+            }))
+        data = {"ids": [p["id"] for p in parts], "title": "Combined", "revisions": [1, 1]}
+        with pytest.raises(Conflict):
+            api("mergeRecordings", {**data, "revisions": [1, 2]})
+        with pytest.raises(ValueError):
+            api("mergeRecordings", {**data, "ids": [ID, ID]})
+        result = api("get", api("mergeRecordings", data))
+        assert result["duration"] == 3 and result["title"] == "Combined"
+        a, b, c, d = result["segments"]
+        assert c["start"] == 2 and d["end"] == 2.4
+        assert a["speaker_id"] != c["speaker_id"] and b["speaker_id"] == d["speaker_id"]
+        assert d["person_id"] == ID and server.archive.media(result["audio"], "audio").is_file()
+        assert [api("get", p) for p in parts] == parts
+
+
+def test_calendar_tag_colors_and_atomic_rename(tmp_path):
+    with serving(tmp_path) as server:
+        api = server.archive.command
+        tag = {"id": ID, "tags": ["Test", "test", "Next"], "version": 0}
+        state = api("setEventTags", tag)
+        assert state["events"][ID] == ["Test", "Next"]
+        with pytest.raises(Conflict):
+            api("setEventTags", tag)
+        api("setTagColor", {"tag": "Test", "color": "lilac", "version": 1})
+        item = api("import", {
+            "id": "b" * 32, "title": "Meeting", "event": ID, "text_only": True, "summary": "",
+            "segments": [{"start": 1, "end": 2, "speaker": "A", "text": "Example"}],
+        })
+        assert item["tags"] == ["Test", "Next"]
+        rename = {"old": "test", "new": "Monday", "version": 2}
+        with pytest.raises(Conflict):
+            api("renameRecordingTag", {**rename, "new": "next"})
+        assert api("get", item) == item
+        api("renameRecordingTag", rename)
+        updated = api("get", item)
+        state = api("list", {})["tagState"]
+        assert state["events"][ID] == updated["tags"] == ["Monday", "Next"]
+        assert state["colors"] == {"monday": "lilac"}
+        assert api("versions", updated) == [1]
+        with pytest.raises(Conflict):
+            api("save", {**item, "tags": []})
+        assert api("revert", {**updated, "version": 1})["tags"] == item["tags"]
+
+
+def test_shared_dictation_language_selection(tmp_path):
+    from types import SimpleNamespace
+
+    from local_whisper_studio.desktop.dictation_stream import start_recognition
+
+    pool = {key: SimpleNamespace(role="dictation", languages=[key], ready=lambda _: True)
+            for key in ("ru", "en")}
+    for requested in ("auto", "en"):
+        stream, model, _ = start_recognition(
+            tmp_path, pool, "ru", {"language": requested, "languages": ["en", "ru"]},
+            None, lambda key: key,
+        )
+        assert stream.language == model == "en"
+
+
 def test_meeting_versions_people_tags_and_trash(tmp_path):
     with serving(tmp_path) as server:
         api = server.archive.command

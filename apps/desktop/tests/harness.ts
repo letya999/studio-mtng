@@ -123,6 +123,8 @@ const props: Record<string, Record<string, unknown>> = {
     accounts: [{ id: driveFolder.account, email: 'other@example.test', name: 'QA', full_drive: false }],
     save: (folder: string, kinds: string[]) => emit('calendarDrive')({ folder, kinds }) },
   SummaryCard: { summary: finished, load: async () => markdown, open: emit('open') },
+  MergeDialog: { mergeTarget: job, jobs: [job, { ...job, id: 'second', title: 'Second' }], close: emit('closed'),
+    submit: async (ids: string[]) => emit('merged')(ids) },
   SummaryDialog: { job, close: noOp, started: emit('started'), configure: noOp },
   TagChip: { tag: 'Release', color: 'sage' },
   TagPicker: { options: ['Offline', 'Release'], value: ['Offline'], label: messages.filterByTags, change: emit('filterTags') },

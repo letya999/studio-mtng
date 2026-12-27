@@ -103,6 +103,15 @@ def partition_text(text: str, final: bool, stable: int) -> tuple[str, str]:
     return text[:boundary], text[boundary:]
 
 
+def validate_languages(language: str, languages: list[str]) -> None:
+    if not isinstance(language, str) or not re.fullmatch(r"(?:[a-z]{2,3}|auto)?", language):
+        raise ValueError("Choose a valid dictation language.")
+    if not isinstance(languages, list) or len(languages) > 12 or any(
+        not isinstance(lang, str) or not re.fullmatch(r"[a-z]{2,3}", lang) for lang in languages
+    ):
+        raise ValueError("Use up to 12 two- or three-letter language codes.")
+
+
 def dictation_terms(value: str) -> dict[str, str]:
     if not isinstance(value, str) or len(value) > 8000:
         raise ValueError("Use a dictionary of up to 8000 characters.")

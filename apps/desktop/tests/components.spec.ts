@@ -21,6 +21,14 @@ function call(page: Page, name: string) {
   return page.evaluate((name) => window.testHarness.calls.find((entry) => entry.name === name), name)
 }
 
+component('MergeDialog', async page => {
+  await page.getByLabel(words.mergeSecondPart).selectOption('second')
+  await button(page, words.swapMergeOrder).click()
+  await expect(page.locator('ol li').first()).toHaveText('Second')
+  await button(page, words.mergeRecordings).click()
+  expect((await call(page, 'merged'))?.fields).toEqual({ value: ['second', job.id] })
+})
+
 component('Button', async (page) => {
   await button(page, 'Run').click()
   expect(await call(page, 'clicked')).toBeDefined()

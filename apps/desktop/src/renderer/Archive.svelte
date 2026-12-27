@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getContext, setContext, onMount, type Snippet, untrack } from 'svelte'
   import { ArrowLeft, Captions, Mic, Trash2 } from '@lucide/svelte'
-  import type { Locale, Meeting, Preferences as Settings, Theme } from '../shared/contracts'
+  import type { Job, Locale, Meeting, Preferences as Settings, TagColor, Theme } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
   import { dayKey, zoneOption } from './shared/dates'
   import { BrowserJournal } from './shared/browserJournal.svelte'
@@ -14,9 +14,10 @@
   import RecordingList from './features/recording/RecordingList.svelte'
   import RecordingRow from './features/recording/RecordingRow.svelte'
   import InboxDetails from './features/recording/InboxDetails.svelte'
-  import { distinctTags } from './entities/recording/tagSelection'
+  import { distinctTags, tagKey } from './entities/recording/tagSelection'
   import AudioPlayer from './shared/ui/AudioPlayer.svelte'
   import Button from './shared/ui/Button.svelte'
+  import MergeDialog from './features/library/MergeDialog.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
   import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
   import Modal from './shared/ui/Modal.svelte'
@@ -57,6 +58,7 @@
   let eventAction = $state<'create' | 'update' | 'copy' | 'delete'>()
   let list = $state<Listing>()
   let current = $state<Document>()
+  let mergeTarget = $state<Job>()
   let summary = $state(false)
   let intent = $state<DocumentAction>()
   let query = $state('')
@@ -83,7 +85,18 @@
   const google = $derived(list?.services?.calendar && !prefs.paused?.web && !prefs.paused?.['web/web'])
   const active = $derived(list?.meetings.filter(row => !['ready', 'trash'].includes(row.state)).length ?? 0)
   const recordings = $derived(list?.meetings.filter(row => row.state !== 'trash') ?? [])
+  const mergeable = $derived(recordings.filter(row => row.state === 'ready' && row.audio))
   const tags = $derived(distinctTags(recordings.flatMap(row => row.tags ?? [])))
+  const tagCatalog = $derived(distinctTags([...tags, ...Object.values(snapshot.event_tags ?? {}).flat()]))
+  async function changeTags(action: string, fields: Record<string, unknown>) {
+    await api.call(action, { ...fields, version: list?.tagState?.version })
+    await refresh()
+  }
+  async function renameTag(old: string, next: string) {
+    await changeTags('renameRecordingTag', { old, new: next })
+    selectedTags = distinctTags(selectedTags.map(tag => tagKey(tag) === tagKey(old) ? next : tag))
+  }
+  const setTagColor = (tag: string, color: TagColor) => changeTags('setTagColor', { tag, color })
   const external = $derived(!!list?.profile?.calendar_accounts?.some(item => item.calendar_connected !== false && item.calendar_plugin_available))
   const writable = (event: Meeting) => snapshot.calendars.some(item => item.account === event.account &&
     item.id === event.calendar && item.connected !== false && item.writable)
@@ -121,9 +134,13 @@
   })
   function saveSettings(values: Settings) {
     const { model, locale: language, calendar_zone, theme: appearance, audio_input, audio_output,
+      dictation_model, dictation_language, dictation_languages,
       dictation_dictionary, dictation_hold, dictation_hotkey, dictation_signal, dictation_widget, dictation_copy, ...calendar } = values
     if (audio_input !== undefined) prefs.input = audio_input
     if (audio_output !== undefined) prefs.output = audio_output
+    if (dictation_model !== undefined) prefs.dictation_model = dictation_model
+    if (dictation_language !== undefined) prefs.dictation_language = dictation_language
+    if (dictation_languages !== undefined) prefs.dictation_languages = dictation_languages
     if (dictation_dictionary !== undefined) prefs.dictionary = dictation_dictionary
     if (dictation_hold !== undefined) prefs.hold = dictation_hold
     if (dictation_hotkey !== undefined) prefs.shortcut = dictation_hotkey
@@ -291,7 +308,9 @@
             sourceColor={snapshot.settings.calendar_colors?.[key] ?? event.color}
             alternate={detailMode === 'side' ? 'dialog' : 'side'}
             switchView={() => { layout.detailMode = detailMode === 'side' ? 'dialog' : 'side' }}
-            close={() => { selectedEvent = undefined }} tags={[]}
+            close={() => { selectedEvent = undefined }} tags={snapshot.event_tags?.[event.id] ?? []}
+            allTags={tagCatalog} tagColors={snapshot.tag_colors} {renameTag} {setTagColor}
+            saveTags={list?.tagState ? tags => changeTags('setEventTags', { id: event.id, tags }) : undefined}
             recordMeeting={start ? async () => { start?.(event, true); selectedEvent = undefined } : undefined}
             upload={start ? () => { start?.(event, false); selectedEvent = undefined } : undefined}
             copyEvent={() => { eventAction = 'copy' }}
@@ -329,17 +348,20 @@
             editTags={ready ? () => open(item.id, false, 'tags') : undefined}
             exportFiles={ready ? () => open(item.id, false, 'export') : undefined}
             summarize={ready ? () => open(item.id, true, 'summary') : undefined}
+            merge={ready && entry?.audio && mergeable.length > 1 ? () => { mergeTarget = item } : undefined}
             discard={ready ? () => open(item.id, false, 'trash') : undefined}
             cancelJob={entry && ['queued', 'running'].includes(entry.state) ? () => action(entry, 'cancel') : undefined}
             transcribe={entry && ['cancelled', 'failed'].includes(entry.state) ? () => action(entry, 'retry') : undefined} {words} {locale} {act} disabled={editLocked}
-            tags={snapshot.recording_tags?.[item.id]} active={item.id === (current?.id ?? queueId)}
+            tags={snapshot.recording_tags?.[item.id]} tagColors={snapshot.tag_colors} active={item.id === (current?.id ?? queueId)}
             issue={list?.issues?.[item.id] === 'conflict' ? words.archiveNamed : undefined}
             select={() => open(item.id)} />
         {/if}
       {/snippet}
         {#if list && current}
           {#key current}
-            <ArchiveDocument initial={current} {intent} {api} configure={() => go('aiAgents')} {summary} {tags} {request} {list} {locale} {words} {web} {events}
+            <ArchiveDocument initial={current} {intent} {api} configure={() => go('aiAgents')} {summary} tags={tagCatalog}
+              renameTag={list.tagState ? renameTag : undefined} setTagColor={list.tagState ? setTagColor : undefined}
+              colors={snapshot.tag_colors} {request} {list} {locale} {words} {web} {events}
               lock={value => { editing = value }} {refresh} back={() => { current = undefined }} queued={() => go('inbox')} />
           {/key}
         {:else if queued}
@@ -372,6 +394,17 @@
   {/if}
 </Workspace>
 
+{#if mergeTarget}
+  <MergeDialog {mergeTarget} jobs={mergeable.map(archiveJob)} {words} {locale} close={() => { mergeTarget = undefined }}
+    submit={async (ids, title) => {
+      const revisions = ids.map(id => mergeable.find(item => item.id === id)?.revision)
+      const result = await api.call<{ id: string }>('mergeRecordings', { ids, title, revisions })
+      query = from = to = filter = ''
+      selectedTags = []
+      await refresh()
+      await open(result.id)
+    }} />
+{/if}
 {#if dictation}
   <Modal title={words.dictation} label={words.close} close={() => { dictation = false }}>
     <PcmProbe quick {api} {words} input={prefs.input} output={prefs.output}

@@ -26,7 +26,7 @@ from .calendar import (
 from .calendar_plugins import CalendarPlugins, calendar_access
 from .calendar_sync import CalendarSync, calendar_connected
 from .detection import CLIENTS, MODES, Detection
-from .dictation_input import dictation_terms
+from .dictation_input import dictation_terms, validate_languages
 from .dictation_models import catalog as dictation_catalog
 from .google import save_secret, secret
 from .meeting_data import (
@@ -323,14 +323,9 @@ class MeetingCommands(CalendarCommands):
                 raise ValueError("Choose a dictation model from the catalog.")
         if "dictation_dictionary" in values:
             dictation_terms(values["dictation_dictionary"])
-        language = values.get("dictation_language", "")
-        if not isinstance(language, str) or not re.fullmatch(r"(?:[a-z]{2,3}|auto)?", language):
-            raise ValueError("Choose a valid dictation language.")
-        languages = values.get("dictation_languages", [])
-        if not isinstance(languages, list) or len(languages) > 12 or any(
-            not isinstance(lang, str) or not re.fullmatch(r"[a-z]{2,3}", lang) for lang in languages
-        ):
-            raise ValueError("Use up to 12 two- or three-letter language codes.")
+        validate_languages(
+            values.get("dictation_language", ""), values.get("dictation_languages", []),
+        )
         port = values.get("obs_port", 4455)
         if not isinstance(port, int) or not 1 <= port <= 65535:
             raise ValueError("OBS WebSocket port must be between 1 and 65535.")

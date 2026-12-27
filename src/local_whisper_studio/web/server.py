@@ -29,6 +29,7 @@ class WebServer(ProcessingServer):
         self.public = public
         self.integrations = integrations
         self.profile = getattr(integrations, "profile", None)
+        self.detector = self.dictation_model = self.dictation_key = None
         self.archive = Archive(self, repo)
         self.archive.worker.start()
 
@@ -42,16 +43,38 @@ class WebServer(ProcessingServer):
     def dictate(self, data):
         import numpy as np
 
-        from ..desktop.dictation_input import DictationGlossary, dictation_terms
-        from ..desktop.dictation_stream import Utterances
+        from ..desktop.dictation_input import DictationGlossary, dictation_terms, validate_languages
+        from ..desktop.dictation_models import catalog, model_path
+        from ..desktop.dictation_stream import CpuModel, start_recognition
+        from ..settings import MODELS_DIR
 
         pcm = np.frombuffer(b64decode(data["pcm"], validate=True), dtype="<f4")
         if not 0 < pcm.size <= 16_000 * 11 or not np.isfinite(pcm).all():
             raise ValueError
         glossary = DictationGlossary(dictation_terms(data.get("dictionary", "")))
+        validate_languages(data.get("language", ""), data.get("languages", []))
         with self.live_lock:
-            self.load_live_model()
-            phrase = Utterances(self.live_model)
+            available = catalog(MODELS_DIR)
+            ready = [key for key, model in available.items()
+                     if model.role == "dictation" and model.ready(model_path(MODELS_DIR, key))]
+            name = data.get("model") or (ready[0] if ready else None)
+            if name not in ready:
+                raise ValueError("Dictation model unavailable")
+
+            def load(key):
+                if key == ready[0]:
+                    self.load_live_model()
+                    return self.live_model
+                if key != self.dictation_key:
+                    self.dictation_model = CpuModel(
+                        model_path(MODELS_DIR, key), available[key], from_bytes=True,
+                    )
+                    self.dictation_key = key
+                return self.dictation_model
+
+            phrase, _, self.detector = start_recognition(
+                MODELS_DIR, available, name, data, self.detector, load,
+            )
             phrase.feed(pcm)
             return "".join(glossary.split(phrase.finish(), final=True, stable=0))
 

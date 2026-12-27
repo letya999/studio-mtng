@@ -33,6 +33,7 @@
   import { calendarData, loadCalendarLayout, gridZones, type CalendarLayout } from './features/calendar/layout'
   import type { SettingsSection } from './features/settings/sections'
   import TranscriptView from './features/library/TranscriptView.svelte'
+  import MergeDialog from './features/library/MergeDialog.svelte'
   import SummaryDialog from './features/library/SummaryDialog.svelte'
   import Archive from './Archive.svelte'
 
@@ -86,12 +87,6 @@
   let deleteTarget = $state<DeleteTarget>()
   let deleteSource = $state(false)
   let mergeTarget = $state<Job>()
-  let mergeOtherId = $state('')
-  let mergeTitle = $state('')
-  let mergeReversed = $state(false)
-  let merging = $state(false)
-  let mergeProblem = $state('')
-  const mergeOther = $derived(snapshot.jobs.find((job) => job.id === mergeOtherId))
   let renameTarget = $state<Job>()
   let renameTitle = $state('')
   let summaryTarget = $state<Job>()
@@ -618,28 +613,14 @@
     finally { deleting = false }
   }
 
-  function askMerge(job: Job) {
-    mergeTarget = job
-    mergeOtherId = mergeProblem = ''
-    mergeTitle = (job.title + ' · ' + words.mergedTitleSuffix).slice(0, 300)
-    mergeReversed = false
-  }
-
-  async function mergeSelected() {
-    if (!api || !mergeTarget || !mergeOther?.result || merging) return
-    merging = true
-    mergeProblem = ''
-    try {
-      const ids = [mergeTarget.id, mergeOther.id]
-      const id = await api.call<string>('mergeRecordings', { ids: mergeReversed ? ids.reverse() : ids, title: mergeTitle })
-      mergeTarget = undefined
-      query = from = to = filterCalendar = ''
-      selectedTags = []
-      await refresh()
-      await showTranscript(id)
-      notice(words.mergedRecordings)
-    } catch (error) { mergeProblem = String((error as Error).message ?? error) }
-    finally { merging = false }
+  async function mergeSelected(ids: string[], title: string) {
+    if (!api) return
+    const id = await api.call<string>('mergeRecordings', { ids, title })
+    query = from = to = filterCalendar = ''
+    selectedTags = []
+    await refresh()
+    await showTranscript(id)
+    notice(words.mergedRecordings)
   }
 </script>
 
@@ -780,7 +761,7 @@
                 summarize={() => { summaryTarget = item }} remove={() => askDelete(item, task)}
                 transcribe={() => showDraft(item.id)} rename={() => askRename(item)}
                 discard={canDiscard(item) ? () => askDelete(item, undefined, true) : undefined}
-                merge={section === 'library' && snapshot.jobs.length > 1 ? () => askMerge(item) : undefined}
+                merge={section === 'library' && snapshot.jobs.length > 1 ? () => { mergeTarget = item } : undefined}
                 editAssociation={section === 'library' ? () => void act(() => showDraft(item.id, '', true)) : undefined}
                 exportFiles={section === 'library' ? () => openRecordingExport(item) : undefined}
                 editTags={section === 'library' ? () => { tagTarget = item } : undefined} />
@@ -794,7 +775,7 @@
                   summarize={() => { summaryTarget = content!.job }}
                   removeTranscript={() => askDelete(content!.job)} rename={() => askRename(content!.job)}
                   discard={canDiscard(content.job) ? () => askDelete(content!.job, undefined, true) : undefined}
-                  merge={snapshot.jobs.length > 1 ? () => askMerge(content!.job) : undefined}
+                  merge={snapshot.jobs.length > 1 ? () => { mergeTarget = content!.job } : undefined}
                   openPart={(id) => void act(() => showTranscript(id))}
                   retry={() => void act(() => showDraft(content!.job.id))}
                   settings={(subsection) => go('settings', subsection)} updated={async (id = content?.job.id) => {
@@ -893,43 +874,8 @@
 {/if}
 
 {#if mergeTarget && api}
-  <Modal title={words.mergeRecordings} label={words.close}
-    close={() => { if (!merging) mergeTarget = undefined }}>
-    <form class="stack" onsubmit={(event) => { event.preventDefault(); void mergeSelected() }}>
-      <p class="muted">{words.mergeRecordingsDetail}</p>
-      <label class="field">{words.mergeSecondPart}
-        <select bind:value={mergeOtherId} disabled={merging}>
-          <option value="">{words.chooseRecording}</option>
-          {#each snapshot.jobs.filter((job) => job.id !== mergeTarget?.id) as part (part.id)}
-            <option value={part.id}>{part.title} · {shortDate(part.started, locale)}{part.result ? '' : ' · ' + words.transcribe}</option>
-          {/each}
-        </select>
-      </label>
-      {#if mergeOther}
-        <div class="row spread">
-          <div class="stack">
-            <small class="muted">{words.mergeOrder}</small>
-            <ol><li>{mergeReversed ? mergeOther.title : mergeTarget.title}</li>
-              <li>{mergeReversed ? mergeTarget.title : mergeOther.title}</li></ol>
-          </div>
-          <Button onclick={() => { mergeReversed = !mergeReversed }} disabled={merging}>{words.swapMergeOrder}</Button>
-        </div>
-        {#if !mergeOther.result && ['inbox', 'cancelled', 'failed'].includes(mergeOther.state)}
-          <Button onclick={() => {
-            const id = mergeOther!.id
-            mergeTarget = undefined
-            void act(() => showDraft(id))
-          }}>{words.transcribe}</Button>
-        {/if}
-      {/if}
-      <label class="field">{words.title}<input bind:value={mergeTitle} maxlength="300" disabled={merging} required /></label>
-      {#if mergeProblem}<p role="alert" class="transcript-danger">{mergeProblem}</p>{/if}
-      <div class="modal-footer">
-        <Button onclick={() => { mergeTarget = undefined }} disabled={merging}>{words.cancel}</Button>
-        <Button type="submit" tone="primary" disabled={merging || !mergeOther?.result || !mergeTitle.trim()}>{words.mergeRecordings}</Button>
-      </div>
-    </form>
-  </Modal>
+  <MergeDialog {mergeTarget} jobs={snapshot.jobs} {words} {locale} close={() => { mergeTarget = undefined }}
+    submit={mergeSelected} transcribe={id => void act(() => showDraft(id))} />
 {/if}
 
 {#if summaryTarget && api}

@@ -37,7 +37,13 @@
   async function saveOption(values: Partial<Preferences>) {
     busy = true
     error = ''
-    try { await save(values) }
+    try {
+      const codes = values.dictation_languages
+      if (codes && (codes.length > 12 || codes.some(code => !/^[a-z]{2,3}$/.test(code)))) {
+        throw new Error(words.dictationLanguageError)
+      }
+      await save(values)
+    }
     catch (reason) { error = (reason as Error).message }
     finally { busy = false }
   }
@@ -56,25 +62,7 @@
         {#each choices as [mode, label] (mode)}<option value={mode}>{words[label as keyof Words] ?? label}</option>{/each}
       </select>
     </label>
-    <label class="field">{words.dictationSpeechLanguage}
-      <select value={settings.dictation_language ?? ''} disabled={busy}
-        onchange={(event) => void saveOption({ dictation_language: event.currentTarget.value })}>
-        <option value="">{words.dictationModelDefault}</option>
-        <option value="auto">{words.automatic}</option>
-        {#each languages as language (language)}<option value={language}>{displayLanguages.of(language)}</option>{/each}
-      </select>
-    </label>
   </div>
-  {#if settings.dictation_language === 'auto'}
-    {#if !detectorReady}<p class="muted small">{words.dictationAutoHint}</p>{/if}
-    <form class="row wrap" onsubmit={(event) => {
-      event.preventDefault()
-      void saveOption({ dictation_languages: [...new Set(preferred.toLowerCase().split(/[\s,]+/).filter(Boolean))] })
-    }}>
-      <label class="field">{words.dictationPreferredLanguages}<input bind:value={preferred} maxlength="60" placeholder="ru, en" /></label>
-      <Button type="submit" disabled={busy}>{words.save}</Button>
-    </form>
-  {/if}
   <form class="form" onsubmit={(event) => {
     event.preventDefault()
     void saveOption({ dictation_hotkey: shortcut.trim(), dictation_hold: hold })
@@ -103,9 +91,24 @@
       <label class="check"><input type="checkbox" checked={!!settings.dictation_hold} disabled={busy || disabled}
         onchange={event => void saveOption({ dictation_hold: event.currentTarget.checked })} />{words.dictationHold}</label>
     {/if}
-    {#if languages.length}
-      <p class="muted small">{words.dictationSpeechLanguage} · {languages.map(language => displayLanguages.of(language)).join(', ')}</p>
-    {/if}
+  {/if}
+  <label class="field">{words.dictationSpeechLanguage}
+    <select value={settings.dictation_language ?? ''} disabled={busy || disabled}
+      onchange={(event) => void saveOption({ dictation_language: event.currentTarget.value })}>
+      <option value="">{words.dictationModelDefault}</option>
+      <option value="auto">{words.automatic}</option>
+      {#each languages as language (language)}<option value={language}>{displayLanguages.of(language)}</option>{/each}
+    </select>
+  </label>
+  {#if settings.dictation_language === 'auto'}
+    {#if !detectorReady}<p class="muted small">{'choose' in api ? words.dictationAutoHint : words.webDictationAutoHint}</p>{/if}
+    <form class="row wrap" onsubmit={(event) => {
+      event.preventDefault()
+      void saveOption({ dictation_languages: [...new Set(preferred.toLowerCase().split(/[\s,]+/).filter(Boolean))] })
+    }}>
+      <label class="field">{words.dictationPreferredLanguages}<input bind:value={preferred} maxlength="60" placeholder="ru, en" /></label>
+      <Button type="submit" disabled={busy || disabled}>{words.save}</Button>
+    </form>
   {/if}
   <details>
     <summary>{words.dictationDictionary}</summary>

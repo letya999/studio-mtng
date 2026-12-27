@@ -336,6 +336,8 @@ export const russianMessages: Words = {
   dictationShortcutConflict: "Это сочетание уже занято. Прежнее сочетание продолжает работать.",
   dictationSpeechLanguage: "Язык диктовки",
   dictationPreferredLanguages: "Предпочтительные языки",
+  webDictationAutoHint: "Для автоопределения нужен Whisper Tiny на сервере. Пока он не установлен, используется первый поддерживаемый язык из списка.",
+  dictationLanguageError: "Укажите до 12 кодов языков из двух или трёх букв, например ru, en.",
   dictationAutoHint: "Установите Whisper Tiny в разделе «Модели», чтобы режим «Авто» определял язык речи.",
   dictationModelDefault: "По умолчанию для модели",
   modelCatalogRefresh: "Обновить каталог",

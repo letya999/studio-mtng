@@ -97,7 +97,7 @@
           {#if alternate === 'side'}<PanelRight />{words.meetingInPanel}
           {:else}<SquareArrowOutUpRight />{words.meetingInDialog}{/if}
         </button>
-        {#if api}<button type="button" role="menuitem" tabindex="-1" onclick={() => { editingTags = true }}>
+        {#if saveTags}<button type="button" role="menuitem" tabindex="-1" onclick={() => { editingTags = true }}>
           <Pencil />{words.editMeetingTags}
         </button>{/if}
         {#if event && eventAction && event.href !== conference?.href}

@@ -1,5 +1,5 @@
 import { reviewWasm } from '../../../shared/pluginReview'
-import type { StudioPluginPreview, Job, Meeting, Model, Preferences as Settings, Snapshot, SummarySettings, WorkspaceApi } from '../../../shared/contracts'
+import type { StudioPluginPreview, Job, Meeting, Model, Preferences as Settings, Snapshot, SummarySettings, TagColor, WorkspaceApi } from '../../../shared/contracts'
 import { emptySnapshot } from '../../shared/snapshot'
 import type { Words } from '../../../shared/i18n'
 
@@ -21,6 +21,7 @@ export type Listing = {
     'google_authorizing' | 'google_oauth_path' | 'oauthRedirect' | 'authFailed' | 'events'> &
     { calendar_drive?: Settings['calendar_drive'] }
   events?: Meeting[]; defaultModel?: string
+  tagState?: { events: Record<string, string[]>; colors: Record<string, TagColor>; version: number }
   models?: (Omit<Model, 'path' | 'downloading' | 'quantization'> & { quantization?: string | null })[]
   meetings: Row[]; free: number; issues?: Record<string, string>
   services?: { provider?: string; calendar: boolean; folder?: string }
@@ -147,6 +148,8 @@ export function workspaceApi(request: Request, words: Words, prefs: Preferences,
   return {
     async call<T>(name: string, fields: Record<string, unknown> = {}) {
       try {
+        if (name === 'dictate') return await request<T>(name, { ...fields, model: prefs.dictation_model,
+          language: prefs.dictation_language, languages: prefs.dictation_languages })
         if (name === 'importPromptFolder') return await importPrompts(request) as T
         if (name === 'importHistory') return await importHistory(request) as T
         if (name === 'previewStudioPlugin') return await pluginPreview(request, fields) as T
@@ -201,7 +204,7 @@ export function installed(list?: Listing) {
     ['russian', 'fast_russian', 'multilingual'].includes(m.role)).map(m => m.id) ?? []
 }
 
-export type Preferences = {
+export type Preferences = Pick<Settings, 'dictation_model' | 'dictation_language' | 'dictation_languages'> & {
   calendar?: Pick<Settings, 'calendar_poll' | 'calendar_labels' | 'calendar_colors' | 'calendar_zones' | 'account_labels'>
   paused?: Record<string, boolean>
   output?: string; dictionary?: string; panelAuto?: boolean; hideOnShare?: boolean
@@ -237,10 +240,15 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
     { id: row.id, status: 'ready' as const, available: true, path: null, updated_at: '' },
   ]))
   state.recording_tags = Object.fromEntries(meetings.map(row => [row.id, row.tags ?? []]))
+  state.event_tags = list?.tagState?.events ?? {}
+  const colors = list?.tagState?.colors ?? {}
+  const all = [...Object.values(state.event_tags), ...Object.values(state.recording_tags)].flat()
+  state.tag_colors = Object.fromEntries(all.map(tag => [tag, colors[tag.toLowerCase()]]))
   const names: Record<string, string> = { studio: 'Studio Meeting' }
   if (list?.services?.calendar) names.web = 'Google Calendar'
   state.settings = { ...prefs.calendar, audio_input: prefs.input, audio_output: prefs.output,
-    dictation_dictionary: prefs.dictionary, dictation_hold: prefs.hold, dictation_hotkey: prefs.shortcut,
+    dictation_language: prefs.dictation_language, dictation_languages: prefs.dictation_languages,
+    dictation_model: prefs.dictation_model, dictation_dictionary: prefs.dictionary, dictation_hold: prefs.hold, dictation_hotkey: prefs.shortcut,
     dictation_widget: prefs.widget, dictation_copy: prefs.autoCopy, dictation_signal: prefs.signal,
     ...settings, model: prefs.model || list?.defaultModel }
   state.calendar_accounts = Object.entries(names).map(([id, name]) => ({

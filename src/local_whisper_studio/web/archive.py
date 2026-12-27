@@ -12,6 +12,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
+from ..desktop.meeting_data import merged_lines
 from ..desktop.model_manager import model_catalog
 from ..desktop.processing_server import MODELS
 from ..desktop.remote import digest
@@ -76,6 +77,7 @@ class Archive:
         self.stages = {}
         self.journal = deque(maxlen=2000)
         self.log_lock = Lock()
+        self.merge_lock = Lock()
         self.log("server.started")
         self.refresh_models()
 
@@ -110,7 +112,7 @@ class Archive:
         return path
 
     def publish(self, row, data):
-        if (row["edited"] or row["audio"] != data["audio"]
+        if (row["edited"] or row["audio"] != data.get("audio", "")
                 or row["state"] in {"trash", "cancelled"}):
             raise Conflict
         segments = lines(data["segments"])
@@ -167,6 +169,9 @@ class Archive:
             "audio": audio, "original": original, "ext": ext if original else "",
             "segments": [], "summary": "", "duration": 0, "edited": False, **metadata(data, {}),
         }
+        if item["event"] and "tags" not in data:
+            with self.repo.transaction() as run:
+                item["tags"] = workspace.tag_state(run)["events"].get(item["event"], [])
         if imported:
             return self.publish({**item, "imported": True}, data)
         row = self.repo.save(item)
@@ -184,8 +189,17 @@ class Archive:
                     row["stage"] = self.stages.get(row["id"])
             with self.repo.transaction() as run:
                 events = workspace.records(run, "calendar")
+                tags = workspace.tag_state(run)
             return {"meetings": meetings, "free": shutil.disk_usage(self.server.root).free,
-                    "events": events, "models": self.models, "defaultModel": DEFAULT_MODEL}
+                    "events": events, "tagState": tags, "models": self.models,
+                    "defaultModel": DEFAULT_MODEL}
+        if action == "mergeRecordings":
+            if not self.merge_lock.acquire(blocking=False):
+                raise Conflict
+            try:
+                return self.merge(data)
+            finally:
+                self.merge_lock.release()
         if action in workspace.COMMANDS:
             return workspace.command(self.repo, action, data)
         if action == "import":
@@ -242,6 +256,61 @@ class Archive:
                 "excerpt": row.get("excerpt", False) and data["summary"] == row["summary"],
             })
         raise ValueError("Invalid action")
+
+    def merge(self, data):
+        ids = data["ids"]
+        if not isinstance(ids, list) or len(ids) != 2 or ids[0] == ids[1]:
+            raise ValueError
+        title = workspace.required(data["title"], 300)
+        parts = [self.repo.get(identifier(key)) for key in ids]
+        if any(p["state"] != "ready" or not p["audio"] for p in parts):
+            raise ValueError
+        if data["revisions"] != [p["revision"] for p in parts]:
+            raise Conflict
+        segments, groups = [], {}
+        ffmpeg = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-protocol_whitelist", "file"]
+        pcm = ["-f", "s16le", "-ar", "16000", "-ac", "1"]
+        with TemporaryDirectory(dir=self.server.root) as folder:
+            raw = Path(folder) / "combined.pcm"
+            output = Path(folder) / "combined.flac"
+            # Measure decoded samples. A transcript can end before the audio does.
+            with raw.open("wb") as stream:
+                for part in parts:
+                    source = self.media(part["audio"], "audio")
+                    start = stream.tell()
+                    offset = start / 32000
+                    limit = min(604800 * 32000 - stream.tell(),
+                                (shutil.disk_usage(folder).free - 1024**3 - stream.tell()) // 2)
+                    if limit <= 0:
+                        raise ValueError
+                    subprocess.run([
+                        *ffmpeg, "-f", "flac", "-i", str(source), "-map", "0:a:0",
+                        *pcm, "-fs", str(limit), "pipe:1",
+                    ], check=True, stdout=stream, stderr=subprocess.DEVNULL, timeout=180)
+                    duration = stream.tell() / 32000
+                    if duration <= offset or stream.tell() - start >= limit:
+                        raise ValueError
+                    segments.extend(merged_lines(
+                        part["id"], part["segments"], offset, duration, groups,
+                    ))
+            segments = lines(segments)
+            subprocess.run([*ffmpeg, *pcm, "-i", str(raw), str(output)], check=True,
+                           stderr=subprocess.DEVNULL, timeout=180)
+            if not all(self.repo.current(p) for p in parts):
+                raise Conflict
+            audio = digest(output)
+            output.replace(self.server.root / (audio + ".flac"))
+        events = {p["event"] for p in parts if p.get("event")}
+        result = self.repo.save({
+            "id": uuid4().hex, "title": title, "started": min(p["started"] for p in parts),
+            "model": parts[0]["model"], "speakers": 0, "state": "ready", "revision": 0,
+            "audio": audio, "original": "", "ext": "", "segments": segments,
+            "duration": duration, "summary": highlights(segments), "excerpt": True,
+            "edited": True, "event": events.pop() if len(events) == 1 else "",
+            "tags": [], "notes": "", "attendees": parts[0].get("attendees", ""),
+        })
+        self.log("recordingsMerged", job=result["id"])
+        return {"id": result["id"]}
 
     def convert(self, row):
         source = self.media(row["original"], "video")

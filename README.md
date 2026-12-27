@@ -99,7 +99,8 @@ Browser audio device preferences and the dictation dictionary stay in that brows
 
 In **Meeting recording**, test the microphone and playback device and set
 transcription defaults. You can still choose a model for each recording.
-The **Dictation** test shortcut works only on that page. Only the explicit
+In **Dictation**, select a language or set the preferred languages for automatic
+selection. The test shortcut works only on that page. Only the explicit
 transcription button sends the sample to the server. **Storage** shows
 the server address, free space and a link to the trash.
 
@@ -109,6 +110,9 @@ server clears the worker log. The optional 30-minute dictation trace keeps
 new phrases in memory only, separate from the JSON export.
 
 The recording menu opens tags, meeting links, exports and the summary dialog.
+Change tag names and colors across calendar events and recordings. To combine
+two completed recordings with audio, choose **Merge recordings** from the first
+recording's menu. Both originals are kept.
 In **People**, open a profile to listen to assigned passages with available audio.
 **Prompts** imports Markdown and text files directly inside the chosen folder.
 The server catalog shows installed and missing models. Its volume is read-only.

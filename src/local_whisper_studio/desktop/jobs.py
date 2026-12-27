@@ -25,6 +25,7 @@ from .job_inference import JobInference
 from .media_files import (
     media_stem,
 )
+from .meeting_data import merged_lines
 from .model_manager import SPEECH_MODELS, ModelManager
 from .queue_worker import work
 from .recordings import Recordings
@@ -293,12 +294,12 @@ class Jobs:
                     if frames / 16000 <= offset:
                         raise ValueError(f"Audio is empty for {job['title']}.")
                     timeline.append({"id": job["id"], "title": job["title"], "start": offset})
-                    for line in part["segments"]:
-                        start = min(frames / 16000, offset + line["start"])
-                        end = min(frames / 16000, offset + line["end"])
+                    for line in merged_lines(
+                        job["id"], part["segments"], offset, frames / 16000, groups,
+                    ):
+                        start, end = line["start"], line["end"]
                         person = line.get("person_id")
-                        group = person or (job["id"], line["speaker_id"], line["speaker"])
-                        label = groups.setdefault(group, f"SPEAKER_{len(groups):02d}")
+                        label = line["speaker_id"]
                         names[label] = line["speaker"]
                         if person:
                             edits[str(len(segments))] = {"person_id": person}

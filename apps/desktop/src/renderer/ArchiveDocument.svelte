@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { ArrowLeft, Check, Copy, Download, History, Pencil, Trash2 } from '@lucide/svelte'
-  import type { Locale, Meeting, Person, Segment, SummarySettings, WorkspaceApi } from '../shared/contracts'
+  import type { Locale, Meeting, Person, Segment, SummarySettings, TagColor, WorkspaceApi } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
   import AudioPlayer from './shared/ui/AudioPlayer.svelte'
   import Button from './shared/ui/Button.svelte'
   import Markdown from './shared/ui/Markdown.svelte'
   import Modal from './shared/ui/Modal.svelte'
   import RichMarkdownEditor from './shared/ui/RichMarkdownEditor.svelte'
+  import RecordingTags from './entities/recording/RecordingTags.svelte'
   import TagPicker from './entities/recording/TagPicker.svelte'
   import SummaryDialog from './features/library/SummaryDialog.svelte'
   import TranscriptPane from './features/library/TranscriptPane.svelte'
@@ -16,7 +17,9 @@
     type Document, type DocumentAction, type Listing, type Request } from './features/archive/client'
   import { clockText } from './shared/duration'
 
-  let { initial, intent, api, configure, list, events, tags, request, words, locale, web, summary = false, back, refresh, lock, queued }: {
+  let { initial, intent, api, configure, list, events, tags, renameTag, colors, setTagColor, request, words, locale, web, summary = false, back, refresh, lock, queued }: {
+    renameTag?: (old: string, next: string) => Promise<void>; colors?: Record<string, TagColor>
+    setTagColor?: (tag: string, color: TagColor) => Promise<void>
     api: WorkspaceApi; configure: () => void
     initial: Document; intent?: DocumentAction; summary?: boolean; list: Listing; events: Meeting[]; tags: string[]; request: Request
     words: Words; locale: Locale; web: boolean; back: () => void; refresh: () => Promise<void>
@@ -110,6 +113,13 @@
   function save(fields: Partial<Document>, propagate = false) {
     return run(() => update('save', { ...current, ...fields }), propagate)
   }
+  async function rename(old: string, next: string) {
+    await run(async () => {
+      await renameTag?.(old, next)
+      current = await request<Document>('get', { id: current.id })
+      versions = undefined
+    }, true)
+  }
   async function assign(indexes: number[], choice: SpeakerChoice) {
     await run(async () => {
       let person: Person | undefined
@@ -193,8 +203,8 @@
     <h2>{current.title}</h2>
     <div class="muted row wrap small">
       <span>{new Date(current.started).toLocaleString(locale)} · {clockText(current.duration)} · {current.model}</span>
-      <TagPicker options={tags} value={current.tags ?? []} {words} label={words.editRecordingTags}
-        save={value => save({ tags: value }, true)} />
+      <RecordingTags allTags={tags} tags={current.tags ?? []} {words} {colors}
+        setColor={setTagColor} renameTag={renameTag ? rename : undefined} saveTags={value => save({ tags: value }, true)} />
     </div>
     {#if current.attendees}<p class="muted small">{words.attendees} · {current.attendees}</p>{/if}
     {#if !current.audio}
@@ -321,7 +331,7 @@
 {/if}
 {#if tagDialog}
   <Modal title={words.editRecordingTags} label={words.close} close={() => { if (!busy) tagDialog = false }}>
-    <TagPicker options={tags} value={current.tags ?? []} {words} label={words.editRecordingTags}
+    <TagPicker options={tags} value={current.tags ?? []} {words} {colors} rename={renameTag ? rename : undefined} label={words.editRecordingTags}
       save={value => save({ tags: value }, true)} dismiss={() => { tagDialog = false }} />
   </Modal>
 {/if}

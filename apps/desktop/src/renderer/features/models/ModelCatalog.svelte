@@ -100,7 +100,7 @@
           {/if}
         </div>
         <span class:ok={model.ready} class="pill">{model.downloading ? words.downloading : model.ready ? words.installed : words.absent}</span>
-        {#if !selectable && model.role === 'dictation'}
+        {#if model.role === 'dictation'}
           <label class="check"><input type="radio" name="dictation-model" disabled={!model.ready || model.downloading}
             checked={dictationModel === model.id} onchange={() => {
               if (api) void act(() => api.call('preferences', { values: { dictation_model: model.id } }))

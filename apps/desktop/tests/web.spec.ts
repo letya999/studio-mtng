@@ -439,6 +439,7 @@ test('audio test detects a silent cable, keeps a quiet microphone sample and sen
   await page.route('**/api/list', route => route.fulfill({ json: { meetings: [], free: 1024 } }))
   await page.route('**/api/dictate', route => {
     requests++
+    expect(route.request().postDataJSON()).toMatchObject({ language: 'auto', languages: ['ru', 'en'] })
     const pcm = Buffer.from(route.request().postDataJSON().pcm, 'base64')
     expect(pcm.length).toBeGreaterThan(0)
     return route.fulfill({ json: 'Test phrase' })
@@ -449,6 +450,13 @@ test('audio test detects a silent cable, keeps a quiet microphone sample and sen
   await button(words.diagnostics).click()
   await page.getByRole('checkbox', { name: words.dictationTrace }).check()
   await button(words.dictationSetup).click()
+  await page.getByRole('combobox', { name: words.dictationSpeechLanguage, exact: true }).selectOption('auto')
+  await expect(page.getByText(words.webDictationAutoHint)).toBeVisible()
+  await page.getByLabel(words.dictationPreferredLanguages).fill('invalid')
+  await button(words.save).click()
+  await expect(page.getByRole('alert')).toHaveText(words.dictationLanguageError)
+  await page.getByLabel(words.dictationPreferredLanguages).fill('ru, en, ru')
+  await button(words.save).click()
   await button(words.audioTestOutput).click()
   await expect(page.getByText(words.audioPlayed)).toBeVisible()
   await button(words.pcmStart).click()

@@ -111,6 +111,16 @@ def attach_materials(
             if job.get(key):
                 event[key] = job[key]
 
+def merged_lines(key, segments, offset, stop, groups):
+    for line in segments:
+        group = line.get("person_id") or (key, line.get("speaker_id"), line["speaker"])
+        label = groups.setdefault(group, f"SPEAKER_{len(groups):02d}")
+        yield {
+            **line, "speaker_id": label, "start": min(stop, offset + line["start"]),
+            "end": min(stop, offset + line["end"]),
+        }
+
+
 def clean_tags(tags: list[str]) -> list[str]:
     if not isinstance(tags, list) or len(tags) > 20:
         raise ValueError("Provide up to 20 tags.")

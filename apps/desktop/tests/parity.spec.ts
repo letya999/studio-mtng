@@ -60,6 +60,7 @@ test('desktop and browser expose each workspace and every settings destination',
         for (const name of [w.audioTestOutput, w.pcmStart]) await expect(button(app, name)).toBeVisible()
       }
       if (id === 'dictationSetup') {
+        await expect(pane.getByRole('combobox', { name: w.dictationSpeechLanguage, exact: true })).toBeVisible()
         await expect(pane.getByLabel(w.dictationSignal)).toBeVisible()
         await expect(pane.getByRole('combobox', { name: w.dictationDelivery, exact: true })).toBeVisible()
         await expect(pane.getByLabel(w.dictationButton)).toBeVisible()
@@ -204,4 +205,61 @@ test('web prompt folder import skips hidden, unrelated, nested and duplicate fil
   await button(page, w.importPromptFolder).click()
   await expect(page.getByText(w.skippedPrompts.replace('{count}', '1'), { exact: false })).toBeVisible()
   expect(prompts).toEqual([{ id: 'saved', name: 'Decisions', body: 'Focus on decisions' }])
+})
+
+test('web edits tag names and colors, and merges two ready recordings in the requested order', async ({ page }) => {
+  const first = { id: 'a'.repeat(32), state: 'ready', title: 'Part A', revision: 2, tags: ['Team'],
+    started: new Date().toISOString(), model: 'asr', audio: 'f'.repeat(64), duration: 1, summary: '',
+    segments: [{ start: 0, end: 1, speaker: 'A', text: 'Greeting' }] }
+  const second = { ...first, id: 'b'.repeat(32), title: 'Part B', revision: 4, tags: [] }
+  const rows = [first, second]
+  const tagState = { events: {}, colors: {}, version: 0 }
+  let merged: unknown
+  await page.route('**/media/**', route => route.fulfill({ contentType: 'audio/wav', body: '' }))
+  await page.route('**/api/**', route => {
+    const action = new URL(route.request().url()).pathname.slice(5)
+    const args = route.request().postDataJSON()
+    if (action === 'setTagColor') {
+      expect(args).toEqual({ tag: 'Team', color: 'sage', version: 0 })
+      tagState.colors = { team: 'sage' }
+      tagState.version++
+    }
+    if (action === 'renameRecordingTag') {
+      expect(args).toEqual({ old: 'Team', new: 'Team A', version: 1 })
+      tagState.colors = { 'team a': 'sage' }
+      tagState.version++
+      first.tags = ['Team A']
+      first.revision++
+    }
+    if (action === 'mergeRecordings') {
+      merged = args
+      rows.push({ ...first, id: 'c'.repeat(32), title: args.title, revision: 1 })
+      return route.fulfill({ json: { id: rows.at(-1)!.id } })
+    }
+    const data = { list: { ...profile, meetings: rows, tagState }, get: rows.find(item => item.id === args.id),
+      people: [], summarySettings: { prompts: [], agents: [] } }
+    return route.fulfill({ json: data[action as keyof typeof data] ?? {} })
+  })
+  await browserApp(page)
+  await nav(page, 'library').click()
+  await page.locator('.record-row').first().click()
+  await button(page, 'Team').click()
+  await button(page, w.tagSage).click()
+  await expect(button(page, 'Team')).toHaveAttribute('data-color', 'sage')
+  await button(page, w.editRecordingTags).click()
+  await button(page, w.editTag + ' · Team').click()
+  await page.getByLabel(w.newTagName).fill('Team A')
+  await button(page, w.renameTag).click()
+  await expect(page.getByRole('checkbox', { name: 'Team A' })).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(button(page, 'Team A')).toHaveAttribute('data-color', 'sage')
+  await button(page, w.rowActions).first().click()
+  await page.getByRole('menuitem', { name: w.mergeRecordings }).click()
+  await page.getByLabel(w.mergeSecondPart).selectOption(second.id)
+  await button(page, w.swapMergeOrder).click()
+  await page.getByRole('dialog').getByLabel(w.title, { exact: true }).fill('Combined')
+  await button(page, w.mergeRecordings).click()
+  await expect(page.getByRole('heading', { name: 'Combined' })).toBeVisible()
+  expect(merged).toEqual({ ids: [second.id, first.id], revisions: [4, 3], title: 'Combined' })
+  await expect(page.locator('.record-row')).toHaveCount(3)
 })

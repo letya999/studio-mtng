@@ -64,6 +64,11 @@ class Repository:
         return {**json.loads(row[0]), **json.loads(row[1])}
 
     def save(self, item):
+        with self.transaction() as run:
+            return self.write(run, item)
+
+    @staticmethod
+    def write(run, item):
         info = item.copy()
         info["people"] = sorted({s["person_id"] for s in item["segments"] if s.get("person_id")})
         previous = info["revision"]
@@ -74,18 +79,17 @@ class Repository:
         info["hasSummary"] = bool(content["summary"])
         values = (info["state"], info["revision"], json.dumps(info, ensure_ascii=False),
                   json.dumps(content, ensure_ascii=False, allow_nan=False), info["id"])
-        with self.transaction() as run:
-            if previous:
-                if item["state"] == "ready":
-                    run("""INSERT INTO revisions (id, revision, info, content)
-                        SELECT id, revision, info, content FROM meetings
-                        WHERE id=? AND revision=? AND state='ready'
-                        ON CONFLICT DO NOTHING""", (item["id"], previous))
-                cursor = run("""UPDATE meetings SET state=?, revision=?, info=?, content=?
-                    WHERE id=? AND revision=?""", (*values, previous))
-            else:
-                cursor = run("""INSERT INTO meetings (state, revision, info, content, id, started)
-                    VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""", (*values, info["started"]))
-            if cursor.rowcount != 1:
-                raise Conflict
+        if previous:
+            if item["state"] == "ready":
+                run("""INSERT INTO revisions (id, revision, info, content)
+                    SELECT id, revision, info, content FROM meetings
+                    WHERE id=? AND revision=? AND state='ready'
+                    ON CONFLICT DO NOTHING""", (item["id"], previous))
+            cursor = run("""UPDATE meetings SET state=?, revision=?, info=?, content=?
+                WHERE id=? AND revision=?""", (*values, previous))
+        else:
+            cursor = run("""INSERT INTO meetings (state, revision, info, content, id, started)
+                VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING""", (*values, info["started"]))
+        if cursor.rowcount != 1:
+            raise Conflict
         return {**info, **content}
