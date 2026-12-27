@@ -90,6 +90,7 @@ export const messages = {
   pluginsHint: "Use .stplug packages for calendars and harnesses.",
   noCalendarPlugins: "Install a calendar plugin to connect calendars.",
   noHarnessPlugins: "Install a harness plugin to add a connection type.",
+  pluginCatalog: "Available plugins",
   pluginSupplied: "Available harness packages",
   pluginFileFolder: "Open package folder",
   pluginUpdateFromStudio: "Review supplied update",

@@ -27,6 +27,7 @@
   ])
   const available = $derived(packages.filter(pkg => ![...calendars, ...harnesses]
     .some(plugin => plugin.id === pkg.id && plugin.type === pkg.type)))
+  const supplied = $derived(summary?.calendarPackages?.length ? words.pluginCatalog : words.pluginSupplied)
   const updates = $derived(new Set(harnesses.filter((plugin) => packages.some((pkg) => pkg.id === plugin.id &&
     pkg.version.localeCompare(plugin.version, 'en', { numeric: true }) > 0)).map(({ id }) => id)))
 
@@ -159,9 +160,9 @@
     {@render list(calendars, words.pluginCalendars, words.noCalendarPlugins)}
     {@render list(harnesses, words.aiAgents, !summary && busy ? words.pluginLoading : words.noHarnessPlugins)}
     {#if !readonly && packages.length}
-      <section class="plugin-group" aria-label={words.pluginSupplied}>
+      <section class="plugin-group" aria-label={supplied}>
         <div class="row spread wrap">
-          <h3>{words.pluginSupplied}</h3>
+          <h3>{supplied}</h3>
           {#if !server}
           <button type="button" class="text-link row" disabled={busy}
             onclick={() => void run(async () => { await api.call('openHarnessPackages') })}>
@@ -169,7 +170,7 @@
           </button>
           {/if}
         </div>
-        {#each available as plugin (plugin.id)}
+        {#each available as plugin (plugin.type + ':' + plugin.id)}
           <div class="plugin-row">
             <strong class="row">{#if plugin.type === 'calendar'}<CalendarDays />{:else}<Terminal />{/if}{plugin.name}</strong>
             <small class="version muted">{plugin.version}</small>

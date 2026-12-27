@@ -291,7 +291,8 @@ test('web reviews an uploaded plugin, saves OAuth JSON and adds a Drive destinat
       google_oauth_path: configured ? 'web.json' : null, oauthRedirect: 'https://example.test/api/oauth',
       destinations: saved ? [{ id: 'dest', account: 'abc', label: 'Team docs', folder: 'team', kind: 'video', type: 'drive' }] : [],
     } }
-    else if (name === 'summarySettings') json = { agents: [], prompts: [], harnesses: installed ? [manifest] : [] }
+    else if (name === 'summarySettings') json = { agents: [], prompts: [], harnesses: installed ? [manifest] : [],
+      calendarPackages: [{ id: 'example', name: 'Test Calendar', version: '1.0.0' }] }
     else if (name === 'previewStudioPlugin') {
       expect(args).toEqual({ suffix: '.stplug', content: Buffer.from('fixture').toString('base64') })
       json = { type: 'harness', manifest, digest: 'verified', environment: [], source: JSON.stringify(manifest),
@@ -326,10 +327,12 @@ test('web reviews an uploaded plugin, saves OAuth JSON and adds a Drive destinat
   }
   await click(words.settings)
   await click(words.plugins)
+  await expect(page.getByRole('heading', { name: words.pluginCatalog })).toBeVisible()
+  await expect(page.getByText('Test Calendar', { exact: true })).toBeVisible()
   await upload(words.installStudioPlugin, 'sample.stplug', 'fixture')
   await expect(page.getByRole('dialog')).toContainText(manifest.name)
   await click(words.pluginInstallConfirm)
-  await expect(page.locator('.plugin-row')).toContainText(manifest.name)
+  await expect(page.locator('.plugin-row').filter({ hasText: manifest.name })).toBeVisible()
   await click(words.googleIntegration)
   await expect(page.getByText(/example.test\/api\/oauth/)).toBeVisible()
   await upload(words.chooseGoogleClient, 'client.json', '{"web":{}}')

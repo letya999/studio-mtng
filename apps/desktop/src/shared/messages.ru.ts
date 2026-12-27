@@ -90,6 +90,7 @@ export const russianMessages: Words = {
   pluginsHint: "Пакеты .stplug для календарей и харнессов.",
   noCalendarPlugins: "Установите плагин, чтобы подключить календари.",
   noHarnessPlugins: "Установите плагин, чтобы добавить тип подключения.",
+  pluginCatalog: "Доступные плагины",
   pluginSupplied: "Готовые пакеты харнессов",
   pluginFileFolder: "Открыть папку с пакетами",
   pluginUpdateFromStudio: "Посмотреть обновление из комплекта",
