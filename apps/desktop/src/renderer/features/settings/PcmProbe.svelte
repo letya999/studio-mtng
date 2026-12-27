@@ -3,11 +3,13 @@
   import type { Desktop, WorkspaceApi } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
-  import { streamPcm } from '../../shared/streamPcm'
+  import { streamPcm, pcmRate } from '../../shared/streamPcm'
   import { playAudioTest } from '../../shared/audioOutput'
   import { PhraseBuffer } from './phraseBuffer'
 
-  let { api, words, disabled = false, input = '', output = '', dictionary = '', onDevices }: {
+  let { api, words, disabled = false, input = '', output = '', dictionary = '', onDevices,
+    shortcut, hold, signal, probing = $bindable(false) }: {
+    shortcut?: string; hold?: boolean; signal?: boolean; probing?: boolean
     api: Desktop | WorkspaceApi; dictionary?: string; words: Words; disabled?: boolean; input?: string; output?: string; onDevices?: () => void
   } = $props()
   let controller = $state<AbortController>()
@@ -18,22 +20,53 @@
   let microphone = $state('')
   let destroyed = false
   let draft = $state('')
+  let copied = $state(false)
+  let quiet = $state(false)
+  let elapsed = $state(0)
+  let held = ''
+  const db = $derived(Math.round(20 * Math.log10(Math.max(0.0001, level ?? 0))))
+
+  function down(event: KeyboardEvent) {
+    if (!shortcut || event.key !== shortcut || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.defaultPrevented || disabled || playback || document.querySelector('dialog[open]')) return
+    event.preventDefault()
+    if (controller) {
+      if (!hold) controller.abort()
+    } else {
+      held = hold ? shortcut : ''
+      void start()
+    }
+  }
+  function release() {
+    if (held) controller?.abort()
+    held = ''
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(draft); copied = true }
+    catch { problem = words.copyDraftHint }
+  }
+
   async function transcribe() {
     if (!sample) return
     problem = ''
     playback = true
+    copied = false
     try {
       const bytes = new Uint8Array(sample.buffer, sample.byteOffset, sample.byteLength)
       let binary = ''
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
       draft = await api.call<string>('dictate', { pcm: btoa(binary), dictionary })
       if (!draft) problem = words.noSpeech
-    } catch { problem = words.archiveNoSpeech }
+    } catch { problem = words.archiveFailed }
     finally { playback = false }
   }
 
   async function start() {
-    if (controller) return
+    if (controller || playback || disabled) return
+    probing = true
+    copied = false
+    elapsed = 0
+    microphone = ''
     const run = new AbortController()
     controller = run
     level = undefined
@@ -48,41 +81,57 @@
       }
       if (run.signal.aborted) return
       const buffer = new PhraseBuffer()
-      let phrase: Float32Array | undefined
+      let frames = 0
       const result = await streamPcm(run.signal, (pcm) => {
-        phrase = buffer.push(pcm) ?? phrase
-        let peak = 0
-        for (const value of pcm) peak = Math.max(peak, Math.abs(value))
-        level = peak
+        if (!frames && signal) void playAudioTest(output).catch(() => { problem = words.audioOutputFailed })
+        frames += pcm.length
+        elapsed = Math.floor(frames / pcmRate)
+        level = Math.max(buffer.push(pcm), (level ?? 0) * 0.86)
       }, 10, input, (track) => {
         if (!destroyed) { microphone = track.label; onDevices?.() }
       })
       if (destroyed || !result) return
-      sample = buffer.finish() ?? phrase
-      problem = result.interrupted ? words.pcmInterrupted : sample ? '' : words.pcmQuiet
+      sample = buffer.finish()
+      quiet = buffer.quiet
+      if (result.interrupted) problem = words.pcmInterrupted
+      else if (!sample) problem = /vb-audio|cable output/i.test(microphone) ? words.pcmCable : words.pcmQuiet
     } catch (error) {
-      if (!destroyed && !run.signal.aborted) problem = (error as Error).message
+      if (!destroyed && !run.signal.aborted) {
+        const name = (error as Error).name
+        problem = name === 'NotAllowedError' ? words.pcmPermission
+          : ['OverconstrainedError', 'NotFoundError', 'NotReadableError'].includes(name) ? words.pcmUnavailable
+          : words.pcmInterrupted
+        onDevices?.()
+      }
     } finally {
       if (allowed && 'pcmProbe' in api) await api.pcmProbe(false).catch(() => {})
       controller = undefined
+      probing = false
+      held = ''
     }
   }
 
   async function play() {
     if (!sample || playback) return
     playback = true
+    probing = true
+    problem = ''
     try {
       await playAudioTest(output, sample)
-    } catch (error) {
-      if (!destroyed) problem = (error as Error).message
-    } finally { playback = false }
+    } catch {
+      if (!destroyed) problem = words.audioOutputFailed
+    } finally { playback = false; probing = false }
   }
+
+  $effect(() => { if (disabled) controller?.abort() })
 
   onDestroy(() => {
     destroyed = true
     controller?.abort()
   })
 </script>
+
+<svelte:window onkeydown={down} onkeyup={event => { if (event.key === held) release() }} onblur={release} />
 
 <section class="settings-pcm-probe">
   <div><h2>{words.pcmProbe}</h2><p>{words.pcmProbeHint}</p></div>
@@ -91,21 +140,26 @@
       {#if controller}
         <Button onclick={() => controller?.abort()}>{words.pcmStop}</Button>
         {#if level !== undefined}
-          <meter aria-label={words.pcmProbe} min="0" max="1" value={level}></meter>
+          <meter aria-label={words.pcmProbe} min="-80" max="0" value={db}></meter>
+          <span class="small mono">{elapsed} / 10 · {db <= -80 ? '—' : db + ' dB'}</span>
         {/if}
         <span role="status">{level === undefined ? words.pcmOpening : words.pcmListening}</span>
       {:else}
         <Button disabled={disabled || playback} onclick={() => void start()}>{words.pcmStart}</Button>
         {#if sample}
-          <Button disabled={!!playback} onclick={() => void play()}>{words.listen}</Button>
+          <Button disabled={disabled || playback} onclick={() => void play()}>{words.listen}</Button>
           {#if !('pcmProbe' in api)}
-            <Button disabled={playback} onclick={() => void transcribe()}>{words.webDictate}</Button>
+            <Button disabled={disabled || playback} onclick={() => void transcribe()}>{words.webDictate}</Button>
           {/if}
           <span role="status">{words.pcmSample}</span>
         {/if}
       {/if}
     </div>
-    {#if draft}<label class="field">{words.dictationDraftMode}<textarea rows="3" bind:value={draft}></textarea></label>{/if}
+    {#if sample && quiet}<p>{words.pcmLow}</p>{/if}
+    {#if draft}
+      <label class="field">{words.dictationDraftMode}<textarea rows="3" bind:value={draft} oninput={() => copied = false}></textarea></label>
+      <Button onclick={() => void copy()}>{copied ? words.copied : words.dictationCopy}</Button>
+    {/if}
     {#if microphone}<p class="small">{words.audioCurrentInput} · {microphone}</p>{/if}
     {#if problem}<p role="alert">{problem}</p>{/if}
   </div>
@@ -113,7 +167,10 @@
 
 <style>
   section { display: flex; gap: 10px 20px; flex-wrap: wrap; align-items: center; }
+  section > div { min-width: 0; overflow-wrap: anywhere; }
+  section > div:last-child { display: grid; gap: 8px; flex: 1 1 310px; }
+  meter { width: 120px; accent-color: var(--accent); }
   h2 { margin: 0 0 3px; font-size: 15px; }
   p { margin: 0; color: var(--muted); font-size: 12px; }
-  [role="alert"] { margin-top: 8px; }
+  [role="alert"] { margin-top: 8px; color: var(--danger); }
 </style>

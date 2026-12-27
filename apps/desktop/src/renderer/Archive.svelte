@@ -24,10 +24,10 @@
   import Workspace from './Workspace.svelte'
 
   type Section = 'calendar' | 'inbox' | 'library' | 'archive' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'
-  let { request, words, locale = $bindable(), web = false, leave, actions, panel, sources, processing, start, importFile, exit, locked = false, prefs = $bindable(preferences()) }: {
+  let { request, words, locale = $bindable(), web = false, leave, actions, panel, sources, processing, captureLocked = false, start, importFile, exit, locked = false, prefs = $bindable(preferences()) }: {
     prefs?: Preferences; request: Request; words: Words; locale: Locale; web?: boolean; leave?: () => void
     actions?: Snippet; panel?: Snippet<[Listing | undefined, Meeting[]]>; sources?: Snippet; importFile?: () => void; exit?: Snippet
-    processing?: Snippet<[Listing | undefined]>
+    processing?: Snippet<[Listing | undefined]>; captureLocked?: boolean
     start?: (meeting: Meeting, record: boolean) => void; locked?: boolean
   } = $props()
   if (untrack(() => web)) setContext(audioOutput, () => prefs.output ?? '')
@@ -109,10 +109,13 @@
   })
   function saveSettings(values: Settings) {
     const { model, locale: language, calendar_zone, theme: appearance, audio_input, audio_output,
-      dictation_dictionary, ...calendar } = values
+      dictation_dictionary, dictation_hold, dictation_hotkey, dictation_signal, ...calendar } = values
     if (audio_input !== undefined) prefs.input = audio_input
     if (audio_output !== undefined) prefs.output = audio_output
     if (dictation_dictionary !== undefined) prefs.dictionary = dictation_dictionary
+    if (dictation_hold !== undefined) prefs.hold = dictation_hold
+    if (dictation_hotkey !== undefined) prefs.shortcut = dictation_hotkey
+    if (dictation_signal !== undefined) prefs.signal = dictation_signal
     if (model) prefs.model = model
     if (language && web) locale = language
     if (appearance && web) theme = appearance
@@ -231,7 +234,8 @@
 <Workspace {words} {locale} {date} {goDate} {go} {active} {toggle} {sidebarClosed} {section} {pageTitle}
   {api} {snapshot} {notice} {act} {refresh} {sources} processing={processing ? processingSettings : undefined} openRecording={open}
   bind:layout bind:settingsSection {settingsReturn} localLabel={recordings.length ? words.archive : ''}
-  server={{ web, models: installed(list), count: recordings.length, free: list?.free ?? 0, folder: list?.services?.folder }}
+  server={{ web, captureLocked, openTrash: () => { go('library'); trash = true; sidebarClosed = small.matches || sidebarClosed },
+    models: installed(list), count: recordings.length, free: list?.free ?? 0, folder: list?.services?.folder }}
   bind:view locked={editLocked} createEvent={() => { selectedEvent = undefined; eventAction = 'create' }}>
   {#snippet footer()}
     <div class="footer stack">

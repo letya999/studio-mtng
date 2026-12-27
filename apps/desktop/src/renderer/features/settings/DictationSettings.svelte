@@ -4,8 +4,8 @@
   import Button from '../../shared/ui/Button.svelte'
   import AudioDevices from './AudioDevices.svelte'
 
-  let { api, words, snapshot, refresh }: {
-    api: Desktop | WorkspaceApi; words: Words; snapshot: Snapshot; refresh: () => Promise<void>
+  let { api, words, snapshot, refresh, disabled = false }: {
+    api: Desktop | WorkspaceApi; words: Words; snapshot: Snapshot; disabled?: boolean; refresh: () => Promise<void>
   } = $props()
   const settings = $derived(snapshot.settings)
   const displayLanguages = $derived(new Intl.DisplayNames([settings.locale ?? 'en'], { type: 'language' }))
@@ -44,9 +44,9 @@
 </script>
 
 <div class="stack controls">
-  {#if 'choose' in api}
-  <label class="check"><input type="checkbox" checked={settings.dictation_signal ?? true} disabled={busy}
+  <label class="check"><input type="checkbox" checked={settings.dictation_signal ?? ('choose' in api)} disabled={busy || disabled}
     onchange={(event) => void saveOption({ dictation_signal: event.currentTarget.checked })} />{words.dictationSignal}</label>
+  {#if 'choose' in api}
   <div class="form form-grid">
     <label class="field">{words.dictationDelivery}
       <select value={settings.dictation_delivery ?? 'direct'} disabled={busy}
@@ -84,6 +84,21 @@
     {#if hold}<p class="muted small">{words.dictationHoldFunctionKey}</p>{/if}
     <div class="row"><Button type="submit" disabled={busy}>{words.save}</Button></div>
   </form>
+  {:else}
+    <label class="field">{words.webProbeShortcut}
+      <select value={settings.dictation_hotkey ?? ''} disabled={busy || disabled}
+        onchange={event => void saveOption({ dictation_hotkey: event.currentTarget.value })}>
+        <option value="">{words.off}</option>
+        {#each ['F8', 'F9'] as key}<option value={key}>{key}</option>{/each}
+      </select>
+    </label>
+    {#if settings.dictation_hotkey}
+      <label class="check"><input type="checkbox" checked={!!settings.dictation_hold} disabled={busy || disabled}
+        onchange={event => void saveOption({ dictation_hold: event.currentTarget.checked })} />{words.dictationHold}</label>
+    {/if}
+    {#if languages.length}
+      <p class="muted small">{words.dictationSpeechLanguage} · {languages.map(language => displayLanguages.of(language)).join(', ')}</p>
+    {/if}
   {/if}
   <details>
     <summary>{words.dictationDictionary}</summary>
@@ -94,7 +109,7 @@
       <div><Button type="submit" disabled={busy || dictionary === storedDictionary}>{words.save}</Button></div>
     </form>
   </details>
-  <AudioDevices {api} {words} {settings} {save} disabled={snapshot.recording?.active} />
+  <AudioDevices {api} {words} {settings} {save} dictation={!('choose' in api)} disabled={disabled || snapshot.recording?.active} />
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
 

@@ -6,13 +6,20 @@
   import { playAudioTest } from '../../shared/audioOutput'
   import PcmProbe from './PcmProbe.svelte'
 
-  let { api, words, settings, disabled = false, save }: {
-    api: Desktop | WorkspaceApi; words: Words; settings: Preferences; disabled?: boolean
+  let { api, words, settings, disabled = false, save, dictation = false }: {
+    api: Desktop | WorkspaceApi; words: Words; settings: Preferences; disabled?: boolean; dictation?: boolean
     save: (values: Partial<Preferences>) => Promise<void>
   } = $props()
   let devices = $state.raw<MediaDeviceInfo[]>([])
   let busy = $state(false)
   let problem = $state('')
+  let outputStatus = $state('')
+  let testing = $state(false)
+  let probing = $state(false)
+  const output = $derived(devices.find(device => device.kind === 'audiooutput'
+    && device.deviceId === (settings.audio_output || 'default'))?.label)
+  const input = $derived(devices.find(device => device.kind === 'audioinput'
+    && device.deviceId === (settings.audio_input || 'default'))?.label)
   const groups = [['audio_input', 'audioinput', 'audioInput'], ['audio_output', 'audiooutput', 'audioOutput']] as const
 
   async function enumerate() {
@@ -29,6 +36,20 @@
     finally { busy = false }
   }
 
+  function testOutput() {
+    void act(async () => {
+      testing = true
+      outputStatus = words.audioPlaying
+      try {
+        await playAudioTest(settings.audio_output ?? '', undefined, true)
+        outputStatus = words.audioPlayed
+      } catch {
+        outputStatus = ''
+        throw new Error(words.audioOutputFailed)
+      } finally { testing = false }
+    })
+  }
+
   onMount(() => {
     void enumerate()
     navigator.mediaDevices?.addEventListener('devicechange', enumerate)
@@ -41,12 +62,14 @@
     {#each groups as [key, kind, label] (key)}
       {@const list = devices.filter((device) => device.kind === kind && device.deviceId &&
         device.deviceId !== 'default' && device.deviceId !== 'communications')}
+      {@const current = key === 'audio_input' ? input : output}
       <label class="field">{words[label]}
-        <select value={settings[key] ?? ''} disabled={busy || disabled} onchange={(event) => {
+        <select value={settings[key] ?? ''} disabled={busy || probing || disabled} onchange={(event) => {
+          outputStatus = ''
           const selected = event.currentTarget.value
           void act(() => save({ [key]: selected }))
         }}>
-          <option value="">{words.audioSystem}</option>
+          <option value="">{words.audioSystem}{!settings[key] && current ? ' · ' + current : ''}</option>
           {#if settings[key] && !list.some((device) => device.deviceId === settings[key])}
             <option value={settings[key]}>{words.audioUnavailable}</option>
           {/if}
@@ -57,10 +80,17 @@
       </label>
     {/each}
   </div>
-  <div class="row"><Button disabled={busy} onclick={() => void act(() => playAudioTest(settings.audio_output ?? ''))}>{words.audioTestOutput}</Button></div>
+  <div class="row wrap">
+    <Button disabled={busy || probing || disabled} onclick={testOutput}>{words.audioTestOutput}</Button>
+    {#if outputStatus}<span class="small" role="status">{outputStatus}{output ? ' · ' + output : ''}</span>{/if}
+  </div>
   {#if problem}<p role="alert">{problem}</p>{/if}
-  <PcmProbe {api} {words} dictionary={settings.dictation_dictionary} {disabled} input={settings.audio_input ?? ''} output={settings.audio_output ?? ''}
-    onDevices={() => void enumerate()} />
+  {#key settings.audio_input}
+    <PcmProbe {api} {words} dictionary={settings.dictation_dictionary} disabled={disabled || testing} bind:probing
+      input={settings.audio_input ?? ''} output={settings.audio_output ?? ''} onDevices={() => void enumerate()}
+      shortcut={dictation ? settings.dictation_hotkey : undefined} hold={settings.dictation_hold}
+      signal={dictation && settings.dictation_signal} />
+  {/key}
 </div>
 
 <style>

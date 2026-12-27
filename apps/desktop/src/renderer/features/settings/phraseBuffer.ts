@@ -1,40 +1,31 @@
-const preRoll = 20
-const tail = 20
-
+// A microphone test must preserve pauses and low levels instead of gating speech.
 export class PhraseBuffer {
-  private preceding: Float32Array[] = []
-  private phrase: Float32Array[] = []
-  private quiet = 0
+  private frames: Float32Array[] = []
+  private peak = 0
 
-  push(frame: Float32Array): Float32Array | undefined {
-    let power = 0
-    for (const sample of frame) power += sample * sample
-    const audible = power >= frame.length * 0.0001
-    if (!this.phrase.length && !audible) {
-      this.preceding.push(frame)
-      if (this.preceding.length > preRoll) this.preceding.shift()
-      return
-    }
-    if (this.preceding.length) {
-      this.phrase = this.preceding
-      this.preceding = []
-    }
-    this.phrase.push(frame)
-    this.quiet = audible ? 0 : this.quiet + 1
-    if (this.quiet === tail) return this.finish()
+  push(frame: Float32Array) {
+    this.frames.push(frame)
+    let level = 0
+    for (const sample of frame) level = Math.max(level, Math.abs(sample))
+    this.peak = Math.max(this.peak, level)
+    return level
   }
 
-  finish(): Float32Array | undefined {
-    this.preceding = []
-    if (!this.phrase.length) return
-    const samples = new Float32Array(this.phrase.reduce((total, frame) => total + frame.length, 0))
+  get quiet() { return this.peak > 0 && this.peak < 0.05 }
+
+  finish() {
+    if (!this.frames.length || !this.peak) return
+    const samples = new Float32Array(this.frames.reduce((size, frame) => size + frame.length, 0))
     let offset = 0
-    for (const frame of this.phrase) {
+    for (const frame of this.frames) {
       samples.set(frame, offset)
       offset += frame.length
     }
-    this.phrase = []
-    this.quiet = 0
+    // Boost only the test copy. Keep the meter and meeting capture at the original level.
+    if (this.quiet) {
+      const gain = Math.min(20, 0.1 / this.peak)
+      for (let i = 0; i < samples.length; i++) samples[i] *= gain
+    }
     return samples
   }
 }

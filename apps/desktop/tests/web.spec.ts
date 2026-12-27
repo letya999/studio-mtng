@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import { settingsSections } from '../src/renderer/features/settings/sections'
+import { webSettingsGroups } from '../src/renderer/features/settings/sections'
 import { russianMessages as words } from '../src/shared/messages.ru'
+
+const settingsSections = webSettingsGroups.flatMap(group => group.items)
 
 // Allow the shared renderer to compile on a cold Windows Vite server.
 test.setTimeout(120_000)
@@ -200,7 +202,7 @@ test('signing back in over a modal keeps the calendar draft editable', async ({ 
   await draft.getByLabel(words.calendarEventTitle).fill('Updated draft')
 })
 
-test('web uses all desktop settings sections and keeps device preferences in this browser', async ({ page }) => {
+test('web groups shared controls and keeps device preferences in this browser', async ({ page }) => {
   const unexpected: string[] = []
   const models = ['model-a', 'model-b'].map(id => ({ id, role: 'russian', ready: true, bytes: 1024 }))
   await page.route('**/api/**', async route => {
@@ -242,15 +244,19 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await page.getByRole('combobox', { name: words.captureModeLabel, exact: true }).selectOption('video')
   await page.getByLabel(words.processingLive).check()
   await expect(page.getByLabel(words.archiveShare)).toBeHidden()
-  await section(words.transcriptSettings)
+  await page.getByLabel(words.webCollapseOnShare).check()
+  await expect(page.getByLabel(words.audioOutput)).toBeVisible()
+  await page.getByText(words.transcriptionDefaults, { exact: true }).click()
   await page.getByRole('combobox', { name: words.model, exact: true }).selectOption('model-b')
   await page.getByLabel(words.archiveShare).check()
-  await section(words.serverSync)
+  await section(words.paths)
   await expect(page.getByText(new URL(page.url()).origin, { exact: true })).toBeVisible()
   await expect(page.getByLabel(words.processingPassword)).toBeHidden()
   await section(words.dictationSetup)
   await page.getByText(words.dictationDictionary, { exact: true }).click()
-  await expect(page.getByText(words.desktopDictation)).toBeVisible()
+  await page.getByLabel(words.dictationSignal).check()
+  await page.getByRole('combobox', { name: words.webProbeShortcut }).selectOption('F9')
+  await page.getByLabel(words.dictationHold).check()
   await expect(page.getByLabel(words.audioOutput)).toBeVisible()
   await page.getByLabel(words.dictationDictionary).fill('studio = Studio')
   await page.getByRole('button', { name: words.save, exact: true }).click()
@@ -258,8 +264,9 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await expect(page.getByText('Studio exports')).toHaveCount(3)
   await section(words.paths)
   await expect(page.getByText('4.0 ' + words.archiveFree)).toBeVisible()
-  await section(words.advancedSettings)
-  await expect(page.getByText(words.desktopAdvanced)).toBeVisible()
+  for (const name of [words.transcriptSettings, words.serverSync, words.advancedSettings]) {
+    await expect(settings.getByRole('button', { name, exact: true })).toHaveCount(0)
+  }
   await expect(page.getByRole('button', { name: words.showLogs })).toBeHidden()
   await section(words.diagnostics)
   await page.getByRole('button', { name: words.showLogs }).click()
@@ -278,7 +285,9 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await expect(page.getByRole('radio', { name: /model-b/ })).toBeChecked()
   await nav.getByRole('button', { name: words.settings }).click()
   await expect(page.getByLabel(words.calendarZone, { exact: true })).toHaveValue('Europe/Moscow')
-  await section(words.transcriptSettings)
+  await section(words.recordingMode)
+  await expect(page.getByLabel(words.webCollapseOnShare)).toBeChecked()
+  await page.getByText(words.transcriptionDefaults, { exact: true }).click()
   await expect(page.getByRole('combobox', { name: words.model, exact: true })).toHaveValue('model-b')
   await expect(page.getByLabel(words.archiveShare)).toBeChecked()
   await section(words.calendars)
@@ -287,13 +296,18 @@ test('web uses all desktop settings sections and keeps device preferences in thi
   await section(words.dictationSetup)
   await page.getByText(words.dictationDictionary, { exact: true }).click()
   await expect(page.getByLabel(words.dictationDictionary)).toHaveValue('studio = Studio')
+  await expect(page.getByLabel(words.dictationSignal)).toBeChecked()
+  await expect(page.getByLabel(words.dictationHold)).toBeChecked()
   await section(words.recordingMode)
   await expect(page.getByRole('combobox', { name: words.captureModeLabel, exact: true })).toHaveValue('video')
   await expect(page.getByLabel(words.processingLive)).toBeChecked()
+  await section(words.paths)
+  await page.getByRole('button', { name: words.archiveTrash, exact: true }).click()
+  await expect(page.getByRole('button', { name: words.archiveAll, exact: true })).toBeVisible()
   expect(unexpected).toEqual([])
 })
 
-test('all four settings groups fit a phone and open the same twelve pages', async ({ page }) => {
+test('the nine web settings pages fit a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.route('**/api/list', route => route.fulfill({ json: { meetings: [], free: 1024 } }))
   await page.route('**/api/summarySettings', route => route.fulfill({ json: { agents: [], prompts: [] } }))
@@ -303,7 +317,7 @@ test('all four settings groups fit a phone and open the same twelve pages', asyn
   await page.getByRole('button', { name: words.settings, exact: true }).click()
   const settings = page.getByRole('navigation', { name: words.settings })
   await expect(settings.getByRole('group')).toHaveCount(4)
-  await expect(settings.getByRole('button')).toHaveCount(12)
+  await expect(settings.getByRole('button')).toHaveCount(9)
   for (const key of settingsSections) {
     await settings.getByRole('button', { name: words[key], exact: true }).click()
     await expect(settings).toBeHidden()
@@ -375,10 +389,9 @@ test('web reviews an uploaded plugin, saves OAuth JSON and adds a Drive destinat
   await click(words.googleIntegration)
   await expect(page.getByText(/example.test\/api\/oauth/)).toBeVisible()
   await upload(words.chooseGoogleClient, 'client.json', '{"web":{}}')
+  await page.getByText(words.googleClientSettings, { exact: true }).click()
   await expect(page.getByText('web.json')).toBeVisible()
-  await click(words.googleClientSettings)
   await expect(page.getByRole('button', { name: words.replaceGoogleClient })).toBeVisible()
-  await click(words.googleIntegration)
   await click(words.addGoogleAccount)
   await expect(page.getByText('fixture@example.test')).toBeVisible()
   await click(words.destinations)
@@ -392,4 +405,78 @@ test('web reviews an uploaded plugin, saves OAuth JSON and adds a Drive destinat
     segments: [{ start: 0, end: 1, speaker: 'A', text: 'Hello' }],
   }))
   await expect(page.getByText(words.historyImported + ' · 1')).toBeVisible()
+})
+
+test('audio test detects a silent cable, keeps a quiet microphone sample and sends it only on request', async ({ page }) => {
+  test.setTimeout(45000)
+  let requests = 0
+  await page.addInitScript(() => {
+    navigator.mediaDevices.enumerateDevices = async () => [
+      { kind: 'audioinput', deviceId: 'default', label: 'CABLE Output' },
+      { kind: 'audioinput', deviceId: 'mic', label: 'Quiet USB' },
+    ] as MediaDeviceInfo[]
+    navigator.mediaDevices.getUserMedia = async options => {
+      const quiet = JSON.stringify(options).includes('"mic"')
+      const audio = new AudioContext()
+      const tone = audio.createOscillator()
+      const gain = audio.createGain()
+      gain.gain.value = quiet ? 0.002 : 0
+      const output = audio.createMediaStreamDestination()
+      tone.connect(gain).connect(output)
+      tone.start()
+      const track = output.stream.getAudioTracks()[0]
+      Object.defineProperty(track, 'label', { value: quiet ? 'Quiet USB' : 'CABLE Output' })
+      const stop = track.stop.bind(track)
+      track.stop = () => { stop(); void audio.close() }
+      return output.stream
+    }
+  })
+  await page.route('**/api/list', route => route.fulfill({ json: { meetings: [], free: 1024 } }))
+  await page.route('**/api/dictate', route => {
+    requests++
+    const pcm = Buffer.from(route.request().postDataJSON().pcm, 'base64')
+    expect(pcm.length).toBeGreaterThan(0)
+    return route.fulfill({ json: 'Test phrase' })
+  })
+  await page.goto('/src/web/index.html')
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button(words.settings).click()
+  await button(words.dictationSetup).click()
+  await button(words.audioTestOutput).click()
+  await expect(page.getByText(words.audioPlayed)).toBeVisible()
+  await button(words.pcmStart).click()
+  await expect(page.getByText(words.pcmListening)).toBeVisible()
+  await button(words.pcmStop).click()
+  await expect(page.getByRole('alert')).toHaveText(words.pcmCable)
+  await expect(button(words.listen)).toBeHidden()
+  await page.getByRole('combobox', { name: words.audioInput }).selectOption('mic')
+  await expect(page.getByText(words.pcmCable)).toBeHidden()
+  await page.getByRole('combobox', { name: words.webProbeShortcut }).selectOption('F9')
+  await page.getByLabel(words.dictationHold).check()
+  await page.keyboard.down('F9')
+  await expect(page.getByText(/dB/)).toBeVisible()
+  await page.keyboard.up('F9')
+  await expect(page.getByText(words.pcmSample)).toBeVisible()
+  await button(words.listen).click()
+  await expect(button(words.listen)).toBeEnabled()
+  await expect(page.getByText(words.pcmLow)).toBeVisible()
+  expect(requests).toBe(0)
+  await button(words.webDictate).click()
+  await expect(page.getByLabel(words.dictationDraftMode)).toHaveValue('Test phrase')
+  expect(requests).toBe(1)
+  await button(words.recordingMode).click()
+  await expect(page.getByRole('combobox', { name: words.audioInput })).toHaveValue('mic')
+})
+
+test('a blocked microphone suggests how to restore access', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('denied', 'NotAllowedError') }
+  })
+  await page.route('**/api/list', route => route.fulfill({ json: { meetings: [], free: 0 } }))
+  await page.goto('/src/web/index.html')
+  for (const name of [words.settings, words.recordingMode, words.pcmStart]) {
+    await page.getByRole('button', { name, exact: true }).click()
+  }
+  await expect(page.getByRole('alert')).toHaveText(words.pcmPermission)
+  await expect(page.getByRole('button', { name: words.pcmStart })).toBeEnabled()
 })

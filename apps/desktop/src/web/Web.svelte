@@ -167,6 +167,7 @@
       recorder.start(1000)
       began = start
       recording = true
+      preview = prefs.panelAuto !== false && !(display && prefs.hideOnShare)
       if (prefs.live) {
         try {
           const pcm = new AudioContext({ sampleRate: pcmRate })
@@ -256,7 +257,7 @@
 {/snippet}
 {#if signed}
   <main class="workspace" class:locked={expired && !recording}>
-    <Archive bind:this={archive} {words} bind:locale {request} web bind:prefs {sources} {processing}
+    <Archive bind:this={archive} {words} bind:locale {request} web bind:prefs {sources} {processing} captureLocked={busy || !!mode}
       importFile={!mode ? () => begin(undefined, false) : undefined} locked={busy} start={!mode ? begin : undefined}>
       {#snippet actions()}
         {#if !mode}
@@ -303,7 +304,7 @@
               <p>{words.archiveCaptured}</p>
               <a href={copy} download={file?.name}>{words.archiveLocalCopy}</a>
             {:else}
-              {@render sources()}
+              {@render sources(true)}
             {/if}
             {#if file || mode === 'record'}
               <div class="columns">
@@ -357,7 +358,7 @@
   </div>
 {/snippet}
 
-{#snippet sources()}
+{#snippet sources(quick = false)}
   <div class="columns">
     <label class="field">{words.captureModeLabel}
       <select bind:value={prefs.capture} disabled={busy || recording}>
@@ -366,14 +367,24 @@
         <option value="screen">{words.archiveCapture}</option>
       </select>
     </label>
-    <label class="field">{words.audioInput}
-      <select bind:value={prefs.input} disabled={busy || recording} onfocus={microphones}>
-        <option value="">{words.audioSystem}</option>
-        {#each devices as device, index}<option value={device.deviceId}>{device.label || words.audioInput + ' ' + (index + 1)}</option>{/each}
-      </select>
-    </label>
+    {#if quick}
+      <label class="field">{words.audioInput}
+        <select bind:value={prefs.input} disabled={busy || recording} onfocus={microphones}>
+          <option value="">{words.audioSystem}</option>
+          {#each devices as device, index}<option value={device.deviceId}>{device.label || words.audioInput + ' ' + (index + 1)}</option>{/each}
+        </select>
+      </label>
+    {/if}
   </div>
   <label class="check"><input type="checkbox" bind:checked={prefs.live} disabled={busy || recording} />{words.processingLive}</label>
+  {#if !quick && prefs.live}
+    <label class="check"><input type="checkbox" checked={prefs.panelAuto ?? true} disabled={busy || recording}
+      onchange={event => prefs.panelAuto = event.currentTarget.checked} />{words.webPanelAuto}</label>
+    {#if prefs.panelAuto !== false && prefs.capture !== 'mic'}
+      <label class="check"><input type="checkbox" checked={prefs.hideOnShare ?? false} disabled={busy || recording}
+        onchange={event => prefs.hideOnShare = event.currentTarget.checked} />{words.webCollapseOnShare}</label>
+    {/if}
+  {/if}
 {/snippet}
 
 <style>

@@ -16,7 +16,7 @@
     snapshot: Snapshot; words: Words; api: Desktop | WorkspaceApi; notice: (text: string, error?: boolean) => void
     refresh: () => Promise<void>
     signInAgain?: (account: string) => void
-    server?: { folder?: string; free: number; count: number; web: boolean; models: string[] }
+    server?: { folder?: string; free: number; count: number; web: boolean; models: string[]; captureLocked?: boolean; openTrash?: () => void }
     sources?: Snippet
     processing?: Snippet
     openSection?: (item: SettingsSection) => void
@@ -169,6 +169,16 @@
       <div class="form">{@render sources()}</div>
       <p>{words.browserCaptureHint}</p>
     </section>
+    <section>
+      <h2>{words.audioDevices}</h2>
+      <AudioDevices {api} {words} settings={snapshot.settings} save={preferences} disabled={server?.captureLocked} />
+    </section>
+    {#if processing}
+      <details class="extra">
+        <summary>{words.transcriptionDefaults}</summary>
+        {@render processing()}
+      </details>
+    {/if}
   {:else if section === 'recordingMode' && desktop}
     <section>
       <div class="form form-grid">
@@ -271,17 +281,13 @@
     </details>
   {:else if section === 'transcriptSettings'}
     <section>
-      {#if processing}
-        {@render processing()}
-      {:else}
-        <label class="setting">{words.model}
-          <select value={model} disabled={busy} onchange={event => preferences({ model: event.currentTarget.value })}>
-            {#each speechModels as item}
-              <option value={item.id}>{item.label ?? item.id}</option>
-            {/each}
-          </select>
-        </label>
-      {/if}
+    <label class="setting">{words.model}
+      <select value={model} disabled={busy} onchange={event => preferences({ model: event.currentTarget.value })}>
+        {#each speechModels as item}
+          <option value={item.id}>{item.label ?? item.id}</option>
+        {/each}
+      </select>
+    </label>
       {#if desktop}
         <label class="check"><input type="checkbox" checked={snapshot.settings.call_diarize ?? true} disabled={busy}
           onchange={(event) => preferences({ call_diarize: event.currentTarget.checked })} />{words.callDiarize}</label>
@@ -289,8 +295,7 @@
     </section>
   {:else if section === 'dictationSetup'}
     <section>
-      {#if server}<p>{words.desktopDictation}</p>{/if}
-      <DictationSettings {api} {words} {snapshot} {refresh} />
+      <DictationSettings disabled={server?.captureLocked} {api} {words} {snapshot} {refresh} />
     </section>
   {:else if section === 'calendars'}
     <section>
@@ -308,8 +313,14 @@
     <section>
       <div class="form">
         {#if !server || server.web}
-          {#if !snapshot.google_oauth_path}
-            <p>{server ? words.archiveDriveHint : words.googleHint}</p>
+          {#if server?.web}
+            <p>{words.archiveDriveHint}</p>
+            <details class="extra" open={!snapshot.google_oauth_path}>
+              <summary>{words.googleClientSettings}</summary>
+              {@render googleClient()}
+            </details>
+          {:else if !snapshot.google_oauth_path}
+            <p>{words.googleHint}</p>
             {@render googleClient()}
           {:else}
             <div class="row wrap spread">
@@ -431,8 +442,17 @@
           </div>
         {:else}
           <strong>{words.archive} · {server.count}</strong>
+          {#if server.web}
+            <div class="row wrap spread">
+              <span>{words.processingAddress}</span><strong class="overflow">{location.origin}</strong>
+            </div>
+            <p>{words.serverSyncHint}</p>
+          {/if}
           <small class="muted">{(server.free / 1024 ** 3).toFixed(1)} {words.archiveFree}</small>
-          <small class="muted">{words.archiveTrashHint}</small>
+          <div class="row wrap">
+            {#if server.openTrash}<Button onclick={server.openTrash}>{words.archiveTrash}</Button>{/if}
+            <small class="muted">{words.archiveTrashHint}</small>
+          </div>
           {#if server.web}<small class="muted">{words.webHistoryHint}</small>{/if}
         {/if}
         {#if desktop || server?.web}
@@ -449,52 +469,43 @@
   {:else if section === 'serverSync'}
     {#if desktop}
       <ProcessingSettings {snapshot} {words} api={desktop} {notice} {refresh} />
-    {:else if server}
-      <section>
-        <h2>{words.archive}</h2>
-        {#if server.web}<strong class="overflow">{location.origin}</strong>{/if}
-        <p>{server.web ? words.serverSyncHint : words.archiveLocalSettings}</p>
-        <div><Button onclick={() => openSection?.('paths')}>{words.paths}</Button></div>
-      </section>
+    {:else}
+      <section><p>{words.archiveLocalSettings}</p></section>
     {/if}
-  {:else if section === 'advancedSettings'}
+  {:else if section === 'advancedSettings' && desktop}
     <section>
       <h2>{words.googleClientSettings}</h2>
       {@render googleClient()}
     </section>
-    {#if desktop}
-      <section>
-        <div><h2>{words.chromeExtension}</h2><p>{words.browserCallSetup}</p></div>
-        <div class="form">
-          <p role="status" class="row chrome-status" class:connected={snapshot.chrome_connected}>
-            <span class="connection-dot" aria-hidden="true"></span>
-            {snapshot.chrome_connected ? words.chromeConnected : words.chromeWaiting}
-          </p>
-          {#if snapshot.extension_path}
-            <div class="extension-path"><code>{snapshot.extension_path}</code></div>
-          {/if}
-          <div class="row wrap">
-            <Button disabled={busy} onclick={() => void action(() => desktop!.extension('open'))}>
-              <FolderPlus />{words.extension}
-            </Button>
-            <Button disabled={busy} onclick={() => void action(() => desktop!.extension('folder'), words.copied)}>
-              {words.copyExtensionPath}
-            </Button>
-            <Button tone="primary" disabled={busy} onclick={() => void action(() => desktop!.extension('setup'), words.copied)}>
-              <Copy />{words.copyKey}
-            </Button>
-          </div>
+    <section>
+      <div><h2>{words.chromeExtension}</h2><p>{words.browserCallSetup}</p></div>
+      <div class="form">
+        <p role="status" class="row chrome-status" class:connected={snapshot.chrome_connected}>
+          <span class="connection-dot" aria-hidden="true"></span>
+          {snapshot.chrome_connected ? words.chromeConnected : words.chromeWaiting}
+        </p>
+        {#if snapshot.extension_path}
+          <div class="extension-path"><code>{snapshot.extension_path}</code></div>
+        {/if}
+        <div class="row wrap">
+          <Button disabled={busy} onclick={() => void action(() => desktop!.extension('open'))}>
+            <FolderPlus />{words.extension}
+          </Button>
+          <Button disabled={busy} onclick={() => void action(() => desktop!.extension('folder'), words.copied)}>
+            {words.copyExtensionPath}
+          </Button>
+          <Button tone="primary" disabled={busy} onclick={() => void action(() => desktop!.extension('setup'), words.copied)}>
+            <Copy />{words.copyKey}
+          </Button>
         </div>
-      </section>
-      <section>
-        <div><h2>{words.mcp}</h2><p>{words.mcpHint}</p></div>
-        <div><Button disabled={busy} onclick={() => void action(async () => {
-          await navigator.clipboard.writeText(await desktop!.mcp())
-        }, words.copied)}><Copy />{words.copyConfig}</Button></div>
-      </section>
-    {:else}
-      <p>{words.desktopAdvanced}</p>
-    {/if}
+      </div>
+    </section>
+    <section>
+      <div><h2>{words.mcp}</h2><p>{words.mcpHint}</p></div>
+      <div><Button disabled={busy} onclick={() => void action(async () => {
+        await navigator.clipboard.writeText(await desktop!.mcp())
+      }, words.copied)}><Copy />{words.copyConfig}</Button></div>
+    </section>
   {:else if section === 'diagnostics'}
     {#if desktop}
       <section><Diagnostics api={desktop} {words} {notice} /></section>

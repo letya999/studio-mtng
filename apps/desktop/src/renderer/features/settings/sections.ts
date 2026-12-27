@@ -7,3 +7,9 @@ export const settingsGroups = [
 
 export type SettingsSection = typeof settingsGroups[number]['items'][number]
 export const settingsSections = settingsGroups.flatMap<SettingsSection>(group => group.items)
+
+// The web uses the current server and configures Google directly in Drive.
+export const webSettingsGroups = settingsGroups.map(({ title, items }) => ({
+  title, items: (items as readonly SettingsSection[]).filter(item =>
+    item !== 'transcriptSettings' && item !== 'serverSync' && item !== 'advancedSettings'),
+}))

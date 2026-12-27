@@ -174,7 +174,8 @@ export function installed(list?: Listing) {
 export type Preferences = {
   calendar?: Pick<Settings, 'calendar_poll' | 'calendar_labels' | 'calendar_colors' | 'calendar_zones' | 'account_labels'>
   paused?: Record<string, boolean>
-  output?: string; dictionary?: string
+  output?: string; dictionary?: string; panelAuto?: boolean; hideOnShare?: boolean
+  signal?: boolean; shortcut?: string; hold?: boolean
   model: string; speakers: number; input: string; capture: 'mic' | 'video' | 'screen'; live: boolean
 }
 export function preferences(): Preferences {
@@ -209,7 +210,8 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
   const names: Record<string, string> = { studio: 'Studio Meeting' }
   if (list?.services?.calendar) names.web = 'Google Calendar'
   state.settings = { ...prefs.calendar, audio_input: prefs.input, audio_output: prefs.output,
-    dictation_dictionary: prefs.dictionary, ...settings, model: prefs.model || list?.defaultModel }
+    dictation_dictionary: prefs.dictionary, dictation_hold: prefs.hold, dictation_hotkey: prefs.shortcut,
+    dictation_signal: prefs.signal, ...settings, model: prefs.model || list?.defaultModel }
   state.calendar_accounts = Object.entries(names).map(([id, name]) => ({
     id, name, email: name, full_drive: false, calendar_connected: !prefs.paused?.[id],
   }))

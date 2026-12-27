@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte'
   import { ArrowUpRight, Bot, CircleCheck, Plus, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Cloud, FileText,
     HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Settings2, Users } from '@lucide/svelte'
-  import { settingsGroups, type SettingsSection } from './features/settings/sections'
+  import { settingsGroups, webSettingsGroups, type SettingsSection } from './features/settings/sections'
   import { localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
   import { calendarVisible, type CalendarLayout } from './features/calendar/layout'
   import type { Desktop, Locale, Snapshot, WorkCalendar, WorkspaceApi } from '../shared/contracts'
@@ -41,7 +41,7 @@
     api?: Desktop | WorkspaceApi; act: (fn: () => Promise<unknown>) => Promise<void>
     notice: (message: string, error?: boolean) => void; refresh: () => Promise<void>
     signInAgain?: (account: string) => void; openRecording: (id: string) => void
-    sources?: Snippet; processing?: Snippet; server?: { folder?: string; free: number; count: number; web: boolean; models: string[] }
+    sources?: Snippet; processing?: Snippet; server?: { folder?: string; free: number; count: number; web: boolean; models: string[]; captureLocked?: boolean; openTrash?: () => void }
     locked?: boolean
   } = $props()
   let harnessToConfigure = $state('')
@@ -70,7 +70,7 @@
           <strong>{words.settings}</strong>
         </div>
         <nav class="settings-nav" aria-label={words.settings}>
-          {#each settingsGroups as group}
+          {#each server?.web ? webSettingsGroups : settingsGroups as group}
             <div role="group" aria-label={words[group.title]}>
               <h3>{words[group.title]}</h3>
               {#each group.items as item}

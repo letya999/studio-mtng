@@ -91,13 +91,19 @@ lines, assign a person to one or more turns, review earlier versions, export
 Markdown or edit a summary. Automatic excerpts are verbatim. Server contacts
 and prompts are separate from local ones.
 
-Both clients use the same settings pages. In the browser, open **Settings → Plugins**
+Both clients share settings components. In the browser, open **Settings → Plugins**
 to install calendar plugins and API harnesses on the server. Use **Google Drive**
 to load a Web application OAuth JSON and sign in, then open **Export**
 to add a folder for each file type. The desktop keeps its own accounts, plugins and local folders.
 Browser audio device preferences and the dictation dictionary stay in that browser.
 
-Under **Settings → Server and sync**, choose
+In **Meeting recording**, test the microphone and playback device and set
+transcription defaults. You can still choose a model for each recording.
+The **Dictation** test shortcut works only on that page. Only the explicit
+transcription button sends the sample to the server. **Storage** shows
+the server address, free space and a link to the trash.
+
+On the desktop, under **Settings → Server and sync**, choose
 **Process locally and sync text** to recognize speech on the computer and send
 only the title, date, transcript and summary of new jobs. Recordings stay local.
 If the server is offline, the desktop retries after it reconnects.
