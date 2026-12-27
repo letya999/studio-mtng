@@ -36,7 +36,9 @@ class Profile:
             "authorize": self.authorize, "cancelAuthorize": self.google.cancel_authorize,
             "setOAuthClient": self.set_client, "disconnect": self.google.disconnect,
             "folders": self.google.folders, "driveFolder": self.google.add_folder,
-            "calendarDrive": lambda **data: calendar_drive(self.store, **data),
+            "calendarDrive": lambda **data: calendar_drive(
+                self.store, **data, server_calendars=("studio/studio", "web/web"),
+            ),
             "calendarPluginConnect": self.calendars.connect_calendar_plugin,
             "calendarPluginAuthorize": self.calendars.authorize_calendar_plugin,
             "calendarPluginAuthStatus": self.calendars.oauth.status,

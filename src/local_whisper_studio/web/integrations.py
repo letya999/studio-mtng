@@ -83,9 +83,21 @@ class Integrations:
             prompt = text(data["prompt"], 24000)
             if not prompt:
                 raise ValueError("Missing prompt")
+            comment = text(data.get("comment", ""), 8000)
             messages = [{"role": "system", "content": prompt},
                         {"role": "user", "content": transcript(row)}]
-            agent = self.profile.current_agent() if self.profile else None
+            if comment:
+                messages.append({"role": "user", "content": comment})
+            selected = data.get("agent_id")
+            if selected is None:
+                agent = self.profile.current_agent() if self.profile else None
+            else:
+                agents = self.profile.agents()["agents"] if self.profile else []
+                agent = next((a for a in agents if a["id"] == selected
+                              and not a["harnessMissing"]), None)
+                if not agent and (agents or not self.provider
+                                  or selected != urlsplit(self.provider["url"]).hostname):
+                    raise ValueError("Choose an available agent")
             if agent:
                 response = self.profile.complete(agent, messages)
             else:

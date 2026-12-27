@@ -8,14 +8,14 @@
   import { states } from './jobLabels'
 
   let { item, section, active, linked, task, tags = [], tagColors = {}, api, words, locale, act,
-    select, disabled = false, issue, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags, discard, merge }: {
+    select, disabled = false, issue, showMeeting, editAssociation, summarize, remove, transcribe, rename, exportFiles, editTags, discard, merge, cancelJob }: {
     item: Job; section: 'inbox' | 'library'; active: boolean; linked?: Meeting
     task?: Task; tags?: string[]; tagColors?: Record<string, TagColor>
     api?: Desktop; words: Words; locale: Locale; act: (fn: () => Promise<unknown>) => Promise<void>
     select: () => void; disabled?: boolean; issue?: string; showMeeting?: (event: Meeting) => void; summarize?: () => void
     remove?: () => void; transcribe?: () => Promise<void>; rename?: () => void
     exportFiles?: () => void; editAssociation?: () => void; editTags?: () => void
-    discard?: () => void; merge?: () => void
+    discard?: () => void; merge?: () => void; cancelJob?: () => void
   } = $props()
   const taskKind = $derived(task?.kind === 'summary' ? words.summaryTask : words.transcriptTask)
   const taskState = $derived(!task ? words[states[item.state]]
@@ -50,7 +50,7 @@
     </button>
     {#if showMeeting}
     <RecordingActions job={item} {task} {linked} {api} {words} {act} {showMeeting}
-    {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} {editTags} {discard} {merge} />
+    {editAssociation} {summarize} {remove} {transcribe} {rename} {exportFiles} {editTags} {discard} {merge} {cancelJob} />
     {/if}
   </div>
 </div>

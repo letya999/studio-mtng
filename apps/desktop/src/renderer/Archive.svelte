@@ -1,25 +1,32 @@
 <script lang="ts">
-  import { setContext, onMount, type Snippet, untrack } from 'svelte'
-  import { ArrowLeft, Captions, Trash2 } from '@lucide/svelte'
+  import { getContext, setContext, onMount, type Snippet, untrack } from 'svelte'
+  import { ArrowLeft, Captions, Mic, Trash2 } from '@lucide/svelte'
   import type { Locale, Meeting, Preferences as Settings, Theme } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
   import { dayKey, zoneOption } from './shared/dates'
+  import { BrowserJournal } from './shared/browserJournal.svelte'
+  import { observeControls } from './shared/interactions'
   import { audioOutput } from './shared/audioOutput'
   import { applyTheme } from './shared/theme'
+  import { stages } from './features/recording/jobLabels'
+  import CalendarSyncStatus from './features/calendar/CalendarSyncStatus.svelte'
   import CalendarFrame from './features/calendar/CalendarFrame.svelte'
   import RecordingList from './features/recording/RecordingList.svelte'
   import RecordingRow from './features/recording/RecordingRow.svelte'
   import InboxDetails from './features/recording/InboxDetails.svelte'
   import { distinctTags } from './entities/recording/tagSelection'
+  import AudioPlayer from './shared/ui/AudioPlayer.svelte'
   import Button from './shared/ui/Button.svelte'
   import MeetingDetails from './features/calendar/MeetingDetails.svelte'
   import CalendarEventDialog from './features/calendar/CalendarEventDialog.svelte'
+  import Modal from './shared/ui/Modal.svelte'
+  import PcmProbe from './features/settings/PcmProbe.svelte'
   import WorkspaceActions from './WorkspaceActions.svelte'
   import type { SettingsSection } from './features/settings/sections'
   import { calendarData, gridZones, loadCalendarLayout } from './features/calendar/layout'
   import { localCalendarKey } from './features/calendar/localMeetings'
   import { archiveJob, archiveSnapshot, failure, installed, preferences, workspaceApi,
-    type Document, type Listing, type Request, type Row, type Preferences } from './features/archive/client'
+    type Document, type DocumentAction, type Listing, type Request, type Row, type Preferences } from './features/archive/client'
   import ArchiveDocument from './ArchiveDocument.svelte'
   import Workspace from './Workspace.svelte'
 
@@ -31,6 +38,9 @@
     start?: (meeting: Meeting, record: boolean) => void; locked?: boolean
   } = $props()
   if (untrack(() => web)) setContext(audioOutput, () => prefs.output ?? '')
+  const journal = getContext<BrowserJournal | undefined>(BrowserJournal)
+  $effect(() => journal && observeControls(words, () => section === 'settings' ? section + '.' + settingsSection : section,
+    (event, control) => journal.write(event, { control }, false, 'ui')))
   const layoutKey = 'studio.server.calendar-layout'
   let layout = $state(loadCalendarLayout(layoutKey))
   let settingsSection = $state<SettingsSection>('appearance')
@@ -48,6 +58,7 @@
   let list = $state<Listing>()
   let current = $state<Document>()
   let summary = $state(false)
+  let intent = $state<DocumentAction>()
   let query = $state('')
   let from = $state('')
   let to = $state('')
@@ -61,6 +72,7 @@
   let error = $state('')
   let eventError = $state('')
   let busy = $state(false)
+  let dictation = $state(false)
   let editing = $state(false)
   let sequence = 0
   const events = $derived([...(list?.events ?? []), ...(list?.profile?.events ?? []), ...remoteEvents])
@@ -109,13 +121,15 @@
   })
   function saveSettings(values: Settings) {
     const { model, locale: language, calendar_zone, theme: appearance, audio_input, audio_output,
-      dictation_dictionary, dictation_hold, dictation_hotkey, dictation_signal, ...calendar } = values
+      dictation_dictionary, dictation_hold, dictation_hotkey, dictation_signal, dictation_widget, dictation_copy, ...calendar } = values
     if (audio_input !== undefined) prefs.input = audio_input
     if (audio_output !== undefined) prefs.output = audio_output
     if (dictation_dictionary !== undefined) prefs.dictionary = dictation_dictionary
     if (dictation_hold !== undefined) prefs.hold = dictation_hold
     if (dictation_hotkey !== undefined) prefs.shortcut = dictation_hotkey
     if (dictation_signal !== undefined) prefs.signal = dictation_signal
+    if (dictation_widget !== undefined) prefs.widget = dictation_widget
+    if (dictation_copy !== undefined) prefs.autoCopy = dictation_copy
     if (model) prefs.model = model
     if (language && web) locale = language
     if (appearance && web) theme = appearance
@@ -201,7 +215,7 @@
     }, 30_000)
     return () => { clearInterval(poll); clearInterval(sync); small.removeEventListener('change', resize) }
   })
-  async function open(id: string, showSummary = false) {
+  async function open(id: string, showSummary = false, target?: DocumentAction) {
     const row = recordings.find(r => r.id === id)
     if (!row || editing || busy) return
     if (row.state !== 'ready') { go('inbox'); queueId = row.id; return }
@@ -210,7 +224,8 @@
     try {
       const doc = await request<Document>('get', { id })
       if (section !== 'library') go('library')
-      summary = showSummary
+      intent = target
+      summary = showSummary || target === 'summary'
       current = doc
     } catch (reason) { error = failure(reason, words) }
     finally { busy = false }
@@ -234,7 +249,7 @@
 <Workspace {words} {locale} {date} {goDate} {go} {active} {toggle} {sidebarClosed} {section} {pageTitle}
   {api} {snapshot} {notice} {act} {refresh} {sources} processing={processing ? processingSettings : undefined} openRecording={open}
   bind:layout bind:settingsSection {settingsReturn} localLabel={recordings.length ? words.archive : ''}
-  server={{ web, captureLocked, openTrash: () => { go('library'); trash = true; sidebarClosed = small.matches || sidebarClosed },
+  server={{ web, captureLocked: captureLocked || dictation, openTrash: () => { go('library'); trash = true; sidebarClosed = small.matches || sidebarClosed },
     models: installed(list), count: recordings.length, free: list?.free ?? 0, folder: list?.services?.folder }}
   bind:view locked={editLocked} createEvent={() => { selectedEvent = undefined; eventAction = 'create' }}>
   {#snippet footer()}
@@ -245,13 +260,26 @@
   {/snippet}
   {#snippet tools()}
     {@render actions?.()}
-    <WorkspaceActions {words} {importFile} exit={editing ? undefined : exit} sync={() => void refresh(true)} />
+    {#if web && prefs.widget}
+      <Button tone="icon" label={words.openDictation} disabled={captureLocked || editLocked || dictation}
+        onclick={() => { dictation = true }}><Mic /></Button>
+    {/if}
+    <WorkspaceActions {words} {importFile} openDictation={web ? () => { dictation = true } : undefined}
+      dictationDisabled={captureLocked || editLocked || dictation} exit={editing ? undefined : exit} sync={() => void refresh(true)} />
   {/snippet}
   {@render panel?.(list, events)}
   {#if error || eventError}<p class="status" role="alert">{error || eventError}</p>{/if}
   {#if Object.values(list?.issues ?? {}).includes('pending')}<p class="status" role="status">{words.archivePending}</p>{/if}
   {#if section === 'calendar'}
     {#if list}
+      {#if web}
+        <CalendarSyncStatus accounts={(snapshot.calendar_accounts ?? []).filter(a => a.calendar_connected !== false)}
+          calendars={snapshot.calendars.filter(c => c.connected !== false)} {locale} {words}
+          accountLabels={snapshot.settings.account_labels} calendarLabels={snapshot.settings.calendar_labels}
+          authorizing={snapshot.google_authorizing}
+          retry={() => void refresh(true)} signIn={() => go('settings', 'calendars')}
+          cancelSignIn={() => void act(async () => { await api.call('cancelAuthorize'); await refresh() })} />
+      {/if}
       <CalendarFrame {initialScroll} {locale} {words} {view} {date} timeZone={zone} {zones}
         events={schedule} sourceLabels={calendarSources} jobs={snapshot.jobs} {changed} empty={!schedule.length ? words.archiveEmpty : undefined}
         meeting={eventAction ? undefined : selectedEvent} mode={detailMode} close={() => { selectedEvent = undefined }}
@@ -292,15 +320,26 @@
             </div>
           {/if}
         {:else}
-          <RecordingRow {item} {section} {words} {locale} {act} disabled={editLocked}
+          {@const entry = recordings.find(row => row.id === item.id)}
+          {@const ready = section === 'library'}
+          <RecordingRow {item} {section} linked={events.find(event => event.id === item.event_key)}
+            showMeeting={!editLocked && entry ? event => { go('calendar'); selectedEvent = event } : undefined}
+            rename={ready ? () => open(item.id, false, 'rename') : undefined}
+            editAssociation={ready ? () => open(item.id, false, 'event') : undefined}
+            editTags={ready ? () => open(item.id, false, 'tags') : undefined}
+            exportFiles={ready ? () => open(item.id, false, 'export') : undefined}
+            summarize={ready ? () => open(item.id, true, 'summary') : undefined}
+            discard={ready ? () => open(item.id, false, 'trash') : undefined}
+            cancelJob={entry && ['queued', 'running'].includes(entry.state) ? () => action(entry, 'cancel') : undefined}
+            transcribe={entry && ['cancelled', 'failed'].includes(entry.state) ? () => action(entry, 'retry') : undefined} {words} {locale} {act} disabled={editLocked}
             tags={snapshot.recording_tags?.[item.id]} active={item.id === (current?.id ?? queueId)}
             issue={list?.issues?.[item.id] === 'conflict' ? words.archiveNamed : undefined}
             select={() => open(item.id)} />
         {/if}
       {/snippet}
         {#if list && current}
-          {#key current.id}
-            <ArchiveDocument initial={current} {summary} {tags} {request} {list} {locale} {words} {web} {events}
+          {#key current}
+            <ArchiveDocument initial={current} {intent} {api} configure={() => go('aiAgents')} {summary} {tags} {request} {list} {locale} {words} {web} {events}
               lock={value => { editing = value }} {refresh} back={() => { current = undefined }} queued={() => go('inbox')} />
           {/key}
         {:else if queued}
@@ -316,7 +355,14 @@
           </div>
           <InboxDetails selected={archiveJob(job)} {snapshot} {locale} {words} {act} openLink={api.openLink}
             showMeeting={event => { go('calendar'); selectedEvent = event }} />
-          <p class="queue-model">{job.model}{job.state === 'failed' ? ' · ' + words.archiveNoSpeech : ''}</p>
+          <p class="queue-model">{job.model}
+            {#if job.failedStage && stages[job.failedStage]} · {words[stages[job.failedStage]]}{/if}
+            {#if job.state === 'failed'} · {words.archiveNoSpeech}{/if}
+          </p>
+          {#if web && (job.state === 'failed' || job.state === 'cancelled') && (job.audio || job.original)}
+            <AudioPlayer {words} src={'/media/' + job.id + '/' + (job.audio ? 'audio' : 'original')}
+              onError={() => notice(words.playerError)} />
+          {/if}
         {:else}
           <div class="empty center"><Captions /><h2>{trash ? words.archiveTrash : words.chooseRecording}</h2>
             <p>{trash ? words.archiveTrashHint : words.chooseRecordingDetail}</p>
@@ -326,6 +372,12 @@
   {/if}
 </Workspace>
 
+{#if dictation}
+  <Modal title={words.dictation} label={words.close} close={() => { dictation = false }}>
+    <PcmProbe quick {api} {words} input={prefs.input} output={prefs.output}
+      signal={prefs.signal} autoCopy={prefs.autoCopy} dictionary={prefs.dictionary} />
+  </Modal>
+{/if}
 {#if eventAction}
   <CalendarEventDialog action={eventAction} meeting={selectedEvent} calendars={snapshot.calendars} accounts={snapshot.calendar_accounts ?? []} plugins={snapshot.calendar_plugins} {events} {words} {api} {locale}
     close={() => { eventAction = undefined }} saved={async event => {

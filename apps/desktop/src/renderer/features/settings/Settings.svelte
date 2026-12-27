@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { BrowserJournal } from '../../shared/browserJournal.svelte'
+  import { getContext, type Snippet } from 'svelte'
   import { CalendarPlus, Copy, FolderPlus, HardDrive, Link2, MonitorPlay } from '@lucide/svelte'
   import type { Desktop, MediaKind, Snapshot, Theme, WorkspaceApi } from '../../../shared/contracts'
   import { callClients } from '../../../shared/contracts'
@@ -23,6 +24,7 @@
     section: SettingsSection
     openHarness?: (id: string) => void
   } = $props()
+  const journal = getContext<BrowserJournal | undefined>(BrowserJournal)
   const model = $derived(snapshot.settings.model ?? snapshot.default_model)
   const speechModels = $derived(snapshot.models.filter(item => server
     ? server.models.includes(item.id)
@@ -517,6 +519,16 @@
       </section>
     {:else if server?.web}
       <section><Diagnostics api={{ logs: () => api.call('diagnostics') }} {words} {notice} detail={words.serverDiagnostics} /></section>
+      {#if journal}
+        <section>
+          <label class="check"><input type="checkbox" checked={journal.trace}
+            onchange={event => journal.setTrace(event.currentTarget.checked)} />{words.dictationTrace}</label>
+          <p>{words.tracePrivacy}</p>
+          {#if journal.trace && journal.phrases.length}
+            <textarea readonly rows="6" aria-label={words.dictationTrace} value={journal.phrases.join('\n')}></textarea>
+          {/if}
+        </section>
+      {/if}
     {/if}
   {/if}
   {#if section === 'appearance' || section === 'calendars'}

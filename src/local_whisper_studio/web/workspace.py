@@ -13,6 +13,7 @@ CALENDAR = {"id": "studio", "name": "Studio Meeting", "color": "#295fba", "plugi
 COMMANDS = {
     "calendarWrite": "calendar",
     "people": "people", "addPerson": "people", "updatePerson": "people",
+    "excludeVoiceExample": "people",
     "summarySettings": "prompts", "summaryDefault": "prompts", "promptHistory": "prompts",
     "saveSummaryPrompt": "prompts", "removeSummaryItem": "prompts",
 }
@@ -112,8 +113,43 @@ def calendar(run, data):
     return store(run, "calendar", row["id"], row, 0)
 
 
+def voice_examples(run, meeting, person):
+    if not meeting.get("audio") or person not in meeting.get("people", []):
+        return []
+    key = meeting["id"]
+    raw = run("SELECT content FROM meetings WHERE id=? AND revision=? AND state='ready'",
+              (key, meeting["revision"])).fetchone()
+    if not raw:
+        return []
+    excluded = {(e["start"], e["end"]) for e in records(run, f"excluded/{person}/{key}")}
+    clips = {}
+    for segment in json.loads(raw[0])["segments"]:
+        if segment.get("person_id") != person:
+            continue
+        start, end = segment["start"], segment["end"]
+        if start < end:
+            clips[start, end] = {"start": start, "end": end, "excluded": (start, end) in excluded}
+        if len(clips) == 20:
+            break
+    return list(clips.values())
+
+
 def directory(run, action, data):
     profiles = records(run, "people")
+    if action == "excludeVoiceExample":
+        row = run("SELECT info FROM meetings WHERE id=? AND state='ready'",
+                  (data["id"],)).fetchone()
+        person = data["person_id"]
+        if not row or not any(p["id"] == person for p in profiles):
+            raise ValueError
+        meeting = json.loads(row[0])
+        for clip in voice_examples(run, meeting, person):
+            if clip["start"] == data["start"] and clip["end"] == data["end"]:
+                if not clip["excluded"]:
+                    store(run, f"excluded/{person}/{meeting['id']}", uuid4().hex,
+                          {"start": clip["start"], "end": clip["end"]}, 0)
+                return {}
+        raise ValueError
     if action == "people":
         meetings = run("SELECT info FROM meetings WHERE state='ready' ORDER BY started DESC")
         people = {p["id"]: {**p, "recordings": []} for p in profiles}
@@ -123,7 +159,8 @@ def directory(run, action, data):
                 if key in people:
                     people[key]["recordings"].append({
                         "id": row["id"], "title": row["title"], "started": row["started"],
-                        "examples": [],
+                        "examples": (voice_examples(run, row, key)
+                                     if key == data.get("examplesFor") else []),
                     })
         return list(people.values())
     name = required(data["name"], 160)

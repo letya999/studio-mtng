@@ -42,14 +42,19 @@
 </script>
 
 <div class="model-list">
-  {#if !selectable}
   <div class="row wrap toolbar">
     <Button disabled={!api || busy || snapshot.model_catalog_refreshing} onclick={() => {
-      if (api) void act(() => api.call('refreshModelCatalog'))
+      if (api) void act(async () => {
+        await api.call('refreshModelCatalog')
+        if (selectable) await refresh()
+      })
     }}><RefreshCw />{words.modelCatalogRefresh}</Button>
+    {#if !selectable}
     <Button disabled={!api || busy} onclick={() => { enterLink = !enterLink }}><Link2 />{words.modelCatalogLink}</Button>
     <Button disabled={!api || busy} onclick={() => void importModel('folder')}><FolderOpen />{words.modelCatalogFolder}</Button>
+    {/if}
   </div>
+  {#if !selectable}
   {#if enterLink}
     <form class="row wrap toolbar" onsubmit={(event) => { event.preventDefault(); void importModel('link') }}>
       <label class="field">{words.modelCatalogURL}<input type="url" bind:value={url} required maxlength="2048" /></label>

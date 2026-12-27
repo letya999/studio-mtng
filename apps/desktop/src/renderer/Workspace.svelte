@@ -74,7 +74,7 @@
             <div role="group" aria-label={words[group.title]}>
               <h3>{words[group.title]}</h3>
               {#each group.items as item}
-                <button type="button" class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
+                <button type="button" data-log={'settings.' + item} class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
                   disabled={locked} onclick={() => {
                     settingsSection = item
                     if (server && matchMedia('(max-width: 760px)').matches) toggle()
@@ -183,7 +183,7 @@
       {@render children()}
       {#if section === 'people' && api}
         <div class="scroll-pane">
-          <PeopleView {api} {words} {locale} accounts={snapshot.accounts} {openRecording} />
+          <PeopleView web={!!server?.web} {api} {words} {locale} accounts={snapshot.accounts} {openRecording} />
         </div>
       {:else if (section === 'prompts' || section === 'aiAgents') && api}
         <div class="scroll-pane">

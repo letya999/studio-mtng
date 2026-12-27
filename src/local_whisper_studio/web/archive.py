@@ -4,10 +4,12 @@ import math
 import re
 import shutil
 import subprocess
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
+from time import monotonic
 from uuid import uuid4
 
 from ..desktop.model_manager import model_catalog
@@ -71,8 +73,33 @@ class Archive:
         self.closed = Event()
         self.worker = Thread(target=self.work, daemon=True)
         self.progress = {}
-        self.models = [{k: m[k] for k in ("id", "role", "ready", "bytes", "languages")}
-                       for m in model_catalog(MODELS_DIR)]
+        self.stages = {}
+        self.journal = deque(maxlen=2000)
+        self.log_lock = Lock()
+        self.log("server.started")
+        self.refresh_models()
+
+    def refresh_models(self):
+        fields = ("id", "role", "ready", "bytes", "languages", "label", "quantization",
+                  "version", "quality")
+        self.models = [{k: m[k] for k in fields if k in m} for m in model_catalog(MODELS_DIR)]
+
+    def log(self, event, *, error=None, **details):
+        # Only controlled event names and technical metadata, never request or error text.
+        if error:
+            details["errorType"] = type(error).__name__
+        with self.log_lock:
+            self.journal.appendleft({
+                "time": datetime.now(UTC).isoformat(timespec="milliseconds"),
+                "source": "system", "event": event, "level": "error" if error else "info",
+                "details": details,
+            })
+
+    def stage(self, row, name):
+        key = row["id"]
+        self.stages[key] = name
+        self.progress[key] = 0
+        self.log("jobStage", job=key, stage=name, model=row.get("model", ""))
 
     def media(self, key, kind):
         if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{64}", key):
@@ -153,6 +180,8 @@ class Archive:
             meetings = self.repo.list()
             for row in meetings:
                 row["progress"] = self.progress.get(row["id"], 0)
+                if row["state"] == "running":
+                    row["stage"] = self.stages.get(row["id"])
             with self.repo.transaction() as run:
                 events = workspace.records(run, "calendar")
             return {"meetings": meetings, "free": shutil.disk_usage(self.server.root).free,
@@ -197,6 +226,7 @@ class Archive:
             return self.repo.save({**json.loads(saved[0]), **json.loads(saved[1]),
                                    "edited": True, "revision": row["revision"]})
         if action == "retry" and state in {"failed", "cancelled"}:
+            row.pop("failedStage", None)
             result = self.repo.save({**row, "state": "queued"})
             self.wake.set()
             return result
@@ -238,8 +268,10 @@ class Archive:
         raise InterruptedError
 
     def transcribe(self, row):
+        self.stage(row, "transcribe")
         raw = self.compute(row, 0)
         if row["speakers"]:
+            self.stage(row, "diarize")
             doc = transcript_from_dict(raw)
             assign_speaker_turns(doc.segments, self.compute(row, row["speakers"])["turns"])
             raw = transcript_to_dict(doc)
@@ -252,16 +284,25 @@ class Archive:
         if row["state"] not in ("queued", "running"):
             return
         row = self.repo.save({**row, "state": "running"})
+        started = monotonic()
         try:
             if not row["audio"]:
+                self.stage(row, "extract")
                 row = self.convert(row)
             self.transcribe(row)
+            self.log("transcribed", job=key, model=row["model"],
+                     durationMs=round((monotonic() - started) * 1000))
         except Conflict:
+            self.log("queueInterrupted", job=key, stage=self.stages.get(key))
             raise
-        except Exception:
+        except Exception as exc:
             if not self.closed.is_set():
-                self.repo.save({**row, "state": "failed"})
+                stage = self.stages.get(key, "transcribe")
+                self.repo.save({**row, "state": "failed", "failedStage": stage})
+                self.log("jobFailed", job=key, stage=stage, error=exc,
+                         durationMs=round((monotonic() - started) * 1000))
         finally:
+            self.stages.pop(key, None)
             self.progress.pop(key, None)
 
     def work(self):

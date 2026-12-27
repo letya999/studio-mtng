@@ -6,10 +6,12 @@ import type { Words } from '../../../shared/i18n'
 export type Row = {
   id: string; revision: number; title: string; started: string; duration: number
   tags?: string[]; attendees?: string; event?: string; speakers?: number
+  stage?: string; failedStage?: string
   state: 'trash' | 'cancelled' | 'ready' | 'running' | 'failed' | 'queued'; progress: number
   original: string; ext: string; audio: string; hasSummary: boolean
   edited: boolean; model: string; excerpt?: boolean
 }
+export type DocumentAction = 'rename' | 'event' | 'tags' | 'summary' | 'export' | 'trash'
 export type Document = Row & {
   segments: { start: number; end: number; speaker: string; text: string; speaker_id?: string; person_id?: string }[]
   notes?: string; summary: string
@@ -19,7 +21,7 @@ export type Listing = {
     'google_authorizing' | 'google_oauth_path' | 'oauthRedirect' | 'authFailed' | 'events'> &
     { calendar_drive?: Settings['calendar_drive'] }
   events?: Meeting[]; defaultModel?: string
-  models?: Pick<Model, 'id' | 'role' | 'ready' | 'languages' | 'bytes'>[]
+  models?: (Omit<Model, 'path' | 'downloading' | 'quantization'> & { quantization?: string | null })[]
   meetings: Row[]; free: number; issues?: Record<string, string>
   services?: { provider?: string; calendar: boolean; folder?: string }
 }
@@ -59,16 +61,44 @@ export async function openLink(url: string) {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-function pickFiles(accept: string, multiple = false) {
+function pickFiles(accept: string, multiple = false, folder = false) {
   return new Promise<File[]>(resolve => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = accept
     input.multiple = multiple
+    if (folder) input.webkitdirectory = true
     input.onchange = () => resolve(Array.from(input.files ?? []))
     input.oncancel = () => resolve([])
     input.click()
   })
+}
+
+async function importPrompts(request: Request) {
+  const files = await pickFiles('.md,.markdown,.txt', true, true)
+  if (!files.length) return null
+  const { prompts } = await request<SummarySettings>('summarySettings', {})
+  const imported: string[] = []
+  let skipped = 0
+  let failed = 0
+  for (const file of files) {
+    if (file.name.startsWith('.') || !/\.(md|markdown|txt)$/i.test(file.name)
+        || file.webkitRelativePath.split('/').length > 2) continue
+    const name = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 120) || 'Prompt'
+    if (file.size > 96004) { failed++; continue }
+    try {
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).replace(/\r\n?/g, '\n').trim()
+      if (!body || body.length > 24000 || body.includes('\0')) { failed++; continue }
+      if (prompts.some(p => p.name === name && p.body === body)) { skipped++; continue }
+      const item = await request<SummarySettings['prompts'][number]>('saveSummaryPrompt', { id: '', name, body })
+      imported.push(item.id)
+      prompts.push(item)
+    } catch (error) {
+      if (String(error).includes('401')) throw error
+      failed++
+    }
+  }
+  return { imported, skipped, failed }
 }
 
 async function importHistory(request: Request) {
@@ -117,6 +147,7 @@ export function workspaceApi(request: Request, words: Words, prefs: Preferences,
   return {
     async call<T>(name: string, fields: Record<string, unknown> = {}) {
       try {
+        if (name === 'importPromptFolder') return await importPrompts(request) as T
         if (name === 'importHistory') return await importHistory(request) as T
         if (name === 'previewStudioPlugin') return await pluginPreview(request, fields) as T
         if (name === 'setOAuthClient') {
@@ -155,7 +186,6 @@ export function workspaceApi(request: Request, words: Words, prefs: Preferences,
         return await request<T>(name, fields)
       } catch (error) {
         if (name === 'setOAuthClient' || name === 'authorize') throw new Error(words.webOAuthError)
-        if (name === 'importHistory') return await importHistory(request) as T
         if (name === 'previewStudioPlugin') throw new Error(words.webPluginError)
         throw new Error(error instanceof RangeError ? words.invalidTimeZone : failure(error, words))
       }
@@ -175,7 +205,7 @@ export type Preferences = {
   calendar?: Pick<Settings, 'calendar_poll' | 'calendar_labels' | 'calendar_colors' | 'calendar_zones' | 'account_labels'>
   paused?: Record<string, boolean>
   output?: string; dictionary?: string; panelAuto?: boolean; hideOnShare?: boolean
-  signal?: boolean; shortcut?: string; hold?: boolean
+  signal?: boolean; shortcut?: string; hold?: boolean; widget?: boolean; autoCopy?: boolean
   model: string; speakers: number; input: string; capture: 'mic' | 'video' | 'screen'; live: boolean
 }
 export function preferences(): Preferences {
@@ -188,7 +218,7 @@ export function archiveJob(row: Row): Job {
   return {
     id: row.id, title: row.title, description: '', attendees: row.attendees?.split(',').filter(Boolean) ?? [],
     source: row.original || row.audio || '', started: row.started, ended: null, origin: 'archive',
-    state: row.state === 'trash' ? 'ready' : row.state, stage: null, progress: row.progress,
+    state: row.state === 'trash' ? 'ready' : row.state, stage: row.stage ?? null, progress: row.progress,
     audio_duration: row.duration, audio_processed: 0, error: null, event_key: row.event || null,
     meeting_url: null, model: row.model, diarize: 0, speaker_count: row.speakers ?? null,
     track: null, result: row.state === 'ready' ? row.id : null, names: {}, overrides: {},
@@ -211,7 +241,8 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
   if (list?.services?.calendar) names.web = 'Google Calendar'
   state.settings = { ...prefs.calendar, audio_input: prefs.input, audio_output: prefs.output,
     dictation_dictionary: prefs.dictionary, dictation_hold: prefs.hold, dictation_hotkey: prefs.shortcut,
-    dictation_signal: prefs.signal, ...settings, model: prefs.model || list?.defaultModel }
+    dictation_widget: prefs.widget, dictation_copy: prefs.autoCopy, dictation_signal: prefs.signal,
+    ...settings, model: prefs.model || list?.defaultModel }
   state.calendar_accounts = Object.entries(names).map(([id, name]) => ({
     id, name, email: name, full_drive: false, calendar_connected: !prefs.paused?.[id],
   }))
@@ -228,8 +259,8 @@ export function archiveSnapshot(list: Listing | undefined, prefs: Preferences, s
     state.calendars.push(...calendars)
     state.destinations.push(...destinations)
   }
-  state.models = (list?.models ?? []).filter(model => model.ready).map(model => ({
-    ...model, path: '', downloading: false, quantization: null,
+  state.models = (list?.models ?? []).map(model => ({
+    ...model, path: '', downloading: false, quantization: model.quantization ?? null,
   }))
   if (folder) {
     for (const kind of ['video', 'transcript', 'summary'] as const) {

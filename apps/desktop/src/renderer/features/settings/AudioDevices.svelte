@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { BrowserJournal } from '../../shared/browserJournal.svelte'
+  import { getContext, onMount } from 'svelte'
   import type { Desktop, WorkspaceApi, Preferences } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
@@ -10,6 +11,7 @@
     api: Desktop | WorkspaceApi; words: Words; settings: Preferences; disabled?: boolean; dictation?: boolean
     save: (values: Partial<Preferences>) => Promise<void>
   } = $props()
+  const journal = getContext<BrowserJournal | undefined>(BrowserJournal)
   let devices = $state.raw<MediaDeviceInfo[]>([])
   let busy = $state(false)
   let problem = $state('')
@@ -42,9 +44,11 @@
       outputStatus = words.audioPlaying
       try {
         await playAudioTest(settings.audio_output ?? '', undefined, true)
+        journal?.write('audio.test')
         outputStatus = words.audioPlayed
       } catch {
         outputStatus = ''
+        journal?.write('audio.test', { reason: 'playback' }, true)
         throw new Error(words.audioOutputFailed)
       } finally { testing = false }
     })
@@ -89,7 +93,7 @@
     <PcmProbe {api} {words} dictionary={settings.dictation_dictionary} disabled={disabled || testing} bind:probing
       input={settings.audio_input ?? ''} output={settings.audio_output ?? ''} onDevices={() => void enumerate()}
       shortcut={dictation ? settings.dictation_hotkey : undefined} hold={settings.dictation_hold}
-      signal={dictation && settings.dictation_signal} />
+      autoCopy={dictation && settings.dictation_copy} signal={dictation && settings.dictation_signal} />
   {/key}
 </div>
 

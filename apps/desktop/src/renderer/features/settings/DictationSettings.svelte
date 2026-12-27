@@ -46,6 +46,8 @@
 <div class="stack controls">
   <label class="check"><input type="checkbox" checked={settings.dictation_signal ?? ('choose' in api)} disabled={busy || disabled}
     onchange={(event) => void saveOption({ dictation_signal: event.currentTarget.checked })} />{words.dictationSignal}</label>
+  <label class="check"><input type="checkbox" checked={settings.dictation_widget ?? false} disabled={busy || disabled}
+    onchange={event => void saveOption({ dictation_widget: event.currentTarget.checked })} />{words.dictationButton}</label>
   {#if 'choose' in api}
   <div class="form form-grid">
     <label class="field">{words.dictationDelivery}
@@ -73,8 +75,6 @@
       <Button type="submit" disabled={busy}>{words.save}</Button>
     </form>
   {/if}
-  <label class="check"><input type="checkbox" checked={settings.dictation_widget ?? false} disabled={busy}
-    onchange={event => void saveOption({ dictation_widget: event.currentTarget.checked })} />{words.dictationButton}</label>
   <form class="form" onsubmit={(event) => {
     event.preventDefault()
     void saveOption({ dictation_hotkey: shortcut.trim(), dictation_hold: hold })
@@ -85,6 +85,13 @@
     <div class="row"><Button type="submit" disabled={busy}>{words.save}</Button></div>
   </form>
   {:else}
+    <label class="field">{words.dictationDelivery}
+      <select value={settings.dictation_copy ? 'copy' : 'draft'} disabled={busy || disabled}
+        onchange={event => void saveOption({ dictation_copy: event.currentTarget.value === 'copy' })}>
+        <option value="draft">{words.dictationDraftMode}</option>
+        <option value="copy">{words.dictationAutoCopy}</option>
+      </select>
+    </label>
     <label class="field">{words.webProbeShortcut}
       <select value={settings.dictation_hotkey ?? ''} disabled={busy || disabled}
         onchange={event => void saveOption({ dictation_hotkey: event.currentTarget.value })}>

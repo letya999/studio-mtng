@@ -10,8 +10,8 @@
   import { clockText } from '../../shared/duration'
 
   type Clip = PersonRecording['examples'][number]
-  let { person, words, locale, pending = false, back, edit, openRecording, exclude, report }: {
-    person: PersonDetails; words: Words; locale: Locale; pending?: boolean
+  let { person, web = false, words, locale, pending = false, back, edit, openRecording, exclude, report }: {
+    web?: boolean; person: PersonDetails; words: Words; locale: Locale; pending?: boolean
     back: () => void; edit: () => void; openRecording: (id: string) => void
     exclude: (id: string, clip: Clip) => void; report: (error: unknown) => void
   } = $props()
@@ -79,7 +79,7 @@
               {/each}
             </div>
             {#if preview?.id === recording.id}
-              <AudioPlayer bind:player {words} src={`studio-media://${recording.id}/audio`}
+              <AudioPlayer bind:player {words} src={web ? '/media/' + recording.id + '/audio' : 'studio-media://' + recording.id + '/audio'}
                 onError={() => report(words.playerError)}
                 onTime={() => { if (player && preview && player.currentTime >= preview.end) player.pause() }} />
             {/if}

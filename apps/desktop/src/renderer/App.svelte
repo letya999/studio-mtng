@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { observeControls } from './shared/interactions'
   import { calendarCopies, preferredCalendarCopy } from './entities/meeting/calendarCopies'
   import { onMount, setContext } from 'svelte'
   import {
@@ -183,7 +184,7 @@
     return snapshot.jobs.filter((item) =>
       item.id === meeting.local_job_id || (item.event_key && ids.includes(item.event_key)))
   })
-  const uiLabels = $derived(new Map(Object.entries(words).map(([key, value]) => [value, key])))
+  $effect(() => api && observeControls(words, () => tray ? 'tray' : section, (event, control) => api.logUi(event, control)))
   const elapsedSeconds = $derived.by(() => {
     if (snapshot.recording?.elapsed !== undefined) return Math.floor(snapshot.recording.elapsed)
     const started = snapshot.recording?.started ?? snapshot.obs.started
@@ -373,27 +374,12 @@
       void import('./shared/fixture').then(({ demo }) => { snapshot = demo; date = new Date(2026, 10, 25) })
     }
     const remove = api?.onEvent(receive)
-    function interaction(event: Event) {
-      const target = event.target instanceof Element && event.target.closest(
-        'button, a, input, select, textarea, summary, form, dialog, [role="button"], [data-log]',
-      )
-      if (!target || !api) return
-      const label = target.getAttribute('aria-label') ?? target.textContent?.trim() ?? ''
-      const group = target.parentElement?.closest('[data-log]')?.getAttribute('data-log')
-      const index = Array.from(target.parentElement?.children ?? []).indexOf(target)
-      const fallback = [group, target.tagName.toLowerCase(), index].filter((part) => part != null).join('.')
-      const key = target.getAttribute('data-log') ?? uiLabels.get(label) ?? fallback
-      api.logUi(event.type, (tray ? 'tray' : section) + ':' + key)
-    }
-    const interactions = ['click', 'change', 'submit', 'cancel']
-    for (const event of interactions) document.addEventListener(event, interaction, true)
     const preference = matchMedia('(prefers-color-scheme: dark)')
     preference.addEventListener('change', theme)
     void refresh()
     const interval = setInterval(() => { clock = Date.now(); if (!document.hidden) void refresh(true) }, 2600)
     return () => {
       remove?.()
-      for (const event of interactions) document.removeEventListener(event, interaction, true)
       clearInterval(interval)
       clearTimeout(timeout)
       preference.removeEventListener('change', theme)

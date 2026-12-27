@@ -112,6 +112,7 @@
     <Button disabled={!available.some(({ kind }) => kind === 'cli')} onclick={() => edit('cli')}><Terminal />{words.addCliAgent}</Button>
     <Button onclick={() => void action()}><RefreshCw />{words.detectAgents}</Button>
     {:else}
+      <Button onclick={() => void action()}><RefreshCw />{words.sync}</Button>
       <Button onclick={openPrompts}>{words.prompts}</Button>
     {/if}
     {#if openPlugins}<button type="button" class="text-link" onclick={openPlugins}>{words.plugins}</button>{/if}

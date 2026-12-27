@@ -8,8 +8,8 @@
   import Modal from '../../shared/ui/Modal.svelte'
   import PeopleProfile from './PeopleProfile.svelte'
 
-  let { api, words, locale, accounts = [], openRecording }: {
-    api: Pick<Desktop, 'call'>; words: Words; locale: Locale; accounts?: Account[]; openRecording: (id: string) => void
+  let { api, words, locale, accounts = [], web = false, openRecording }: {
+    web?: boolean; api: Pick<Desktop, 'call'>; words: Words; locale: Locale; accounts?: Account[]; openRecording: (id: string) => void
   } = $props()
   let people = $state<PersonDetails[]>([])
   let selected = $state('')
@@ -39,7 +39,7 @@
     .flatMap((profile) => (profile.emails ?? []).map((email) => [email, profile] as const))))
 
   async function load() {
-    people = await api.call<PersonDetails[]>('people')
+    people = await api.call<PersonDetails[]>('people', web && selected ? { examplesFor: selected } : undefined)
   }
 
   function matchingEmail(item: Person) {
@@ -126,7 +126,7 @@
   {#if problem && !edit && !adding}<p class="problem" role="alert">{problem}</p>{/if}
   {#if person}
     {#key person.id}
-      <PeopleProfile {person} {words} {locale} {pending} {openRecording} {report}
+      <PeopleProfile {person} {web} {words} {locale} {pending} {openRecording} {report}
         back={() => void back()} edit={() => startEdit(person)} exclude={(id, clip) => void exclude(id, clip)} />
     {/key}
   {:else}
@@ -147,7 +147,11 @@
       {#if shown.length}
         <div class="people-grid">
           {#each shown as item (item.id)}
-            <PersonCard person={item} {words} email={matchingEmail(item)} open={() => { selected = item.id; problem = '' }} />
+            <PersonCard person={item} {words} email={matchingEmail(item)} open={() => {
+              selected = item.id
+              problem = ''
+              if (web && item.recordings.length) void load().catch(report)
+            }} />
           {/each}
         </div>
       {:else if !pending}

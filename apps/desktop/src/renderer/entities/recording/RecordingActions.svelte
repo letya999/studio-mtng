@@ -4,13 +4,13 @@
   import type { Words } from '../../../shared/i18n'
   import ActionMenu from '../../shared/ui/ActionMenu.svelte'
   let { job, task, linked, api, words, act, showMeeting, editAssociation, summarize, remove, transcribe,
-    rename, exportFiles, editTags, discard, merge }: {
+    rename, exportFiles, editTags, discard, merge, cancelJob }: {
     job: Job; task?: Task; linked?: Meeting; api?: Desktop; words: Words
     act: (fn: () => Promise<unknown>) => Promise<void>
     showMeeting: (event: Meeting) => void
     summarize?: () => void; remove?: () => void; transcribe?: () => Promise<void> | void
     rename?: () => void; exportFiles?: () => void; editAssociation?: () => void; editTags?: () => void
-    discard?: () => void; merge?: () => void
+    discard?: () => void; merge?: () => void; cancelJob?: () => void
   } = $props()
   const instance = $props.id()
 </script>
@@ -42,14 +42,14 @@
       <Tags />{words.editRecordingTags}
     </button>
   {/if}
-  {#if api}
-    {#if task?.stage === 'offline' && task.state === 'queued'}
+  {#if api || cancelJob || transcribe || summarize || discard}
+    {#if api && task?.stage === 'offline' && task.state === 'queued'}
       <button type="button" role="menuitem" tabindex="-1" data-log="task.process-here"
         onclick={() => void act(() => api.call('processHere', { id: job.id }))}>
         <Captions />{words.processHere}
       </button>
     {/if}
-    {#if task?.action === 'cancel'}
+    {#if api && task?.action === 'cancel'}
       <button type="button" role="menuitem" tabindex="-1" data-log="task.cancel"
         onclick={() => void act(() => api.call('cancelTask', { id: task.id }))}>
         <X />{words.cancelTask}
@@ -60,12 +60,12 @@
         <Sparkles />{task.action === 'retry_summary' ? words.retry : words.sendSummary}
       </button>
       {/if}
-    {:else if ['queued', 'running'].includes(job.state)}
+    {:else if (api || cancelJob) && ['queued', 'running'].includes(job.state)}
       <button type="button" role="menuitem" tabindex="-1" data-log="recording.cancel"
-        onclick={() => void act(() => api.call('cancel', { id: job.id }))}>
+        onclick={() => { if (api) void act(() => api.call('cancel', { id: job.id })); else cancelJob?.() }}>
         <X />{words.cancel}
       </button>
-    {:else if task?.action === 'rediarize'}
+    {:else if api && task?.action === 'rediarize'}
       <button type="button" role="menuitem" tabindex="-1" data-log="task.rediarize"
         onclick={() => void act(() => api.call('rediarize', { id: job.id }))}>
         <RefreshCw />{words.retry} · {words.diarization}

@@ -61,8 +61,8 @@
 <div class="stack workspace-prompts">
   <div class="row wrap">
     <Button tone="primary" onclick={() => { creating = true }}><Plus />{words.addPrompt}</Button>
-    {#if !server}
     <Button disabled={importing} onclick={() => void importFolder()}><FolderInput />{words.importPromptFolder}</Button>
+    {#if !server}
     <Button onclick={() => void action(() => api.call('openPromptDirectory'))}><FolderOpen />{words.openPromptsFolder}</Button>
     {/if}
     <Button label={words.reloadPrompts} tone="icon" onclick={() => void action(load)}><RefreshCw /></Button>

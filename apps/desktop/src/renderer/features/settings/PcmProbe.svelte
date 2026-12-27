@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { BrowserJournal } from '../../shared/browserJournal.svelte'
+  import { getContext, onDestroy, onMount } from 'svelte'
   import type { Desktop, WorkspaceApi } from '../../../shared/contracts'
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
@@ -8,10 +9,11 @@
   import { PhraseBuffer } from './phraseBuffer'
 
   let { api, words, disabled = false, input = '', output = '', dictionary = '', onDevices,
-    shortcut, hold, signal, probing = $bindable(false) }: {
-    shortcut?: string; hold?: boolean; signal?: boolean; probing?: boolean
+    shortcut, hold, signal, autoCopy = false, quick = false, probing = $bindable(false) }: {
+    autoCopy?: boolean; quick?: boolean; shortcut?: string; hold?: boolean; signal?: boolean; probing?: boolean
     api: Desktop | WorkspaceApi; dictionary?: string; words: Words; disabled?: boolean; input?: string; output?: string; onDevices?: () => void
   } = $props()
+  const journal = getContext<BrowserJournal | undefined>(BrowserJournal)
   let controller = $state<AbortController>()
   let level = $state<number>()
   let sample = $state.raw<Float32Array>()
@@ -57,6 +59,7 @@
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
       draft = await api.call<string>('dictate', { pcm: btoa(binary), dictionary })
       if (!draft) problem = words.noSpeech
+      else if (autoCopy && !destroyed) await copy()
     } catch { problem = words.archiveFailed }
     finally { playback = false }
   }
@@ -93,6 +96,8 @@
       if (destroyed || !result) return
       sample = buffer.finish()
       quiet = buffer.quiet
+      journal?.write('microphone.test', { durationMs: Math.round(frames * 1000 / pcmRate), quiet,
+        interrupted: result.interrupted, signal: !!sample }, result.interrupted || !sample)
       if (result.interrupted) problem = words.pcmInterrupted
       else if (!sample) problem = /vb-audio|cable output/i.test(microphone) ? words.pcmCable : words.pcmQuiet
     } catch (error) {
@@ -101,6 +106,7 @@
         problem = name === 'NotAllowedError' ? words.pcmPermission
           : ['OverconstrainedError', 'NotFoundError', 'NotReadableError'].includes(name) ? words.pcmUnavailable
           : words.pcmInterrupted
+        journal?.write('microphone.test', { reason: name === 'NotAllowedError' ? 'permission' : 'unavailable' }, true)
         onDevices?.()
       }
     } finally {
@@ -125,6 +131,7 @@
 
   $effect(() => { if (disabled) controller?.abort() })
 
+  onMount(() => { if (quick) void start() })
   onDestroy(() => {
     destroyed = true
     controller?.abort()
@@ -134,18 +141,18 @@
 <svelte:window onkeydown={down} onkeyup={event => { if (event.key === held) release() }} onblur={release} />
 
 <section class="settings-pcm-probe">
-  <div><h2>{words.pcmProbe}</h2><p>{words.pcmProbeHint}</p></div>
+  <div>{#if !quick}<h2>{words.pcmProbe}</h2>{/if}<p>{quick ? words.quickDictationHint : words.pcmProbeHint}</p></div>
   <div>
     <div class="row wrap">
       {#if controller}
-        <Button onclick={() => controller?.abort()}>{words.pcmStop}</Button>
+        <Button onclick={() => controller?.abort()}>{quick ? words.stopRecording : words.pcmStop}</Button>
         {#if level !== undefined}
           <meter aria-label={words.pcmProbe} min="-80" max="0" value={db}></meter>
           <span class="small mono">{elapsed} / 10 · {db <= -80 ? '—' : db + ' dB'}</span>
         {/if}
-        <span role="status">{level === undefined ? words.pcmOpening : words.pcmListening}</span>
+        <span role="status">{level === undefined ? words.pcmOpening : quick ? words.dictationListening : words.pcmListening}</span>
       {:else}
-        <Button disabled={disabled || playback} onclick={() => void start()}>{words.pcmStart}</Button>
+        <Button disabled={disabled || playback} onclick={() => void start()}>{quick ? words.startDictation : words.pcmStart}</Button>
         {#if sample}
           <Button disabled={disabled || playback} onclick={() => void play()}>{words.listen}</Button>
           {#if !('pcmProbe' in api)}
@@ -157,7 +164,7 @@
     </div>
     {#if sample && quiet}<p>{words.pcmLow}</p>{/if}
     {#if draft}
-      <label class="field">{words.dictationDraftMode}<textarea rows="3" bind:value={draft} oninput={() => copied = false}></textarea></label>
+      <label class="field">{autoCopy ? words.dictation : words.dictationDraftMode}<textarea rows="3" bind:value={draft} oninput={() => copied = false}></textarea></label>
       <Button onclick={() => void copy()}>{copied ? words.copied : words.dictationCopy}</Button>
     {/if}
     {#if microphone}<p class="small">{words.audioCurrentInput} · {microphone}</p>{/if}

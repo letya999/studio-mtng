@@ -55,12 +55,21 @@ def test_browser_login_media_ranges_resumable_upload_and_logout(tmp_path):
         assert browser("/")[0] == b"Studio"
         browser("/assets/../index.html", status=404)
         browser("/api/list", {}, status=401)
+        browser("/api/diagnostics", {}, status=401)
         browser("/media/" + ID + "/audio", status=401)
         raw, cookie = browser("/api/login", LOGIN)
         assert raw == b"{}" and all(x in cookie for x in ["Secure", "HttpOnly", "SameSite=Strict"])
         cookie = cookie.split(";")[0]
         browser("/api/list", {}, cookie, 401, **{"X-Studio": ""})
         browser("/api/get", {"id": "../"}, cookie, 400)
+        browser("/api/refreshModelCatalog", {}, cookie)
+        models = json.loads(browser("/api/list", {}, cookie)[0])["models"]
+        assert models and all("path" not in m and "quantization" in m for m in models)
+        server.archive.log("jobFailed", stage="extract", error=ValueError("private transcript"))
+        log = json.loads(browser("/api/diagnostics", {}, cookie)[0])
+        assert log[0]["details"] == {"errorType": "ValueError", "stage": "extract"}
+        assert log[0]["level"] == "error" and log[-1]["event"] == "server.started"
+        assert "private transcript" not in str(log)
         route = f"/api/upload/{ID}/"
         browser(route + "0/6", b"abc", cookie)
         browser(route + "0/6", b"abc", cookie, 409)
@@ -172,7 +181,9 @@ def test_optional_services_require_server_config_and_current_revision(tmp_path, 
         return {"choices": [{"message": {"content": "Summary"}}]}
 
     monkeypatch.setattr(remote.Remote, "request", provider)
-    result = integrations.run(archive, "summarize", args)
+    with pytest.raises(ValueError):
+        integrations.run(archive, "summarize", {**args, "agent_id": "unknown"})
+    result = integrations.run(archive, "summarize", {**args, "agent_id": "provider.example"})
     assert result["summary"] == "Summary"
     with pytest.raises(Conflict):
         integrations.run(archive, "summarize", args)
@@ -238,6 +249,31 @@ def test_shared_workspace_and_revision_conflicts(tmp_path):
             api("removeSummaryItem", prompt)
         api("removeSummaryItem", latest)
         assert not api("summarySettings", {})["prompts"]
+
+
+def test_voice_examples_require_linked_audio_and_exclude_only_the_selected_clip(tmp_path):
+    archive = Archive(None, Repository(tmp_path / "db"))
+    api = archive.command
+    person = api("addPerson", {"name": "Demo"})["id"]
+    row = {"id": ID, "title": "Demo", "started": "2026", "revision": 0, "state": "ready",
+           "summary": "", "audio": "", "segments": [
+               {"start": 1, "end": 2, "person_id": person, "text": "private", "speaker": "A"},
+               {"start": 3, "end": 4, "text": "private", "speaker": "B"},
+           ]}
+    item = archive.repo.save(row)
+
+    def clips():
+        return api("people", {"examplesFor": person})[0]["recordings"][0]["examples"]
+
+    assert clips() == []
+    archive.repo.save({**item, "audio": "a" * 64})
+    assert clips() == [{"start": 1, "end": 2, "excluded": False}]
+    args = {"person_id": person, "id": ID, "start": 1, "end": 2}
+    with pytest.raises(ValueError):
+        api("excludeVoiceExample", {**args, "start": 3, "end": 4})
+    api("excludeVoiceExample", args)
+    assert clips()[0]["excluded"]
+    assert not api("people", {})[0]["recordings"][0]["examples"]
 
 
 def test_meeting_versions_people_tags_and_trash(tmp_path):
@@ -409,7 +445,9 @@ def test_queue_failure_only_affects_the_revision_that_failed(tmp_path, monkeypat
     archive.process(ID)
     failed = repo.get(ID)
     assert failed["state"] == "failed" and failed["audio"] == "converted"
-    assert ID not in archive.progress
+    assert ID not in archive.progress and ID not in archive.stages
+    assert archive.journal[0]["details"]["errorType"] == "OSError"
+    assert failed["failedStage"] == "extract"
 
     def stale(row):
         repo.save({**row, "title": "New worker"})
@@ -529,6 +567,11 @@ def test_web_settings_plugins_drive_and_private_credentials(tmp_path, monkeypatc
             "capabilities": {"canAddChildren": True},
         }))
         dest = api("driveFolder", {"account": "user", "folder": "folder", "kind": "transcript"})
+        policy = {"calendar": "studio/studio", "destination": dest["id"], "kinds": ["transcript"]}
+        api("calendarDrive", {**policy, "calendar": "not/connected"}, 400)
+        api("calendarDrive", policy)
+        saved = api("list")["profile"]["calendar_drive"]["studio/studio"]
+        assert saved["destinations"]["transcript"] == dest["id"]
         row = server.archive.repo.save({
             "id": ID, "revision": 0, "state": "ready", "title": "Fixture", "started": "2026",
             "segments": [{"start": 0, "end": 1, "speaker": "A", "text": "Hello"}], "summary": "",

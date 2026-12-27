@@ -233,13 +233,12 @@
             {/if}
           </div>
         </div>
-        {#if !server || !['studio', 'web'].includes(calendar.account)}
-        <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]} destinations={snapshot.destinations}
+        <CalendarDriveSettings value={snapshot.settings.calendar_drive?.[key]}
+          destinations={server ? snapshot.destinations.filter(item => !!item.account) : snapshot.destinations}
           accounts={snapshot.accounts} {words} {busy} save={(destination, kinds) => void perform(async () => {
             await api.call('calendarDrive', { calendar: key, destination, kinds })
             await refresh()
           })} />
-        {/if}
       </div>
     </details>
     {#if canSync}

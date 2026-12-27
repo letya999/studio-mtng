@@ -103,6 +103,16 @@ The **Dictation** test shortcut works only on that page. Only the explicit
 transcription button sends the sample to the server. **Storage** shows
 the server address, free space and a link to the trash.
 
+**Diagnostics** combines up to 2,000 recent events from this tab and the server
+worker. Reloading keeps the tab log. Signing out clears it. Restarting the
+server clears the worker log. The optional 30-minute dictation trace keeps
+new phrases in memory only, separate from the JSON export.
+
+The recording menu opens tags, meeting links, exports and the summary dialog.
+In **People**, open a profile to listen to assigned passages with available audio.
+**Prompts** imports Markdown and text files directly inside the chosen folder.
+The server catalog shows installed and missing models. Its volume is read-only.
+
 On the desktop, under **Settings → Server and sync**, choose
 **Process locally and sync text** to recognize speech on the computer and send
 only the title, date, transcript and summary of new jobs. Recordings stay local.

@@ -136,6 +136,13 @@ class WebHandler(Handler):
                 return self.result(200, self.server.upload(match, body))
             data = json.loads(body)
             action = self.path.removeprefix("/api/")
+            if action == "diagnostics" and browser:
+                with self.server.archive.log_lock:
+                    entries = list(self.server.archive.journal)
+                return self.result(200, entries)
+            if action == "refreshModelCatalog" and browser:
+                self.server.archive.refresh_models()
+                return self.result(200, {})
             if action == "dictate" and browser:
                 return self.result(200, self.server.dictate(data))
             if action == "live" and browser:
@@ -172,6 +179,7 @@ class WebHandler(Handler):
         except (KeyError, TypeError, ValueError, OverflowError):
             return self.result(400, {})
         except Exception as exc:
+            self.server.archive.log("request.failed", error=exc, status=503)
             print("Web request failed", type(exc).__name__, flush=True)
             return self.result(503, {})
         if not browser and isinstance(result, list):

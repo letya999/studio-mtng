@@ -6,8 +6,9 @@
   import Modal from '../../shared/ui/Modal.svelte'
   import Button from '../../shared/ui/Button.svelte'
   import MarkdownEditor from '../../shared/ui/MarkdownEditor.svelte'
-  let { job, previous, api, words, close, started, configure }: {
-    job: Job; api: Desktop; words: Words; close: () => void; started: () => void; configure: () => void
+  let { job, previous, api, words, close, started, configure, submit, initialPrompt = '' }: {
+    submit?: (agent: string, prompt: string, comment: string) => Promise<void>; initialPrompt?: string
+    job: Pick<Job, 'id' | 'title'>; api: Pick<Desktop, 'call' | 'openLink'>; words: Words; close: () => void; started: () => void; configure: () => void
     previous?: MeetingSummary
   } = $props()
   let options = $state<SummarySettings>()
@@ -20,6 +21,7 @@
   const available = $derived(options?.agents.filter((item) => !item.harnessMissing) ?? [])
   onMount(() => { void api.call<SummarySettings>('summarySettings').then((settings) => {
     options = settings
+    if (initialPrompt) custom = initialPrompt
     const prompt = previous?.prompt_id ?? settings.default_prompt
     const agent = previous?.agent_id ?? settings.default_agent
     selectedPrompt = settings.prompts.some((item) => item.id === prompt && !item.problem) ? prompt : 'custom'
@@ -32,7 +34,11 @@
     busy = true
     error = ''
     try {
-      await api.call('summarize', {
+      if (submit) {
+        const text = selectedPrompt === 'custom' ? custom : options?.prompts.find(p => p.id === selectedPrompt)?.body
+        if (!text?.trim()) throw new Error(words.summaryPrompt)
+        await submit(selectedAgent, text, comment)
+      } else await api.call('summarize', {
         id: job.id, agent_id: selectedAgent, prompt_id: selectedPrompt === 'custom' ? '' : selectedPrompt,
         prompt: selectedPrompt === 'custom' ? custom : '', comment,
       })
@@ -42,7 +48,7 @@
   }
 </script>
 
-<Modal title={words.sendSummary} label={words.close} {close}>
+<Modal title={words.sendSummary} label={words.close} close={() => { if (!busy) close() }}>
   <form class="form" onsubmit={send}>
     <p class="overflow">{job.title}</p>
     {#if options && available.length}

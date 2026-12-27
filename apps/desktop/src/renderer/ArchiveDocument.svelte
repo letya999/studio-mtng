@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { ArrowLeft, Check, Copy, Download, History, Pencil, Trash2 } from '@lucide/svelte'
-  import type { Locale, Meeting, Person, Segment, SummarySettings } from '../shared/contracts'
+  import type { Locale, Meeting, Person, Segment, SummarySettings, WorkspaceApi } from '../shared/contracts'
   import type { Words } from '../shared/i18n'
   import AudioPlayer from './shared/ui/AudioPlayer.svelte'
   import Button from './shared/ui/Button.svelte'
@@ -9,19 +9,25 @@
   import Modal from './shared/ui/Modal.svelte'
   import RichMarkdownEditor from './shared/ui/RichMarkdownEditor.svelte'
   import TagPicker from './entities/recording/TagPicker.svelte'
+  import SummaryDialog from './features/library/SummaryDialog.svelte'
   import TranscriptPane from './features/library/TranscriptPane.svelte'
   import type { SpeakerChoice } from './features/library/speakerChoices'
   import { desktopAudio, download, failure, installed, openLink,
-    type Document, type Listing, type Request } from './features/archive/client'
+    type Document, type DocumentAction, type Listing, type Request } from './features/archive/client'
   import { clockText } from './shared/duration'
 
-  let { initial, list, events, tags, request, words, locale, web, summary = false, back, refresh, lock, queued }: {
-    initial: Document; summary?: boolean; list: Listing; events: Meeting[]; tags: string[]; request: Request
+  let { initial, intent, api, configure, list, events, tags, request, words, locale, web, summary = false, back, refresh, lock, queued }: {
+    api: WorkspaceApi; configure: () => void
+    initial: Document; intent?: DocumentAction; summary?: boolean; list: Listing; events: Meeting[]; tags: string[]; request: Request
     words: Words; locale: Locale; web: boolean; back: () => void; refresh: () => Promise<void>
     lock: (value: boolean) => void; queued: () => void
   } = $props()
   let current = $state(untrack(() => initial))
   let edit = $state<Document>()
+  let titleInput = $state<HTMLInputElement>()
+  let eventInput = $state<HTMLSelectElement>()
+  let summaryDialog = $state(false)
+  let tagDialog = $state(false)
   let people = $state<Person[]>([])
   let prompts = $state<SummarySettings>()
   let prompt = $state('')
@@ -64,6 +70,14 @@
     prompt = prompts?.prompts.find(item => item.id === id)?.body ?? words.archivePrompt
   }
   onMount(() => {
+    if (intent === 'rename' || intent === 'event') {
+      edit = $state.snapshot(current)
+      void tick().then(() => intent === 'event' ? eventInput?.focus() : titleInput?.select())
+    }
+    if (intent === 'export') tab = 'archiveResults'
+    if (intent === 'summary') summaryDialog = true
+    if (intent === 'tags') tagDialog = true
+    if (intent === 'trash') removing = true
     choose('')
     void request<Person[]>('people', {}).then(rows => { if (Array.isArray(rows)) people = rows })
       .catch(e => { error = failure(e, words) })
@@ -162,10 +176,10 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if edit}
     <p class="muted">{words.archiveWarning}</p>
-    <label class="field">{words.title}<input bind:value={edit.title} maxlength="500" /></label>
+    <label class="field">{words.title}<input bind:this={titleInput} bind:value={edit.title} maxlength="500" /></label>
     <label class="field">{words.attendees}<textarea bind:value={edit.attendees} maxlength="8000"></textarea></label>
     <label class="field">{words.pickEvent}
-      <select bind:value={edit.event}>
+      <select bind:this={eventInput} bind:value={edit.event}>
         <option value="">{words.noLinkedEvent}</option>
         {#if edit.event && !events.some(e => e.id === edit?.event)}<option value={edit.event}>{words.eventLink}</option>{/if}
         {#each events as event}<option value={event.id}>{event.title} · {new Date(event.start).toLocaleDateString(locale)}</option>{/each}
@@ -251,8 +265,9 @@
       </div>
       <Markdown text={content} {openLink} />
       {#if tab === 'archiveSummary'}
+        <div><Button disabled={busy} onclick={() => { summaryDialog = true }}>{words.sendSummary}</Button></div>
         <details>
-          <summary>{words.sendSummary}</summary>
+          <summary>{words.archiveProviderCopy}</summary>
           <div class="stack">
             <select aria-label={words.prompts} value={template} onchange={e => choose(e.currentTarget.value)}>
               <option value="">{words.builtinPrompt}</option>
@@ -260,9 +275,7 @@
             </select>
             <textarea aria-label={words.summaryPrompt} bind:value={prompt} rows="4" maxlength="24000"></textarea>
             <Button onclick={() => copy(prompt + '\n\n' + printable)}>{words.archiveProviderCopy}</Button>
-            {#if list.services?.provider}
-              <Button disabled={busy || !prompt.trim()} onclick={() => run(() => update('summarize', { prompt }))}>{words.archiveProvider} {list.services.provider}</Button>
-            {:else}<p class="small muted">{words.archiveAiHint}</p>{/if}
+            {#if !list.services?.provider}<p class="small muted">{words.archiveAiHint}</p>{/if}
           </div>
         </details>
       {/if}
@@ -301,6 +314,17 @@
   {/if}
 </div>
 
+{#if summaryDialog}
+  <SummaryDialog {api} {words} {configure} job={current} initialPrompt={prompt || words.archivePrompt}
+    close={() => { summaryDialog = false }} started={() => { summaryDialog = false }}
+    submit={(agent_id, prompt, comment) => run(() => update('summarize', { agent_id, prompt, comment }), true)} />
+{/if}
+{#if tagDialog}
+  <Modal title={words.editRecordingTags} label={words.close} close={() => { if (!busy) tagDialog = false }}>
+    <TagPicker options={tags} value={current.tags ?? []} {words} label={words.editRecordingTags}
+      save={value => save({ tags: value }, true)} dismiss={() => { tagDialog = false }} />
+  </Modal>
+{/if}
 {#if removing || versions}
   <Modal title={removing ? words.deleteRecording : words.archiveVersions} label={words.close}
     close={() => { if (!busy) { removing = false; versions = undefined } }}>

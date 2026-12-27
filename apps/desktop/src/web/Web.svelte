@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, setContext } from 'svelte'
   import { CalendarDays, Circle, LogOut, Mic, Pause, Play, Square, X } from '@lucide/svelte'
+  import { BrowserJournal } from '../renderer/shared/browserJournal.svelte'
   import { wordsFor } from '../shared/i18n'
   import { applyTheme } from '../renderer/shared/theme'
   import { openCapture } from '../renderer/shared/capture'
@@ -63,15 +64,23 @@
   // A calendar or editor dialog may already be modal when the session expires.
   $effect(() => { renewal?.showModal() })
 
-  const logs: DiagnosticEntry[] = []
+  const journal = setContext(BrowserJournal, new BrowserJournal())
+  let lastList = ''
   async function post<T>(action: string, body: BodyInit): Promise<T> {
     if (expired && action !== 'login') throw new Error('401')
-    const res = await fetch('/api/' + action, { method: 'POST', body, headers: { 'X-Studio': 'web' } })
-    // Never record request bodies, media IDs, OAuth codes or server responses.
-    if (action !== 'live') {
-      logs.unshift({ time: new Date().toISOString(), event: action.split('/')[0], level: res.ok ? 'info' : 'error',
-        source: 'system', details: { status: res.status } })
-      logs.length = Math.min(logs.length, 100)
+    const started = performance.now()
+    const event = action.split('/')[0]
+    let res: Response
+    try {
+      res = await fetch('/api/' + action, { method: 'POST', body, headers: { 'X-Studio': 'web' } })
+    } catch (error) {
+      journal.write(event, { durationMs: Math.round(performance.now() - started), reason: 'network' }, true)
+      throw error
+    }
+    const durationMs = Math.round(performance.now() - started)
+    // A polling snapshot, live PCM packet or upload chunk must not crowd out user actions.
+    if (!res.ok || !['list', 'live', 'upload', 'diagnostics'].includes(event)) {
+      journal.write(event, { status: res.status, durationMs }, !res.ok)
     }
     if (res.status === 401 && action !== 'login') {
       // Keep the recording controls and unsaved drafts mounted across a session renewal.
@@ -79,18 +88,45 @@
       error = loaded ? words.archiveExpired : ''
     }
     if (!res.ok) throw new Error(String(res.status))
-    return res.json()
+    const result = await res.json()
+    if (event === 'list') {
+      const meetings = (result as Listing).meetings
+      const active = meetings.filter(row => row.state === 'running' || row.state === 'queued').length
+      const key = meetings.length + ':' + active + ':' + meetings.map(row => row.revision).join(',')
+      if (key !== lastList) journal.write(event, { status: res.status, durationMs, meetings: meetings.length, active })
+      lastList = key
+    }
+    if (event === 'dictate' && journal.trace && typeof result === 'string' && result) {
+      journal.phrases = [result, ...journal.phrases.slice(0, 99)]
+    }
+    return result
   }
-  function request<T>(action: string, data: Record<string, unknown>): Promise<T> {
-    if (action === 'diagnostics') return Promise.resolve([...logs] as T)
+  async function request<T>(action: string, data: Record<string, unknown>): Promise<T> {
+    if (action === 'diagnostics') {
+      let server: DiagnosticEntry[] = []
+      try { server = await post<DiagnosticEntry[]>('diagnostics', '{}') }
+      catch { /* The browser log remains available if the server is offline. */ }
+      return journal.recent(server) as T
+    }
     return post<T>(action, JSON.stringify(data))
   }
   onMount(() => {
     applyTheme()
+    journal.write('app.started')
+    const failure = (event: Event) => journal.write('browser.' + event.type, {}, true)
+    window.addEventListener('error', failure)
+    window.addEventListener('unhandledrejection', failure)
     void request('list', {}).then(() => { signed = true }).catch(e => {
       if (e.message !== '401') error = words.archiveFailed
     }).finally(() => { loaded = true })
-    return () => { closeLive(); if (capture) void capture.close(); if (copy) URL.revokeObjectURL(copy) }
+    return () => {
+      window.removeEventListener('error', failure)
+      window.removeEventListener('unhandledrejection', failure)
+      journal.setTrace(false)
+      closeLive()
+      if (capture) void capture.close()
+      if (copy) URL.revokeObjectURL(copy)
+    }
   })
 
   async function sign(login: boolean) {
@@ -100,7 +136,7 @@
       await request(login ? 'login' : 'logout', login ? { username: username.trim(), password } : {})
       signed = login
       expired = false
-      if (!login) { clear(); username = '' }
+      if (!login) { clear(); username = ''; lastList = ''; journal.clear() }
     } catch (e) {
       error = String(e).includes('429') ? words.archiveWait
         : /400|401/.test(String(e)) ? words.processingLoginError : words.archiveFailed
@@ -146,10 +182,10 @@
   function pause() {
     const recorder = capture?.recorder
     if (recorder?.state === 'recording') {
-      recorder.pause(); pausedAt = Date.now(); paused = true
+      recorder.pause(); journal.write('recording.paused'); pausedAt = Date.now(); paused = true
     } else if (recorder?.state === 'paused') {
       began += Date.now() - pausedAt; generation++
-      recorder.resume(); paused = false
+      recorder.resume(); journal.write('recording.resumed'); paused = false
     }
   }
   async function record() {
@@ -163,8 +199,9 @@
       recorder.ondataavailable = ({ data }) => { if (data.size) chunks.push(data) }
       const stop = () => { if (recorder.state !== 'inactive') recorder.stop() }
       for (const track of [...(display?.getTracks() ?? []), ...microphone.getTracks()]) track.onended = stop
-      recorder.onerror = () => { error = words.archiveCaptureError; stop() }
+      recorder.onerror = () => { journal.write('recording.failed', {}, true); error = words.archiveCaptureError; stop() }
       recorder.start(1000)
+      journal.write('recording.started', { screen: !!display, live: prefs.live })
       began = start
       recording = true
       preview = prefs.panelAuto !== false && !(display && prefs.hideOnShare)
@@ -190,11 +227,13 @@
         recording = false; stopPending = false
         const name = words.recording + ' ' + new Date(start).toLocaleString(locale).replace(/[/:]/g, '-')
         const blob = new File(chunks, name + '.webm', { type: recorder.mimeType, lastModified: start })
+        journal.write('recording.stopped', { bytes: blob.size, durationMs: Date.now() - began }, !blob.size)
         if (!blob.size) { error = words.archiveCaptureError; return }
         select(blob)
         copy = URL.createObjectURL(blob)
       }
     } catch {
+      journal.write('recording.failed', { stage: 'capture' }, true)
       await capture?.close()
       capture = undefined
       error = words.archiveCaptureError
@@ -206,7 +245,11 @@
     error = ''
     try {
       while (file) {
-        original ||= await uploadFile(id, file, post, value => { progress = value })
+        if (!original) {
+          const start = performance.now()
+          original = await uploadFile(id, file, post, value => { progress = value })
+          journal.write('upload', { bytes: file.size, durationMs: Math.round(performance.now() - start) })
+        }
         await request('register', { id, title, started, original,
           ext: file.name.split('.').pop()?.toLowerCase(), speakers: prefs.speakers, model: prefs.model || undefined,
           attendees, event: linked, notes })

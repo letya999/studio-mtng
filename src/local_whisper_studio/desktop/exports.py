@@ -22,10 +22,12 @@ DRIVE_KINDS = {"video", "transcript", "summary"}
 
 
 def calendar_drive(
-    store, calendar: str, destination: str = "", kinds: list | None = None
+    store, calendar: str, destination: str = "", kinds: list | None = None,
+    *, server_calendars: tuple[str, ...] = (),
 ) -> None:
     calendars = store.records("calendars")
-    if calendar not in {f"{row['account']}/{row['id']}" for row in calendars}:
+    connected = {f"{row['account']}/{row['id']}" for row in calendars}
+    if calendar not in server_calendars and calendar not in connected:
         raise ValueError("Choose a connected calendar.")
     preferences = store.settings().get("calendar_drive", {})
     if not destination:

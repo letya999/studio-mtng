@@ -208,6 +208,7 @@ export type Preferences = {
   theme?: Theme; obs_path?: string; obs_port?: number; model?: string
   dictation_model?: string
   dictation_widget?: boolean
+  dictation_copy?: boolean
   audio_input?: string; audio_output?: string
   dictation_signal?: boolean; dictation_delivery?: DictationDelivery
   dictation_hotkey?: string; dictation_hold?: boolean
