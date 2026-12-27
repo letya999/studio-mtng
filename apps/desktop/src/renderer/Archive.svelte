@@ -33,7 +33,7 @@
   if (untrack(() => web)) setContext(audioOutput, () => prefs.output ?? '')
   const layoutKey = 'studio.server.calendar-layout'
   let layout = $state(loadCalendarLayout(layoutKey))
-  let settingsSection = $state<SettingsSection>('calendars')
+  let settingsSection = $state<SettingsSection>('appearance')
   let settingsReturn = $state<Exclude<Section, 'settings'>>('calendar')
   const small = matchMedia('(max-width: 760px)')
   let sidebarClosed = $state(small.matches || localStorage.getItem('studio.server.sidebar') === 'closed')
@@ -224,13 +224,12 @@
   }
 </script>
 
-{#snippet captureSettings()}
-  {@render sources?.()}
+{#snippet processingSettings()}
   {@render processing?.(list)}
 {/snippet}
 
 <Workspace {words} {locale} {date} {goDate} {go} {active} {toggle} {sidebarClosed} {section} {pageTitle}
-  {api} {snapshot} {notice} {act} {refresh} sources={sources ? captureSettings : undefined} openRecording={open}
+  {api} {snapshot} {notice} {act} {refresh} {sources} processing={processing ? processingSettings : undefined} openRecording={open}
   bind:layout bind:settingsSection {settingsReturn} localLabel={recordings.length ? words.archive : ''}
   server={{ web, models: installed(list), count: recordings.length, free: list?.free ?? 0, folder: list?.services?.folder }}
   bind:view locked={editLocked} createEvent={() => { selectedEvent = undefined; eventAction = 'create' }}>

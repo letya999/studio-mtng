@@ -4,8 +4,8 @@
   import type { Words } from '../../../shared/i18n'
   import Button from '../../shared/ui/Button.svelte'
 
-  let { api, words, notice }: {
-    api: Pick<Desktop, 'logs'>; words: Words; notice: (text: string, error?: boolean) => void
+  let { api, words, notice, detail }: {
+    detail?: string; api: Pick<Desktop, 'logs'>; words: Words; notice: (text: string, error?: boolean) => void
   } = $props()
   let entries = $state<DiagnosticEntry[]>([])
   let filter = $state<'all' | 'ui' | 'system' | 'error'>('all')
@@ -31,7 +31,7 @@
 </script>
 
 <div class="diagnostics" data-log="settings.diagnostics">
-  <div><h2>{words.diagnostics}</h2><p>{words.diagnosticsDetail}</p></div>
+  <div><h2>{words.eventLog}</h2><p>{detail ?? words.diagnosticsDetail}</p></div>
   <div class="form">
     <div class="row wrap">
       <Button onclick={() => { opened = !opened; if (opened) void load() }}>

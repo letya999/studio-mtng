@@ -359,7 +359,7 @@
 
 {#snippet sources()}
   <div class="columns">
-    <label class="field">{words.recordingMode}
+    <label class="field">{words.captureModeLabel}
       <select bind:value={prefs.capture} disabled={busy || recording}>
         <option value="mic">{words.captureMicrophone}</option>
         <option value="video">{words.archiveScreen}</option>

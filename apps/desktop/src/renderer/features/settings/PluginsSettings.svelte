@@ -141,7 +141,7 @@
 
 <section class="plugin-settings" data-ui>
   <div class="description">
-    <h2>{words.harnessPlugins}</h2>
+    {#if calendars.length || harnesses.length}<h2>{words.harnessPlugins}</h2>{/if}
     <p class="muted">{readonly ? words.desktopPlugins : words.pluginsHint}</p>
   </div>
   <div class="catalog">
@@ -157,9 +157,13 @@
     </div>
     {/if}
     {#if issue && !flow}<p class="issue" role="alert">{issue}</p>{/if}
-    {@render list(calendars, words.pluginCalendars, words.noCalendarPlugins)}
-    {@render list(harnesses, words.aiAgents, !summary && busy ? words.pluginLoading : words.noHarnessPlugins)}
-    {#if !readonly && packages.length}
+    {#if calendars.length || !available.length}
+      {@render list(calendars, words.pluginCalendars, words.noCalendarPlugins)}
+    {/if}
+    {#if harnesses.length || !available.length}
+      {@render list(harnesses, words.aiAgents, !summary && busy ? words.pluginLoading : words.noHarnessPlugins)}
+    {/if}
+    {#if !readonly && (available.length || (!server && packages.length))}
       <section class="plugin-group" aria-label={supplied}>
         <div class="row spread wrap">
           <h3>{supplied}</h3>
@@ -209,15 +213,14 @@
 {/if}
 
 <style>
-  .plugin-settings { display: grid; grid-template-columns: minmax(165px, .67fr) minmax(0, 1.33fr);
-    gap: 26px; max-width: 1270px; padding: 24px 26px 30px; }
+  .plugin-settings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 16px 0; }
   .description h2 { font-size: 16px; }
   .description p { margin-top: 5px; font-size: 13px; }
   .catalog, .plugin-row > * { min-width: 0; }
   .toolbar { border-block-end: 1px solid var(--line); padding-bottom: 10px; gap: 8px 15px; flex-wrap: wrap; }
   .toolbar button { margin-inline-start: auto; gap: 6px; }
   .plugin-group { margin-top: 17px; }
-  .plugin-group + .plugin-group { margin-top: 34px; }
+  .plugin-group + .plugin-group { margin-top: 22px; }
   .plugin-group h3 { font-size: 15px; margin-block-end: 5px; }
   .plugin-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(45px, 17%) minmax(74px, 13%);
     gap: 10px; align-items: center; min-height: 43px; padding: 2px 4px; border-block-end: 1px solid var(--line); }
@@ -229,7 +232,4 @@
   .delete, .issue { color: var(--danger); }
   .issue, .affected li { overflow-wrap: anywhere; }
   .affected { margin: 4px 0 0; padding-inline-start: 20px; }
-  @media (max-width: 820px) {
-    .plugin-settings { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  }
 </style>

@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte'
   import { ArrowUpRight, Bot, CircleCheck, Plus, CalendarDays, CalendarPlus, Captions, ChevronLeft, ChevronRight, Cloud, FileText,
     HardDrive, Inbox, PanelLeftClose, PanelLeftOpen, Settings2, Users } from '@lucide/svelte'
-  import { settingsSections, type SettingsSection } from './features/settings/sections'
+  import { settingsGroups, type SettingsSection } from './features/settings/sections'
   import { localCalendarColor, localCalendarKey } from './features/calendar/localMeetings'
   import { calendarVisible, type CalendarLayout } from './features/calendar/layout'
   import type { Desktop, Locale, Snapshot, WorkCalendar, WorkspaceApi } from '../shared/contracts'
@@ -30,8 +30,8 @@
   type Section = typeof sidebar[number]['id']
   let { section, words, locale, date, view = $bindable(), active, sidebarClosed, go, toggle,
     goDate, createEvent, pageTitle, tools, children, footer, snapshot, layout = $bindable({}), localLabel,
-    settingsSection = $bindable('calendars'), settingsReturn = 'calendar',
-    api, act, notice, refresh, signInAgain, openRecording, sources, server, locked = false }: {
+    settingsSection = $bindable('appearance'), settingsReturn = 'calendar',
+    api, act, notice, refresh, signInAgain, openRecording, sources, processing, server, locked = false }: {
     section: Section; words: Words; locale: Locale; date: Date; view: string
     active: number; sidebarClosed: boolean; toggle: () => void; go: (next: Section, subsection?: SettingsSection) => void
     goDate: (value: Date) => void; createEvent?: () => void; pageTitle: string
@@ -41,7 +41,7 @@
     api?: Desktop | WorkspaceApi; act: (fn: () => Promise<unknown>) => Promise<void>
     notice: (message: string, error?: boolean) => void; refresh: () => Promise<void>
     signInAgain?: (account: string) => void; openRecording: (id: string) => void
-    sources?: Snippet; server?: { folder?: string; free: number; count: number; web: boolean; models: string[] }
+    sources?: Snippet; processing?: Snippet; server?: { folder?: string; free: number; count: number; web: boolean; models: string[] }
     locked?: boolean
   } = $props()
   let harnessToConfigure = $state('')
@@ -69,13 +69,18 @@
           <Button tone="icon" label={words.backFromSettings} disabled={locked} onclick={() => go(settingsReturn)}><ChevronLeft /></Button>
           <strong>{words.settings}</strong>
         </div>
-        <nav aria-label={words.settings}>
-          {#each settingsSections as item}
-            <button type="button" class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
-              disabled={locked} onclick={() => {
-                settingsSection = item
-                if (server && matchMedia('(max-width: 760px)').matches) toggle()
-              }}><span>{words[item]}</span></button>
+        <nav class="settings-nav" aria-label={words.settings}>
+          {#each settingsGroups as group}
+            <div role="group" aria-label={words[group.title]}>
+              <h3>{words[group.title]}</h3>
+              {#each group.items as item}
+                <button type="button" class:chosen={settingsSection === item} aria-current={settingsSection === item ? 'page' : undefined}
+                  disabled={locked} onclick={() => {
+                    settingsSection = item
+                    if (server && matchMedia('(max-width: 760px)').matches) toggle()
+                  }}><span>{words[item]}</span></button>
+              {/each}
+            </div>
           {/each}
         </nav>
       {:else}
@@ -187,10 +192,13 @@
             openPrompts={server ? () => go('prompts') : undefined} openPlugins={() => go('settings', 'plugins')} />{/if}
         </div>
       {:else if section === 'settings' && api}
-        <div class="scroll-pane">
-          {#key settingsSection}<Settings {server} {sources} section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain}
-            openHarness={(id) => { go('aiAgents'); harnessToConfigure = id }} />{/key}
-        </div>
+        {#key settingsSection}
+          <div class="scroll-pane">
+            <Settings {server} {sources} {processing} section={settingsSection} {snapshot} {words} {api} {notice} {refresh} {signInAgain}
+              openSection={(item) => settingsSection = item}
+              openHarness={(id) => { go('aiAgents'); harnessToConfigure = id }} />
+          </div>
+        {/key}
       {:else if section === 'models'}
         <div class="scroll-pane"><ModelCatalog selectable={server?.models} {api} {snapshot} {words} {locale} {act} refresh={() => refresh()} /></div>
       {/if}
@@ -242,6 +250,9 @@
   .account-expand :global(svg) { width: 14px; height: 14px; }
   .account-group .calendar-filter { padding-inline-start: 19px; }
   .calendar-filter:disabled { opacity: .55; cursor: default; }
+  .settings-nav { gap: 16px; }
+  .settings-nav h3 { color: var(--muted); margin: 0 9px 5px; font-size: 11px; font-weight: 600; letter-spacing: .065em; text-transform: uppercase; }
+  .settings-nav button { min-height: 34px; padding-block: 6px; }
   .settings-sidebar-head { display: flex; align-items: center; gap: 8px; }
   .scroll-pane { flex: 1; min-height: 0; margin: 0 17px 15px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); overflow: auto; }
   .shade { display: none; }

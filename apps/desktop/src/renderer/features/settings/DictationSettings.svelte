@@ -44,7 +44,6 @@
 </script>
 
 <div class="stack controls">
-  <AudioDevices {api} {words} {settings} {save} disabled={snapshot.recording?.active} />
   {#if 'choose' in api}
   <label class="check"><input type="checkbox" checked={settings.dictation_signal ?? true} disabled={busy}
     onchange={(event) => void saveOption({ dictation_signal: event.currentTarget.checked })} />{words.dictationSignal}</label>
@@ -74,15 +73,8 @@
       <Button type="submit" disabled={busy}>{words.save}</Button>
     </form>
   {/if}
-  {/if}
-  <form class="form" onsubmit={(event) => { event.preventDefault(); void saveOption({ dictation_dictionary: dictionary }) }}>
-    <label class="field">{words.dictationDictionary}
-      <textarea rows="4" maxlength="8000" spellcheck="false" aria-describedby="dictation-dictionary-format" bind:value={dictionary}></textarea>
-    </label>
-    <p class="muted small" id="dictation-dictionary-format">{words.dictationDictionaryHint}</p>
-    <Button type="submit" disabled={busy || dictionary === storedDictionary}>{words.save}</Button>
-  </form>
-  {#if 'choose' in api}
+  <label class="check"><input type="checkbox" checked={settings.dictation_widget ?? false} disabled={busy}
+    onchange={event => void saveOption({ dictation_widget: event.currentTarget.checked })} />{words.dictationButton}</label>
   <form class="form" onsubmit={(event) => {
     event.preventDefault()
     void saveOption({ dictation_hotkey: shortcut.trim(), dictation_hold: hold })
@@ -93,10 +85,22 @@
     <div class="row"><Button type="submit" disabled={busy}>{words.save}</Button></div>
   </form>
   {/if}
+  <details>
+    <summary>{words.dictationDictionary}</summary>
+    <form class="form" onsubmit={(event) => { event.preventDefault(); void saveOption({ dictation_dictionary: dictionary }) }}>
+      <textarea rows="4" maxlength="8000" spellcheck="false" aria-label={words.dictationDictionary}
+        aria-describedby="dictation-dictionary-format" bind:value={dictionary}></textarea>
+      <p class="muted small" id="dictation-dictionary-format">{words.dictationDictionaryHint}</p>
+      <div><Button type="submit" disabled={busy || dictionary === storedDictionary}>{words.save}</Button></div>
+    </form>
+  </details>
+  <AudioDevices {api} {words} {settings} {save} disabled={snapshot.recording?.active} />
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
 
 <style>
   .controls > form { align-items: end; }
-  .controls > .form { max-width: 620px; }
+  details { border-block: 1px solid var(--line); padding-block: 12px; }
+  summary { cursor: pointer; font-weight: 600; }
+  details form { margin-top: 10px; }
 </style>

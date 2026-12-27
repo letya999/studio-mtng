@@ -354,7 +354,7 @@
   {#each plugins as plugin (plugin.id)}
     <div class="provider">
       <div class="provider-title row wrap spread">
-        <div><h3>{plugin.name}</h3> <small class="muted">{plugin.version}</small></div>
+        <h3>{plugin.name}</h3>
         <div class="row wrap connection-actions">
           {#if plugin.auth === 'google' && !snapshot.google_oauth_path
             && !accounts.some((account) => account.calendar_plugin === plugin.id)}

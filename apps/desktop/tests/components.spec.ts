@@ -661,6 +661,7 @@ component('DictationSettings', async (page) => {
   await page.locator('form').filter({ has: page.getByLabel(words.dictationShortcut) }).getByRole('button', { name: words.save }).click()
   await expect.poll(() => page.evaluate(() => window.testHarness.calls.filter((entry) => entry.name === 'preferences').at(-1)))
     .toMatchObject({ fields: { values: { dictation_hotkey: 'F9', dictation_hold: true } } })
+  await page.getByText(words.dictationDictionary, { exact: true }).click()
   await page.getByLabel(words.dictationDictionary).fill('кодекс = Codex')
   await page.locator('form').filter({ has: page.getByLabel(words.dictationDictionary) }).getByRole('button', { name: words.save }).click()
   await expect.poll(() => page.evaluate(() => window.testHarness.calls.at(-1)))

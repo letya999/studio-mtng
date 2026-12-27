@@ -53,7 +53,7 @@
     !snapshot.recording && snapshot.settings.capture_backend !== 'obs'
   ))
   let section = $state<'calendar' | 'inbox' | 'library' | 'archive' | 'people' | 'models' | 'prompts' | 'aiAgents' | 'settings'>('calendar')
-  let settingsSection = $state<SettingsSection>('calendars')
+  let settingsSection = $state<SettingsSection>('appearance')
   let settingsReturn = $state<Exclude<typeof section, 'settings'>>('calendar')
   const calendarUIKey = 'studio.calendar-layout'
   let layout = $state<CalendarLayout>(loadCalendarLayout(calendarUIKey))
@@ -772,7 +772,7 @@
         <div class="scroll-pane">
             <div class="detail-empty stack">
               <p>{words.archiveEnable}</p>
-              <Button onclick={() => go('settings', 'recordingMode')}>{words.archiveLink}</Button>
+              <Button onclick={() => go('settings', 'serverSync')}>{words.archiveLink}</Button>
             </div>
         </div>
       {:else if section === 'inbox' || section === 'library'}

@@ -93,17 +93,16 @@ and prompts are separate from local ones.
 
 Both clients use the same settings pages. In the browser, open **Settings → Plugins**
 to install calendar plugins and API harnesses on the server. Use **Google Drive**
-to load a Web application OAuth JSON and sign in, then add a **Destination**
-for each file type. The desktop keeps its own accounts, plugins and local folders.
+to load a Web application OAuth JSON and sign in, then open **Export**
+to add a folder for each file type. The desktop keeps its own accounts, plugins and local folders.
 Browser audio device preferences and the dictation dictionary stay in that browser.
 
-Under **Settings → Recording mode → Transcription and storage**, choose
+Under **Settings → Server and sync**, choose
 **Process locally and sync text** to recognize speech on the computer and send
 only the title, date, transcript and summary of new jobs. Recordings stay local.
 If the server is offline, the desktop retries after it reconnects.
 
-For server-side processing, choose **Desktop
-and server** and sign in to open **Server archive**. Enable archive sync
+For server-side processing, choose **Process on the server** and sign in to open **Server archive**. Enable archive sync
 only if you want new server jobs published automatically. To copy an existing
 meeting with local audio, open its **Export files** dialog and choose
 **Copy to server archive**. Previously queued jobs stay separate. Editing in
@@ -115,7 +114,7 @@ See [web deployment, backup and optional connectors](docs/architecture.md#web-de
 
 ## Optional processing server
 
-**Settings → Recording mode** has independent controls for automatically opening
+**Settings → Meeting recording** has independent controls for automatically opening
 Meeting Panel and creating live text. Both start enabled. The processing mode
 defaults to this computer. Disabling live text keeps the final transcription.
 
@@ -134,8 +133,7 @@ requests up to 4 MiB and timeouts long enough for model loading. Use a trusted
 certificate. Back up the files directory. The first transcription can download
 models into `data/models` or the directory set by `LWS_MODELS_DIR`.
 
-In **Settings → Recording mode → Transcription and storage**, select **Desktop and
-server**, enter the HTTPS origin, username and password, then sign in and save.
+In **Settings → Server and sync**, select **Process on the server**, enter the HTTPS origin, username and password, then sign in and save.
 The desktop keeps the password in the system credential store for that origin
 and username. Leave the password blank to reuse it for the same account. The choice
 applies to new jobs. The client records locally and uploads FLAC audio. Including

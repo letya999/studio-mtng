@@ -112,7 +112,8 @@
 </section>
 
 <style>
-  h2 { margin: 0 0 6px; font-size: 16px; }
-  p { margin: 0; color: var(--muted); }
+  section { display: flex; gap: 10px 20px; flex-wrap: wrap; align-items: center; }
+  h2 { margin: 0 0 3px; font-size: 15px; }
+  p { margin: 0; color: var(--muted); font-size: 12px; }
   [role="alert"] { margin-top: 8px; }
 </style>

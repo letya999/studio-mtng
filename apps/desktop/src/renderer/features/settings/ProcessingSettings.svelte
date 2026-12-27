@@ -56,7 +56,7 @@
 </script>
 
 <section>
-  <div><h2>{words.processingPlace}</h2><p>{words.processingHint}</p></div>
+  <p class="muted small">{words.processingHint}</p>
   <fieldset class="form" disabled={busy || snapshot.recording?.active}>
     <label class="field">{words.processingMode}
       <select bind:value={mode}>
@@ -107,5 +107,6 @@
 </section>
 
 <style>
+  section { display: grid; gap: 16px; padding-top: 18px; }
   fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 </style>

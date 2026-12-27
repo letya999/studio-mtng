@@ -42,7 +42,7 @@
       {@const list = devices.filter((device) => device.kind === kind && device.deviceId &&
         device.deviceId !== 'default' && device.deviceId !== 'communications')}
       <label class="field">{words[label]}
-        <select value={settings[key] ?? ''} disabled={busy} onchange={(event) => {
+        <select value={settings[key] ?? ''} disabled={busy || disabled} onchange={(event) => {
           const selected = event.currentTarget.value
           void act(() => save({ [key]: selected }))
         }}>
